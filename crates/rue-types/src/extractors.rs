@@ -4,8 +4,8 @@ use id_arena::Arena;
 use indexmap::{IndexSet, indexset};
 
 use crate::{
-    AtomRestriction, FieldShape, FunctionType, Pair, Struct, Type, TypeId, Union, Walk, substitute,
-    walk_leaves,
+    AtomRestriction, DISCRIMINANT_FIELD, FieldShape, FunctionType, Pair, Struct, Type, TypeId,
+    Union, Walk, substitute, unwrap_semantic, walk_leaves,
 };
 
 #[derive(Debug, Clone)]
@@ -203,4 +203,33 @@ pub fn extract_structs(arena: &mut Arena<Type>, id: TypeId) -> Option<Vec<Struct
     }
 
     Some(structs)
+}
+
+/// The names and types of a struct's fields, in order, and whether it's nil terminated. A field
+/// that differs between the pairs of a union of layouts gets the union of its types, and `never`
+/// if there's no pair there. The discriminant of an enum variant isn't included, since it can't be
+/// named.
+pub fn struct_field_types(
+    arena: &mut Arena<Type>,
+    never: TypeId,
+    ty: TypeId,
+) -> Option<(Vec<(String, TypeId)>, bool)> {
+    let semantic = unwrap_semantic(arena, ty, true);
+
+    let Type::Struct(ty) = arena[semantic].clone() else {
+        return None;
+    };
+
+    let types = extract_field_types(arena, &ty);
+    let mut fields = Vec::new();
+
+    for (name, field_type) in ty.fields.iter().zip(types) {
+        if name == DISCRIMINANT_FIELD {
+            continue;
+        }
+
+        fields.push((name.clone(), field_type.unwrap_or(never)));
+    }
+
+    Some((fields, ty.nil_terminated))
 }
