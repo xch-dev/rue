@@ -474,6 +474,7 @@ fn collect_test_files(
 /// the run slower.
 const SLOW_TESTS: &[&str] = &[
     "nested_generic_function_cycles",
+    "check_size_errors",
     "imprecise_narrowing",
     "prefarm_inner",
     "dao_lockup",
