@@ -194,7 +194,7 @@ fn test_std_completion() {
             "main.rue",
             r#"
 fn main() -> Int {
-    leng$0
+    lengt$0
 }
 "#,
         )],
