@@ -171,3 +171,62 @@ fn halves<T>(list: List<T>, ahead: List<T>) -> (List<T>, List<T>) {
         (nil, list)
     }
 }
+
+// Whether the integers are in ascending order, with each at least the one before it. Checking a list
+// costs much less than sorting it, so a puzzle can take a list that the spender sorted, and check it.
+export fn is_sorted(list: List<Int>) -> Bool {
+    if list is (Int, (Int, List<Int>)) {
+        list.rest.first >= list.first && is_sorted(list.rest)
+    } else {
+        true
+    }
+}
+
+// Whether the integers are in descending order, with each at most the one before it.
+export fn is_sorted_descending(list: List<Int>) -> Bool {
+    if list is (Int, (Int, List<Int>)) {
+        list.rest.first <= list.first && is_sorted_descending(list.rest)
+    } else {
+        true
+    }
+}
+
+// Whether the integers are in ascending order, with each greater than the one before it, which also
+// means that no integer is in the list twice.
+export fn is_strictly_sorted(list: List<Int>) -> Bool {
+    if list is (Int, (Int, List<Int>)) {
+        list.rest.first > list.first && is_strictly_sorted(list.rest)
+    } else {
+        true
+    }
+}
+
+// Whether the integers are in descending order, with each less than the one before it, which also
+// means that no integer is in the list twice.
+export fn is_strictly_sorted_descending(list: List<Int>) -> Bool {
+    if list is (Int, (Int, List<Int>)) {
+        list.rest.first < list.first && is_strictly_sorted_descending(list.rest)
+    } else {
+        true
+    }
+}
+
+// Whether the items are in order, where `less(a, b)` is whether `a` comes before `b`: no item comes
+// before the one before it, which is true of what `insertion_sort_by` and `merge_sort_by` return with the same `less`.
+export fn is_sorted_by<T>(list: List<T>, less: fn(a: T, b: T) -> Bool) -> Bool {
+    if list is (T, (T, List<T>)) {
+        !less(list.rest.first, list.first) && is_sorted_by(list.rest, less)
+    } else {
+        true
+    }
+}
+
+// Whether the items are in order, where `less(a, b)` is whether `a` comes before `b`: each item comes
+// before the one after it, which also means that no two items are equal.
+export fn is_strictly_sorted_by<T>(list: List<T>, less: fn(a: T, b: T) -> Bool) -> Bool {
+    if list is (T, (T, List<T>)) {
+        less(list.first, list.rest.first) && is_strictly_sorted_by(list.rest, less)
+    } else {
+        true
+    }
+}
