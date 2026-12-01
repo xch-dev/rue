@@ -87,9 +87,21 @@ test fn sort_by_callback() {
     let greater = fn(a: Int, b: Int) => a > b;
     assert deep_equal(sort_by(runtime([] as List<Int>), greater), nil);
     assert deep_equal(sort_by(runtime([7]), greater), [7]);
+    assert deep_equal(sort_by(runtime([1, 2]), greater), [2, 1]);
+    assert deep_equal(sort_by(runtime([2, 3, 1]), greater), [3, 2, 1]);
+    assert deep_equal(sort_by(runtime([4, 3, 2, 1]), greater), [4, 3, 2, 1]);
+    assert deep_equal(sort_by(runtime([1, 2, 3, 4]), greater), [4, 3, 2, 1]);
     assert deep_equal(sort_by(runtime([1, 3, 2, 3]), greater), [3, 3, 2, 1]);
+}
+
+test fn merge_sort_by_callback() {
+    let greater = fn(a: Int, b: Int) => a > b;
     assert deep_equal(merge_sort_by(runtime([] as List<Int>), greater), nil);
     assert deep_equal(merge_sort_by(runtime([7]), greater), [7]);
+    assert deep_equal(merge_sort_by(runtime([1, 2]), greater), [2, 1]);
+    assert deep_equal(merge_sort_by(runtime([2, 3, 1]), greater), [3, 2, 1]);
+    assert deep_equal(merge_sort_by(runtime([4, 3, 2, 1]), greater), [4, 3, 2, 1]);
+    assert deep_equal(merge_sort_by(runtime([1, 2, 3, 4]), greater), [4, 3, 2, 1]);
     assert deep_equal(merge_sort_by(runtime([1, 3, 2, 3]), greater), [3, 3, 2, 1]);
     assert deep_equal(
         merge_sort_by(runtime([9, 4, 7, 1, 8, 2, 6, 3, 5, 0, 4]), greater),

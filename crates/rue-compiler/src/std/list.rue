@@ -23,7 +23,7 @@ export fn contains(list: List<Bytes>, item: Bytes) -> Bool {
 
 // The integers in ascending order. This is an insertion sort: it's the smallest sort, and the
 // cheapest for short lists, but its cost grows with the square of the length, so `merge_sort` is
-// cheaper for lists of more than about 100 items (about 60 if they're in descending order).
+// cheaper for lists of more than about 85 items (about 55 if they're in descending order).
 export fn sort(list: List<Int>) -> List<Int> {
     for item in list fold sorted = nil { insert(item, sorted) }
 }
@@ -37,7 +37,8 @@ fn insert(item: Int, sorted: List<Int>) -> List<Int> {
 }
 
 // The integers in descending order. This is an insertion sort, like `sort`, so
-// `merge_sort_descending` is cheaper for long lists.
+// `merge_sort_descending` is cheaper for lists of more than about 85 items (about 55 if they're in
+// ascending order).
 export fn sort_descending(list: List<Int>) -> List<Int> {
     for item in list fold sorted = nil { insert_descending(item, sorted) }
 }
@@ -68,22 +69,19 @@ fn insert_by<T>(item: T, sorted: List<T>, less: fn(a: T, b: T) -> Bool) -> List<
 // The integers in ascending order. This is a merge sort, which is larger than `sort`, but whose
 // cost grows with `n log n` whatever order the items are in, so it's cheaper for long lists.
 export fn merge_sort(list: List<Int>) -> List<Int> {
-    if list is (Int, (Int, List<Int>)) {
-        let (left, right) = deal(list);
-        merge(merge_sort(left), merge_sort(right))
-    } else {
-        list
-    }
+    deal(list, nil, nil)
 }
 
-// The items dealt out to two lists in turn. This is smaller than splitting the list into halves, and
-// only changes the order of items that are equal, which integers can't show.
-fn deal(list: List<Int>) -> (List<Int>, List<Int>) {
+// Deals the items out to `left` and `right` in turn, then sorts both and merges them. Dealing is
+// smaller than splitting the list into halves, and only changes the order of items that are equal,
+// which integers can't show. A single item ends up in `right`, with `left` empty.
+fn deal(list: List<Int>, left: List<Int>, right: List<Int>) -> List<Int> {
     if list is (Int, List<Int>) {
-        let (left, right) = deal(list.rest);
-        ([list.first, ...right], left)
+        deal(list.rest, right, [list.first, ...left])
+    } else if left is (Int, List<Int>) {
+        merge(deal(left, nil, nil), deal(right, nil, nil))
     } else {
-        (nil, nil)
+        right
     }
 }
 
@@ -105,11 +103,16 @@ fn merge(left: List<Int>, right: List<Int>) -> List<Int> {
 
 // The integers in descending order. This is a merge sort, like `merge_sort`.
 export fn merge_sort_descending(list: List<Int>) -> List<Int> {
-    if list is (Int, (Int, List<Int>)) {
-        let (left, right) = deal(list);
-        merge_descending(merge_sort_descending(left), merge_sort_descending(right))
+    deal_descending(list, nil, nil)
+}
+
+fn deal_descending(list: List<Int>, left: List<Int>, right: List<Int>) -> List<Int> {
+    if list is (Int, List<Int>) {
+        deal_descending(list.rest, right, [list.first, ...left])
+    } else if left is (Int, List<Int>) {
+        merge_descending(deal_descending(left, nil, nil), deal_descending(right, nil, nil))
     } else {
-        list
+        right
     }
 }
 
