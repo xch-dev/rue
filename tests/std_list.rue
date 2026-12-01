@@ -28,6 +28,60 @@ test fn contains_items() {
     assert contains(runtime(["", "x"]), "");
 }
 
+test fn sort_integers() {
+    assert deep_equal(sort(runtime([] as List<Int>)), nil);
+    assert deep_equal(sort(runtime([7])), [7]);
+    assert deep_equal(sort(runtime([2, 1])), [1, 2]);
+    assert deep_equal(sort(runtime([1, 2, 3, 4])), [1, 2, 3, 4]);
+    assert deep_equal(sort(runtime([4, 3, 2, 1])), [1, 2, 3, 4]);
+    assert deep_equal(sort(runtime([3, -1, 0, 3, -20, 1000, 3])), [-20, -1, 0, 3, 3, 3, 1000]);
+}
+
+test fn merge_sort_integers() {
+    assert deep_equal(merge_sort(runtime([] as List<Int>)), nil);
+    assert deep_equal(merge_sort(runtime([7])), [7]);
+    assert deep_equal(merge_sort(runtime([2, 1])), [1, 2]);
+    assert deep_equal(merge_sort(runtime([3, 1, 2])), [1, 2, 3]);
+    assert deep_equal(merge_sort(runtime([1, 2, 3, 4])), [1, 2, 3, 4]);
+    assert deep_equal(merge_sort(runtime([4, 3, 2, 1])), [1, 2, 3, 4]);
+    assert deep_equal(
+        merge_sort(runtime([3, -1, 0, 3, -20, 1000, 3])),
+        [-20, -1, 0, 3, 3, 3, 1000],
+    );
+    assert deep_equal(
+        merge_sort(runtime([9, 4, 7, 1, 8, 2, 6, 3, 5, 0, 4])),
+        [0, 1, 2, 3, 4, 4, 5, 6, 7, 8, 9],
+    );
+}
+
+test fn sort_by_callback() {
+    let greater = fn(a: Int, b: Int) => a > b;
+    assert deep_equal(sort_by(runtime([] as List<Int>), greater), nil);
+    assert deep_equal(sort_by(runtime([7]), greater), [7]);
+    assert deep_equal(sort_by(runtime([1, 3, 2, 3]), greater), [3, 3, 2, 1]);
+    assert deep_equal(merge_sort_by(runtime([] as List<Int>), greater), nil);
+    assert deep_equal(merge_sort_by(runtime([7]), greater), [7]);
+    assert deep_equal(merge_sort_by(runtime([1, 3, 2, 3]), greater), [3, 3, 2, 1]);
+    assert deep_equal(
+        merge_sort_by(runtime([9, 4, 7, 1, 8, 2, 6, 3, 5, 0, 4]), greater),
+        [9, 8, 7, 6, 5, 4, 4, 3, 2, 1, 0],
+    );
+}
+
+// Items that are equal by the callback stay in the order they were in
+test fn sort_by_is_stable() {
+    let by_key = fn(a: (Int, Int), b: (Int, Int)) => a.first < b.first;
+    let items = runtime([(2, 0), (1, 1), (2, 2), (1, 3), (2, 4), (0, 5), (1, 6)]);
+    let sorted = [(0, 5), (1, 1), (1, 3), (1, 6), (2, 0), (2, 2), (2, 4)];
+    assert deep_equal(sort_by(items, by_key), sorted);
+    assert deep_equal(merge_sort_by(items, by_key), sorted);
+    assert deep_equal(merge_sort_by(runtime([(1, 0), (1, 1)]), by_key), [(1, 0), (1, 1)]);
+    assert deep_equal(
+        merge_sort_by(runtime([(1, 0), (0, 1), (1, 2)]), by_key),
+        [(0, 1), (1, 0), (1, 2)],
+    );
+}
+
 // `reverse` is an `inline fn`, so as a value it's a closure that calls the function it's inlined to
 test fn reverse_as_a_value() {
     let f = reverse;
