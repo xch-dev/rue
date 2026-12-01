@@ -36,6 +36,20 @@ fn insert(item: Int, sorted: List<Int>) -> List<Int> {
     }
 }
 
+// The integers in descending order. This is an insertion sort, like `sort`, so
+// `merge_sort_descending` is cheaper for long lists.
+export fn sort_descending(list: List<Int>) -> List<Int> {
+    for item in list fold sorted = nil { insert_descending(item, sorted) }
+}
+
+fn insert_descending(item: Int, sorted: List<Int>) -> List<Int> {
+    if sorted is (Int, List<Int>) && sorted.first > item {
+        [sorted.first, ...insert_descending(item, sorted.rest)]
+    } else {
+        [item, ...sorted]
+    }
+}
+
 // The items in order, where `less(a, b)` is whether `a` comes before `b`. Items that are equal
 // (neither comes before the other) stay in the order they were in. This is an insertion sort, like
 // `sort`, so `merge_sort_by` is cheaper for long lists.
@@ -80,6 +94,32 @@ fn merge(left: List<Int>, right: List<Int>) -> List<Int> {
                 [right.first, ...merge(left, right.rest)]
             } else {
                 [left.first, ...merge(left.rest, right)]
+            }
+        } else {
+            left
+        }
+    } else {
+        right
+    }
+}
+
+// The integers in descending order. This is a merge sort, like `merge_sort`.
+export fn merge_sort_descending(list: List<Int>) -> List<Int> {
+    if list is (Int, (Int, List<Int>)) {
+        let (left, right) = deal(list);
+        merge_descending(merge_sort_descending(left), merge_sort_descending(right))
+    } else {
+        list
+    }
+}
+
+fn merge_descending(left: List<Int>, right: List<Int>) -> List<Int> {
+    if left is (Int, List<Int>) {
+        if right is (Int, List<Int>) {
+            if right.first > left.first {
+                [right.first, ...merge_descending(left, right.rest)]
+            } else {
+                [left.first, ...merge_descending(left.rest, right)]
             }
         } else {
             left
