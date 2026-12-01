@@ -21,8 +21,8 @@ export fn contains(list: List<Bytes>, item: Bytes) -> Bool {
     for other in list fold found = false { other == item || found }
 }
 
-// The integers in ascending order, sorted with an insertion sort. It's smaller than `merge_sort`, and
-// cheaper for short lists, but its cost grows with the square of the length, so `merge_sort` is
+// The integers in ascending order, sorted with an insertion sort. It's smaller than `merge_sort`,
+// and cheaper for short lists, but its cost grows with the square of the length, so `merge_sort` is
 // cheaper for lists of more than about 85 items (about 55 if they're in descending order).
 export fn insertion_sort(list: List<Int>) -> List<Int> {
     for item in list fold sorted = nil { insert(item, sorted) }
@@ -161,8 +161,8 @@ fn merge_by<T>(left: List<T>, right: List<T>, less: fn(a: T, b: T) -> Bool) -> L
 }
 
 // The first half of the list, and the rest. `ahead` starts at the start of the list, and moves two
-// items for each one of `list`, so it reaches the end halfway through. Splitting into halves, rather
-// than dealing the items out, keeps equal items in order.
+// items for each one of `list`, so it reaches the end halfway through. Splitting into halves,
+// rather than dealing the items out, keeps equal items in order.
 fn halves<T>(list: List<T>, ahead: List<T>) -> (List<T>, List<T>) {
     if ahead is (T, (T, List<T>)) && list is (T, List<T>) {
         let (left, right) = halves(list.rest, ahead.rest.rest);
