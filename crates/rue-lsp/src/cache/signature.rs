@@ -6,7 +6,7 @@ use std::ops::Range;
 use rowan::{TextRange, TextSize, TokenAtOffset};
 use rue_ast::{AstExpr, AstFunctionCallExpr, AstNode, AstStructInitializerExpr};
 use rue_compiler::{CompletionContext, SyntaxCall, SyntaxItemKind};
-use rue_hir::Symbol;
+use rue_hir::{Declaration, Symbol};
 use rue_parser::{SyntaxKind, SyntaxNode, T};
 use rue_types::Type;
 
@@ -31,6 +31,10 @@ pub struct Signature {
     pub parameters: Vec<Range<usize>>,
     /// The parameter that the argument at the cursor is for.
     pub active_parameter: Option<usize>,
+    /// The documentation of the function or struct.
+    pub documentation: Option<String>,
+    /// The documentation of each parameter, which only a struct's fields can have.
+    pub parameter_documentation: Vec<Option<String>>,
 }
 
 impl Signature {
@@ -58,8 +62,10 @@ impl Signature {
 
         Self {
             label,
+            parameter_documentation: vec![None; ranges.len()],
             parameters: ranges,
             active_parameter,
+            documentation: None,
         }
     }
 
@@ -116,22 +122,29 @@ impl Cache {
             .as_ref()
             .map_or_else(|| "fn".to_string(), |name| format!("fn {}", name.text()));
 
-        // Builtins are checked on their own, so they have signatures rather than a type
-        if let Some(name) = &name
-            && let Some(builtin) = self
-                .items_in(name.text_range())
+        // The function that the name refers to, if it's named
+        let symbol = name.as_ref().and_then(|name| {
+            self.items_in(name.text_range())
                 .find_map(|kind| match kind {
-                    SyntaxItemKind::SymbolReference(symbol) => match self.ctx.symbol(*symbol) {
-                        Symbol::Builtin(builtin) => Some(*builtin),
-                        _ => None,
-                    },
+                    SyntaxItemKind::SymbolReference(symbol) => Some(*symbol),
                     _ => None,
                 })
+        });
+
+        let documentation =
+            symbol.and_then(|symbol| self.documentation(Declaration::Symbol(symbol)));
+
+        // Builtins are checked on their own, so they have signatures rather than a type
+        if let Some(symbol) = symbol
+            && let Symbol::Builtin(builtin) = *self.ctx.symbol(symbol)
         {
             let signatures = builtin
                 .signatures()
                 .iter()
-                .map(|signature| builtin_signature(&prefix, signature, argument))
+                .map(|signature| Signature {
+                    documentation: documentation.clone(),
+                    ..builtin_signature(&prefix, signature, argument)
+                })
                 .collect::<Vec<_>>();
 
             // The first signature that has a parameter for the argument at the cursor
@@ -206,7 +219,10 @@ impl Cache {
         );
 
         Some(Signatures {
-            signatures: vec![Signature::new(&prefix, &parameters, &suffix, argument)],
+            signatures: vec![Signature {
+                documentation,
+                ..Signature::new(&prefix, &parameters, &suffix, argument)
+            }],
             active: 0,
         })
     }
@@ -285,14 +301,33 @@ impl Cache {
             .unwrap_or(0);
 
         let declarations = field_declarations(&fields, nil_terminated);
+        let parameter_documentation = fields
+            .iter()
+            .map(|field| self.field_documentation(ty, &field.name))
+            .collect();
+
+        // The struct is documented like its name is on hover, so that an alias of it shows the
+        // alias's documentation, and otherwise like the struct it is
+        let documentation = initializer
+            .path()
+            .and_then(|path| path.segments().last())
+            .and_then(|segment| segment.name())
+            .and_then(|name| {
+                self.items_in(name.text_range())
+                    .find_map(|kind| match kind {
+                        SyntaxItemKind::TypeReference(ty) => Some(*ty),
+                        _ => None,
+                    })
+            })
+            .and_then(|reference| self.documentation(Declaration::Type(reference)))
+            .or_else(|| self.struct_documentation(ty));
 
         Some(Signatures {
-            signatures: vec![Signature::new(
-                &format!("{name} {{ "),
-                &declarations,
-                " }",
-                active,
-            )],
+            signatures: vec![Signature {
+                documentation,
+                parameter_documentation,
+                ..Signature::new(&format!("{name} {{ "), &declarations, " }", active)
+            }],
             active: 0,
         })
     }

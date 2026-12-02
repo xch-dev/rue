@@ -1,13 +1,14 @@
-// The number of items in the list.
+/// The number of items in the list.
 export fn length<T>(list: List<T>) -> Int {
     for _item in list fold length = 0 { length + 1 }
 }
 
-// The list's items in the opposite order.
+/// The list's items in the opposite order.
 export inline fn reverse<T>(list: List<T>) -> List<T> {
     reverse_onto(list, nil)
 }
 
+/// The list's items in the opposite order, followed by the items of `reversed`.
 fn reverse_onto<T>(list: List<T>, reversed: List<T>) -> List<T> {
     if list is (T, List<T>) {
         reverse_onto(list.rest, [list.first, ...reversed])
@@ -16,7 +17,233 @@ fn reverse_onto<T>(list: List<T>, reversed: List<T>) -> List<T> {
     }
 }
 
-// Whether any of the items in the list is equal to the item.
+/// Whether any of the items in the list is equal to the item.
 export fn contains(list: List<Bytes>, item: Bytes) -> Bool {
     for other in list fold found = false { other == item || found }
+}
+
+/// The integers in ascending order, sorted with an insertion sort. It's smaller than
+/// `merge_sort`, and cheaper for short lists, but its cost grows with the square of the length, so
+/// `merge_sort` is cheaper for lists of more than about 85 items (about 55 if they're in descending
+/// order).
+export fn insertion_sort(list: List<Int>) -> List<Int> {
+    for item in list fold sorted = nil { insert(item, sorted) }
+}
+
+/// The sorted integers with `item` inserted before the first one that isn't less than it, so the
+/// result stays in ascending order.
+fn insert(item: Int, sorted: List<Int>) -> List<Int> {
+    if sorted is (Int, List<Int>) && sorted.first < item {
+        [sorted.first, ...insert(item, sorted.rest)]
+    } else {
+        [item, ...sorted]
+    }
+}
+
+/// The integers in descending order, sorted with an insertion sort like `insertion_sort`, so
+/// `merge_sort_descending` is cheaper for lists of more than about 85 items (about 55 if they're in
+/// ascending order).
+export fn insertion_sort_descending(list: List<Int>) -> List<Int> {
+    for item in list fold sorted = nil { insert_descending(item, sorted) }
+}
+
+/// The sorted integers with `item` inserted before the first one that isn't greater than it, so
+/// the result stays in descending order.
+fn insert_descending(item: Int, sorted: List<Int>) -> List<Int> {
+    if sorted is (Int, List<Int>) && sorted.first > item {
+        [sorted.first, ...insert_descending(item, sorted.rest)]
+    } else {
+        [item, ...sorted]
+    }
+}
+
+/// The items in order, where `less(a, b)` is whether `a` comes before `b`. Items that are equal
+/// (neither comes before the other) stay in the order they were in. This is an insertion sort, like
+/// `insertion_sort`, so `merge_sort_by` is cheaper for long lists.
+export fn insertion_sort_by<T>(list: List<T>, less: fn(a: T, b: T) -> Bool) -> List<T> {
+    for item in list fold sorted = nil { insert_by(item, sorted, less) }
+}
+
+/// The sorted items with `item` inserted before the first item that doesn't come before it, which
+/// puts it before the items equal to it.
+fn insert_by<T>(item: T, sorted: List<T>, less: fn(a: T, b: T) -> Bool) -> List<T> {
+    if sorted is (T, List<T>) && less(sorted.first, item) {
+        [sorted.first, ...insert_by(item, sorted.rest, less)]
+    } else {
+        [item, ...sorted]
+    }
+}
+
+/// The integers in ascending order, sorted with a merge sort. It's larger than `insertion_sort`,
+/// but its cost grows with `n log n` whatever order the items are in, so it's cheaper for long
+/// lists.
+export fn merge_sort(list: List<Int>) -> List<Int> {
+    deal(list, nil, nil)
+}
+
+/// Deals the items out to `left` and `right` in turn, then sorts both and merges them. Dealing is
+/// smaller than splitting the list into halves, and only changes the order of items that are equal,
+/// which integers can't show. A single item ends up in `right`, with `left` empty.
+fn deal(list: List<Int>, left: List<Int>, right: List<Int>) -> List<Int> {
+    if list is (Int, List<Int>) {
+        deal(list.rest, right, [list.first, ...left])
+    } else if left is (Int, List<Int>) {
+        merge(deal(left, nil, nil), deal(right, nil, nil))
+    } else {
+        right
+    }
+}
+
+/// The items of two lists of integers in ascending order, merged into one list in ascending order.
+fn merge(left: List<Int>, right: List<Int>) -> List<Int> {
+    if left is (Int, List<Int>) {
+        if right is (Int, List<Int>) {
+            if right.first < left.first {
+                [right.first, ...merge(left, right.rest)]
+            } else {
+                [left.first, ...merge(left.rest, right)]
+            }
+        } else {
+            left
+        }
+    } else {
+        right
+    }
+}
+
+/// The integers in descending order, sorted with a merge sort like `merge_sort`.
+export fn merge_sort_descending(list: List<Int>) -> List<Int> {
+    deal_descending(list, nil, nil)
+}
+
+/// Deals the items out like `deal`, then sorts both and merges them in descending order.
+fn deal_descending(list: List<Int>, left: List<Int>, right: List<Int>) -> List<Int> {
+    if list is (Int, List<Int>) {
+        deal_descending(list.rest, right, [list.first, ...left])
+    } else if left is (Int, List<Int>) {
+        merge_descending(deal_descending(left, nil, nil), deal_descending(right, nil, nil))
+    } else {
+        right
+    }
+}
+
+/// The items of two lists of integers in descending order, merged into one list in descending
+/// order.
+fn merge_descending(left: List<Int>, right: List<Int>) -> List<Int> {
+    if left is (Int, List<Int>) {
+        if right is (Int, List<Int>) {
+            if right.first > left.first {
+                [right.first, ...merge_descending(left, right.rest)]
+            } else {
+                [left.first, ...merge_descending(left.rest, right)]
+            }
+        } else {
+            left
+        }
+    } else {
+        right
+    }
+}
+
+/// The items in order, where `less(a, b)` is whether `a` comes before `b`. Items that are equal
+/// (neither comes before the other) stay in the order they were in. This is a merge sort, like
+/// `merge_sort`.
+export fn merge_sort_by<T>(list: List<T>, less: fn(a: T, b: T) -> Bool) -> List<T> {
+    if list is (T, (T, List<T>)) {
+        let (left, right) = halves(list, list);
+        merge_by(merge_sort_by(left, less), merge_sort_by(right, less), less)
+    } else {
+        list
+    }
+}
+
+/// The items of two lists in order, merged into one list in order, where `less(a, b)` is whether
+/// `a` comes before `b`. Items of `left` come before equal items of `right`.
+fn merge_by<T>(left: List<T>, right: List<T>, less: fn(a: T, b: T) -> Bool) -> List<T> {
+    if left is (T, List<T>) {
+        if right is (T, List<T>) {
+            if less(right.first, left.first) {
+                [right.first, ...merge_by(left, right.rest, less)]
+            } else {
+                [left.first, ...merge_by(left.rest, right, less)]
+            }
+        } else {
+            left
+        }
+    } else {
+        right
+    }
+}
+
+/// The first half of the list, and the rest. `ahead` starts at the start of the list, and moves two
+/// items for each one of `list`, so it reaches the end halfway through. Splitting into halves,
+/// rather than dealing the items out, keeps equal items in order.
+fn halves<T>(list: List<T>, ahead: List<T>) -> (List<T>, List<T>) {
+    if ahead is (T, (T, List<T>)) && list is (T, List<T>) {
+        let (left, right) = halves(list.rest, ahead.rest.rest);
+        ([list.first, ...left], right)
+    } else {
+        (nil, list)
+    }
+}
+
+/// Whether the integers are in ascending order, with each at least the one before it. Checking a
+/// list costs much less than sorting it, so a puzzle can take a list that the spender sorted, and
+/// check it.
+export fn is_sorted(list: List<Int>) -> Bool {
+    if list is (Int, (Int, List<Int>)) {
+        list.rest.first >= list.first && is_sorted(list.rest)
+    } else {
+        true
+    }
+}
+
+/// Whether the integers are in descending order, with each at most the one before it.
+export fn is_sorted_descending(list: List<Int>) -> Bool {
+    if list is (Int, (Int, List<Int>)) {
+        list.rest.first <= list.first && is_sorted_descending(list.rest)
+    } else {
+        true
+    }
+}
+
+/// Whether the integers are in ascending order, with each greater than the one before it, which
+/// also means that no integer is in the list twice.
+export fn is_strictly_sorted(list: List<Int>) -> Bool {
+    if list is (Int, (Int, List<Int>)) {
+        list.rest.first > list.first && is_strictly_sorted(list.rest)
+    } else {
+        true
+    }
+}
+
+/// Whether the integers are in descending order, with each less than the one before it, which also
+/// means that no integer is in the list twice.
+export fn is_strictly_sorted_descending(list: List<Int>) -> Bool {
+    if list is (Int, (Int, List<Int>)) {
+        list.rest.first < list.first && is_strictly_sorted_descending(list.rest)
+    } else {
+        true
+    }
+}
+
+/// Whether the items are in order, where `less(a, b)` is whether `a` comes before `b`: no item
+/// comes before the one before it. This is true of what `insertion_sort_by` and `merge_sort_by`
+/// return, with the same `less`.
+export fn is_sorted_by<T>(list: List<T>, less: fn(a: T, b: T) -> Bool) -> Bool {
+    if list is (T, (T, List<T>)) {
+        !less(list.rest.first, list.first) && is_sorted_by(list.rest, less)
+    } else {
+        true
+    }
+}
+
+/// Whether the items are in order, where `less(a, b)` is whether `a` comes before `b`: each item
+/// comes before the one after it, which also means that no two items are equal.
+export fn is_strictly_sorted_by<T>(list: List<T>, less: fn(a: T, b: T) -> Bool) -> Bool {
+    if list is (T, (T, List<T>)) {
+        less(list.first, list.rest.first) && is_strictly_sorted_by(list.rest, less)
+    } else {
+        true
+    }
 }

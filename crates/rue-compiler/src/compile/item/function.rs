@@ -141,6 +141,7 @@ pub fn declare_function(ctx: &mut Compiler, function: &AstFunctionItem, symbol: 
 
     if let Some(name) = function.name() {
         ctx.declaration_span(Declaration::Symbol(symbol), name.text_range());
+        ctx.document(Declaration::Symbol(symbol), function.syntax());
     }
 
     ctx.pop_declaration();

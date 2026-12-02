@@ -1,0 +1,85 @@
+#![warn(missing_docs)]
+
+export Shape::*;
+// Re-exports are documented where what they export is declared
+export helpers::one;
+
+/// Documented.
+export fn documented() -> Int {
+    1
+}
+
+export fn undocumented() -> Int {
+    2
+}
+
+// A plain comment isn't documentation
+export const LIMIT: Int = 3;
+
+/// Documented, but its fields aren't all.
+export struct Point {
+    /// Across.
+    x: Int,
+    y: Int,
+}
+
+export type Amount = Int;
+
+/// Documented, but its variants and their fields aren't all.
+export enum Shape {
+    /// A round shape.
+    Circle { radius: Int },
+    Square {
+        /// The length of each side.
+        side: Int,
+    },
+}
+
+export mod helpers {
+    export fn one() -> Int {
+        two()
+    }
+
+    // Only exported items need documentation
+    fn two() -> Int {
+        1
+    }
+}
+
+// The exports of a module that isn't exported itself need documentation too, since they're what
+// the rest of the file uses it through
+mod internal {
+    export fn three() -> Int {
+        3
+    }
+}
+
+/// Documented above the attribute.
+#[allow(unused_function)]
+export fn allowed() -> Int {
+    4
+}
+
+#[allow(missing_docs)]
+export fn not_reported() -> Int {
+    5
+}
+
+// Neither are tests, which nothing else uses
+export test fn exported_test() {}
+
+// Items that aren't exported, and their fields, don't need documentation
+struct Private {
+    value: Int,
+}
+
+fn main(point: Point, private: Private) -> Int {
+    documented()
+        + undocumented()
+        + LIMIT
+        + point.x
+        + point.y
+        + private.value
+        + helpers::one()
+        + internal::three()
+}

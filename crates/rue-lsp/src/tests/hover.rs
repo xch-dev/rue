@@ -188,6 +188,7 @@ fn main(num: In$0t) -> Int {
 "#,
         expect![[r#"
             type Int
+            /// A signed integer of any size, stored as a big-endian two's complement atom. Arithmetic produces it with no unneeded leading bytes, but an `Int` from a solution isn't checked for them.
         "#]],
     );
 }
@@ -202,6 +203,7 @@ fn fail() -> Nev$0er {
 "#,
         expect![[r#"
             type Never
+            /// The type of an expression that never produces a value, such as `raise`. It's assignable to every type.
         "#]],
     );
 }
@@ -449,6 +451,7 @@ fn main() -> Bytes32 {
         expect![[r#"
             fn sha256(value: Bytes) -> Bytes32
             fn sha256(...values: List<Bytes>) -> Bytes32
+            /// The SHA-256 hash of the bytes, or of several values joined together. It's computed when the program runs, even for a constant; `sha256_inline` computes it when compiling instead.
         "#]],
     );
 }
@@ -463,6 +466,7 @@ fn main() -> Int {
 "#,
         expect![[r#"
             inline fn unchecked_cast<T>(value: Any) -> T
+            /// Treats a value as being of type `T` without checking it. Nothing is compiled for it, so the value isn't changed or checked at runtime. Prefer narrowing with `is`, which checks the value.
         "#]],
     );
 }
@@ -547,6 +551,7 @@ fn main(values: Li$0st<Int>) -> Int {
 "#,
         expect![[r#"
             type List<T> = nil | (T, List<T>)
+            /// A list of items of type `T`: either `nil`, or a pair of an item and the rest of the list.
         "#]],
     );
 }

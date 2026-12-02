@@ -38,6 +38,7 @@ pub fn declare_module(ctx: &mut Compiler, module: &AstModuleItem) -> SymbolId {
     if let Some(name) = module.name() {
         insert_local_module(ctx, &name, symbol, module.export().is_some());
         ctx.declaration_span(Declaration::Symbol(symbol), name.text_range());
+        ctx.document(Declaration::Symbol(symbol), module.syntax());
     }
 
     symbol

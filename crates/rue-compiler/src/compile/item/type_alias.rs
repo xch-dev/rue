@@ -51,6 +51,7 @@ pub fn declare_type_alias(ctx: &mut Compiler, type_alias: &AstTypeAliasItem) -> 
         );
 
         ctx.declaration_span(Declaration::Type(ty), name.text_range());
+        ctx.document(Declaration::Type(ty), type_alias.syntax());
     }
 
     ctx.pop_declaration();

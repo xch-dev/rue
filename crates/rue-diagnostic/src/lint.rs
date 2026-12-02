@@ -247,6 +247,7 @@ lints! {
     ShadowedBinding("shadowed_binding", Allow, "Bindings and parameters that shadow another binding or parameter with the same name"),
     PreludeOverEnclosingItem("prelude_over_enclosing_item", Warn, "Names in inline modules that refer to the prelude or a builtin, while an enclosing module has an item with the same name, which inline modules don't see"),
     DebugStatement("debug_statement", Allow, "`debug` statements, which shouldn't be left in a release build"),
+    MissingDocs("missing_docs", Allow, "Exported items, and the fields and variants of exported structs and enums, that have no documentation (`///` comments)"),
     UnconditionalRecursion("unconditional_recursion", Warn, "Functions that call themselves on every path, so they never return"),
     NeedlessKeccak256Verify("needless_keccak256_verify", Allow, "`keccak256_verify` calls, which can be written as `assert keccak256(value) == hash` after hard fork 2 (warns by default with `hard_fork_2`)"),
     BracketedFor("bracketed_for", Warn, "Lists whose only item is a `for` expression, which is a list already, so the brackets make a list with one list in it"),

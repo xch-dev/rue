@@ -1,3 +1,5 @@
+/// Whether the two values are the same tree: atoms with the same bytes, or pairs with deeply equal
+/// firsts and rests.
 export fn deep_equal(a: Any, b: Any) -> Bool {
     if a is Bytes {
         if b is Bytes {

@@ -50,6 +50,7 @@ use tower_lsp_server::{Client, LanguageServer};
 
 use crate::cache::{
     HintKind, HintOptions, HoverInfo, Rename, Signatures, SymbolHoverKind, field_declarations,
+    markdown,
 };
 use crate::paths::{Paths, document, file_name, uri_to_path};
 use crate::position::{offset_to_position, offsets_to_range, source_range};
@@ -655,12 +656,13 @@ fn hover(cache: &mut Cache, position: Position) -> Option<Hover> {
         return None;
     }
 
+    // Each item's declaration is followed by its documentation, which is Markdown
     let content = infos
         .into_iter()
-        .map(|info| {
-            MarkedString::LanguageString(LanguageString {
+        .flat_map(|hovered| {
+            let declaration = MarkedString::LanguageString(LanguageString {
                 language: "rue".to_string(),
-                value: match &info {
+                value: match &hovered.info {
                     HoverInfo::Symbol(info) => match &info.kind {
                         SymbolHoverKind::Binding { type_name } => {
                             format!("let {}: {type_name}", info.name)
@@ -720,7 +722,9 @@ fn hover(cache: &mut Cache, position: Position) -> Option<Hover> {
                     HoverInfo::Variant(info) => format!("{}{}", info.name, info.declaration),
                     HoverInfo::Field(info) => format!("{}: {}", info.name, info.type_name),
                 },
-            })
+            });
+
+            std::iter::once(declaration).chain(hovered.documentation.map(MarkedString::String))
         })
         .collect();
 
@@ -870,17 +874,18 @@ fn signature_help(cache: &mut Cache, position: Position) -> Option<SignatureHelp
                     signature
                         .parameters
                         .iter()
-                        .map(|parameter| ParameterInformation {
+                        .zip(&signature.parameter_documentation)
+                        .map(|(parameter, documentation)| ParameterInformation {
                             label: ParameterLabel::LabelOffsets([
                                 offset(parameter.start),
                                 offset(parameter.end),
                             ]),
-                            documentation: None,
+                            documentation: documentation.clone().map(markdown),
                         })
                         .collect(),
                 ),
                 active_parameter: signature.active_parameter.map(|parameter| parameter as u32),
-                documentation: None,
+                documentation: signature.documentation.clone().map(markdown),
                 label: signature.label,
             }
         })

@@ -7,6 +7,7 @@ mod branches;
 mod casts;
 mod comparisons;
 mod conditions;
+mod docs;
 mod exports;
 mod guards;
 mod hard_fork;
@@ -51,6 +52,10 @@ pub(crate) const INPUT_PASSES: &[InputPass] = &[
     InputPass {
         lints: exports::LINTS,
         run: exports::check,
+    },
+    InputPass {
+        lints: docs::LINTS,
+        run: docs::check,
     },
     InputPass {
         lints: naming::LINTS,

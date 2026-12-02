@@ -54,6 +54,13 @@ pub struct Database {
     independent_operands: HashSet<HirId>,
     hir_scopes: HashMap<HirId, ScopeId>,
     default_fields: HashMap<TypeId, IndexMap<String, Value>>,
+    /// The documentation of each declaration that has any, from its `///` comments, or for the
+    /// builtins, from [`crate::builtin_type_documentation`] and
+    /// [`crate::builtin_symbol_documentation`].
+    documentation: HashMap<Declaration, String>,
+    /// The documentation of each field that has any, by the struct or variant it's in and then its
+    /// name, so that it can be looked up by the name without making a key.
+    field_documentation: HashMap<TypeId, HashMap<String, String>>,
     default_field_uses: HashMap<(TypeId, String), HirId>,
     /// The nodes that take the rest of a list that can have run out (see
     /// `Database::insert_unchecked_list_read`).
@@ -137,6 +144,8 @@ impl Database {
             // Only added to while compiling items and imports, which a lambda's body has none of
             default_fields: _,
             default_field_uses: _,
+            documentation: _,
+            field_documentation: _,
             enums: _,
             enum_members: _,
             reference_targets: _,
@@ -214,6 +223,32 @@ impl Database {
         self.tests.truncate(checkpoint.tests);
         self.relevant_declarations
             .truncate(checkpoint.relevant_declarations);
+    }
+
+    /// Sets the documentation of a declaration, which the language server shows with it.
+    pub fn set_documentation(&mut self, declaration: Declaration, documentation: String) {
+        self.documentation.insert(declaration, documentation);
+    }
+
+    /// The documentation of a declaration, if it has any.
+    pub fn documentation(&self, declaration: Declaration) -> Option<&str> {
+        self.documentation.get(&declaration).map(String::as_str)
+    }
+
+    /// Sets the documentation of a field of a struct or enum variant.
+    pub fn set_field_documentation(&mut self, ty: TypeId, field: String, documentation: String) {
+        self.field_documentation
+            .entry(ty)
+            .or_default()
+            .insert(field, documentation);
+    }
+
+    /// The documentation of a field of a struct or enum variant, if it has any.
+    pub fn field_documentation(&self, ty: TypeId, field: &str) -> Option<&str> {
+        self.field_documentation
+            .get(&ty)?
+            .get(field)
+            .map(String::as_str)
     }
 
     /// The nodes made since the checkpoint.
