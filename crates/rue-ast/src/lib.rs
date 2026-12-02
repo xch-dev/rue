@@ -233,6 +233,33 @@ impl AstItem {
     pub fn attributes(&self) -> impl Iterator<Item = AstAttribute> {
         leading_attributes(self.syntax().children_with_tokens())
     }
+
+    /// The `export` keyword of the item, if it has one. An import's is `None`, since an exported
+    /// import re-exports what it imports rather than declaring anything.
+    pub fn export(&self) -> Option<SyntaxToken> {
+        match self {
+            Self::SymbolItem(AstSymbolItem::FunctionItem(item)) => item.export(),
+            Self::SymbolItem(AstSymbolItem::ConstantItem(item)) => item.export(),
+            Self::SymbolItem(AstSymbolItem::ModuleItem(item)) => item.export(),
+            Self::TypeItem(AstTypeItem::StructItem(item)) => item.export(),
+            Self::TypeItem(AstTypeItem::TypeAliasItem(item)) => item.export(),
+            Self::TypeItem(AstTypeItem::EnumItem(item)) => item.export(),
+            Self::ImportItem(_) => None,
+        }
+    }
+
+    /// The name that the item declares, or `None` for an import, which doesn't declare one.
+    pub fn name(&self) -> Option<SyntaxToken> {
+        match self {
+            Self::SymbolItem(AstSymbolItem::FunctionItem(item)) => item.name(),
+            Self::SymbolItem(AstSymbolItem::ConstantItem(item)) => item.name(),
+            Self::SymbolItem(AstSymbolItem::ModuleItem(item)) => item.name(),
+            Self::TypeItem(AstTypeItem::StructItem(item)) => item.name(),
+            Self::TypeItem(AstTypeItem::TypeAliasItem(item)) => item.name(),
+            Self::TypeItem(AstTypeItem::EnumItem(item)) => item.name(),
+            Self::ImportItem(_) => None,
+        }
+    }
 }
 
 /// The documentation of a declaration (an item, struct field or enum variant): the text of the

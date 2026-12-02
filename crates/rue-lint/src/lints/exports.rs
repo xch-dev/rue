@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use rue_ast::{AstItem, AstNode, AstSymbolItem, AstTypeItem};
+use rue_ast::{AstItem, AstNode};
 use rue_diagnostic::{Applicability, Lint, Name, SrcLoc, Suggestion};
 use rue_hir::{Database, Declaration, Items, Symbol, SymbolId};
 use rue_types::{Type, TypeId};
@@ -371,16 +371,7 @@ fn reached_names(
 /// the item's name.
 fn export_keywords(input: &LintInput<'_>) -> HashMap<NameKey, SrcLoc> {
     keyword_locations(input, |node| {
-        let (export, name) = match AstItem::cast(node.clone())? {
-            AstItem::SymbolItem(AstSymbolItem::FunctionItem(item)) => (item.export(), item.name()),
-            AstItem::SymbolItem(AstSymbolItem::ConstantItem(item)) => (item.export(), item.name()),
-            AstItem::SymbolItem(AstSymbolItem::ModuleItem(item)) => (item.export(), item.name()),
-            AstItem::TypeItem(AstTypeItem::StructItem(item)) => (item.export(), item.name()),
-            AstItem::TypeItem(AstTypeItem::TypeAliasItem(item)) => (item.export(), item.name()),
-            AstItem::TypeItem(AstTypeItem::EnumItem(item)) => (item.export(), item.name()),
-            AstItem::ImportItem(_) => return None,
-        };
-
-        Some((export?, name?))
+        let item = AstItem::cast(node.clone())?;
+        Some((item.export()?, item.name()?))
     })
 }

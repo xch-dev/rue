@@ -1,5 +1,9 @@
 #![warn(missing_docs)]
 
+export Shape::*;
+// Re-exports are documented where what they export is declared
+export helpers::one;
+
 /// Documented.
 export fn documented() -> Int {
     1
@@ -60,6 +64,9 @@ export fn allowed() -> Int {
 export fn not_reported() -> Int {
     5
 }
+
+// Neither are tests, which nothing else uses
+export test fn exported_test() {}
 
 // Items that aren't exported, and their fields, don't need documentation
 struct Private {

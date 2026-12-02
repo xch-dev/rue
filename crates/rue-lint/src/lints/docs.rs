@@ -7,7 +7,9 @@ use crate::{LintContext, LintInput, srcloc};
 pub(crate) const LINTS: &[Lint] = &[Lint::MissingDocs];
 
 /// Reports the items written with `export` that have no documentation (`///` comments), and the
-/// fields and variants of exported structs and enums, which are exported with them.
+/// fields and variants of exported structs and enums, which are exported with them. An exported
+/// import re-exports something that's documented where it's declared, and a test is never used by
+/// other code, so neither is reported.
 pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
     for &(source, document) in &input.documents {
         for node in document.syntax().descendants() {
@@ -15,51 +17,40 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
                 continue;
             };
 
-            let (export, name, kind) = match &item {
-                AstItem::SymbolItem(AstSymbolItem::FunctionItem(item)) => {
-                    (item.export(), item.name(), "function")
-                }
-                AstItem::SymbolItem(AstSymbolItem::ConstantItem(item)) => {
-                    (item.export(), item.name(), "constant")
-                }
-                AstItem::SymbolItem(AstSymbolItem::ModuleItem(item)) => {
-                    (item.export(), item.name(), "module")
-                }
-                AstItem::TypeItem(AstTypeItem::StructItem(item)) => {
-                    (item.export(), item.name(), "struct")
-                }
-                AstItem::TypeItem(AstTypeItem::TypeAliasItem(item)) => {
-                    (item.export(), item.name(), "type alias")
-                }
-                AstItem::TypeItem(AstTypeItem::EnumItem(item)) => {
-                    (item.export(), item.name(), "enum")
-                }
-                // An import that's exported re-exports what's documented where it's declared
-                AstItem::ImportItem(_) => continue,
-            };
-
-            let Some(name) = name.filter(|_| export.is_some()) else {
+            let (Some(_), Some(name)) = (item.export(), item.name()) else {
                 continue;
             };
 
-            report(
-                cx,
-                source,
-                item.syntax(),
-                &name,
-                &format!("Exported {kind} `{}`", name.text()),
-            );
+            let kind = match &item {
+                AstItem::SymbolItem(AstSymbolItem::FunctionItem(function)) => {
+                    if function.test().is_some() {
+                        continue;
+                    }
+                    "function"
+                }
+                AstItem::SymbolItem(AstSymbolItem::ConstantItem(_)) => "constant",
+                AstItem::SymbolItem(AstSymbolItem::ModuleItem(_)) => "module",
+                AstItem::TypeItem(AstTypeItem::StructItem(_)) => "struct",
+                AstItem::TypeItem(AstTypeItem::TypeAliasItem(_)) => "type alias",
+                AstItem::TypeItem(AstTypeItem::EnumItem(_)) => "enum",
+                AstItem::ImportItem(_) => continue,
+            };
+
+            report(cx, source, item.syntax(), &name, || {
+                format!("Exported {kind} `{}`", name.text())
+            });
 
             match &item {
                 AstItem::TypeItem(AstTypeItem::StructItem(item)) => {
                     for field in item.fields() {
                         if let Some(field_name) = field.name() {
-                            let what = format!(
-                                "Field `{}` of exported struct `{}`",
-                                field_name.text(),
-                                name.text()
-                            );
-                            report(cx, source, field.syntax(), &field_name, &what);
+                            report(cx, source, field.syntax(), &field_name, || {
+                                format!(
+                                    "Field `{}` of exported struct `{}`",
+                                    field_name.text(),
+                                    name.text()
+                                )
+                            });
                         }
                     }
                 }
@@ -70,16 +61,19 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
                         };
 
                         let path = format!("{}::{}", name.text(), variant_name.text());
-                        let what = format!("Exported variant `{path}`");
-                        report(cx, source, variant.syntax(), &variant_name, &what);
+
+                        report(cx, source, variant.syntax(), &variant_name, || {
+                            format!("Exported variant `{path}`")
+                        });
 
                         for field in variant.struct_fields() {
                             if let Some(field_name) = field.name() {
-                                let what = format!(
-                                    "Field `{}` of exported variant `{path}`",
-                                    field_name.text()
-                                );
-                                report(cx, source, field.syntax(), &field_name, &what);
+                                report(cx, source, field.syntax(), &field_name, || {
+                                    format!(
+                                        "Field `{}` of exported variant `{path}`",
+                                        field_name.text()
+                                    )
+                                });
                             }
                         }
                     }
@@ -90,13 +84,13 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
     }
 }
 
-/// Reports the declaration at its name if it has no documentation.
+/// Reports the declaration at its name if it has no documentation, as what `describe` says it is.
 fn report(
     cx: &mut LintContext<'_>,
     source: &Source,
     declaration: &SyntaxNode,
     name: &SyntaxToken,
-    what: &str,
+    describe: impl FnOnce() -> String,
 ) {
     if rue_ast::documentation(declaration).is_some() {
         return;
@@ -105,6 +99,6 @@ fn report(
     cx.report(
         Lint::MissingDocs,
         srcloc(source, name.text_range()),
-        format!("{what} has no documentation"),
+        format!("{} has no documentation", describe()),
     );
 }
