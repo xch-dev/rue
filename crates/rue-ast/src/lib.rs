@@ -237,10 +237,11 @@ impl AstItem {
 
 /// The documentation of a declaration (an item, struct field or enum variant): the text of the
 /// `///` comments directly before it, with each line's `///` and the space after it removed, or
-/// `None` if there aren't any or they're empty. The comments can be above the declaration's
-/// attributes, between them or after the last one. Each comment has to start its own line, and a blank line, another comment or code between
-/// them ends them, so that a comment that isn't next to the declaration doesn't document it. A
-/// comment that starts with four slashes isn't documentation, as in Rust.
+/// `None` if there aren't any or they're empty. Empty lines at the start and end are left out. The
+/// comments can be above the declaration's attributes, between them or after the last one. Each
+/// comment has to start its own line, and a blank line, another comment or code between them ends
+/// them, so that a comment that isn't next to the declaration doesn't document it. A comment that
+/// starts with four slashes isn't documentation, as in Rust.
 pub fn documentation(node: &SyntaxNode) -> Option<String> {
     // The comments after the declaration's first attribute are inside its node, and the ones
     // before it are before the node, so the elements are walked back from the first thing in the
@@ -291,14 +292,11 @@ pub fn documentation(node: &SyntaxNode) -> Option<String> {
     }
 
     lines.reverse();
-    let documentation = lines.join("\n");
 
-    // Empty `///` lines on their own say nothing
-    if documentation.trim().is_empty() {
-        None
-    } else {
-        Some(documentation)
-    }
+    // Empty lines at the start and end say nothing, and neither do empty lines on their own
+    let first = lines.iter().position(|line| !line.trim().is_empty())?;
+    let last = lines.iter().rposition(|line| !line.trim().is_empty())?;
+    Some(lines[first..=last].join("\n"))
 }
 
 /// The text of a `///` comment, without the slashes, the space after them or the newline, or

@@ -476,3 +476,35 @@ fn test_generic_struct_completion_and_signature_help() {
     "#]]
     .assert_eq(&project.documented_signature_help());
 }
+
+#[test]
+fn test_path_type_completion() {
+    // A type reached through a path, such as a variant with fields
+    let project = TestProject::new(&[(
+        "main.rue",
+        "enum Shape {\n    /// A round shape.\n    Circle {\n        radius: Int,\n    },\n}\n\nfn main() -> Shape {\n    Shape::Cir$0\n}\n",
+    )]);
+
+    expect![[r#"
+        Circle [EnumMember]
+            /// A round shape.
+    "#]]
+    .assert_eq(&project.documented_completions());
+}
+
+#[test]
+fn test_alias_signature_help() {
+    // An initializer through an alias shows the alias's documentation, like hover does on its name
+    let project = TestProject::new(&[(
+        "main.rue",
+        "/// A point.\nstruct Point {\n    /// Across.\n    x: Int,\n}\n\n/// A location.\ntype Location = Point;\n\nfn main() -> Location {\n    Location { $0 }\n}\n",
+    )]);
+
+    expect![[r#"
+        > Location { [x: Int] }
+          /// A location.
+          x: Int:
+            /// Across.
+    "#]]
+    .assert_eq(&project.documented_signature_help());
+}

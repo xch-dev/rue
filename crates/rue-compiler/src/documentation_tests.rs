@@ -5,7 +5,29 @@ use rue_hir::{Declaration, Symbol};
 use rue_options::CompilerOptions;
 use rue_types::Type;
 
-use crate::{Compiler, SyntaxItemKind, test_utils::compile};
+use crate::{Compiler, SyntaxItem, SyntaxItemKind, test_utils::compile};
+
+/// The name and documentation of a declaration or field in the syntax map, or `None` if the item
+/// isn't one.
+fn declared<'a>(ctx: &'a Compiler, item: &SyntaxItem) -> Option<(Option<String>, Option<&'a str>)> {
+    let declaration = match &item.kind {
+        SyntaxItemKind::SymbolDeclaration(symbol) => Declaration::Symbol(*symbol),
+        SyntaxItemKind::TypeDeclaration(ty) => Declaration::Type(*ty),
+        SyntaxItemKind::FieldDeclaration(field) => {
+            return Some((
+                Some(field.name.clone()),
+                ctx.field_documentation(field.container, &field.name),
+            ));
+        }
+        _ => return None,
+    };
+
+    Some((
+        ctx.declaration_name(declaration)
+            .map(|name| name.text().to_string()),
+        ctx.documentation(declaration),
+    ))
+}
 
 /// The documentation of the declaration or field with the name in the source, or `None` if it
 /// has none. Panics if nothing with the name is declared.
@@ -16,28 +38,8 @@ fn documentation_of(source: &str, name: &str) -> Option<String> {
     let mut documentation = None;
 
     for item in ctx.syntax_map().items() {
-        let (item_name, item_documentation) = match &item.kind {
-            SyntaxItemKind::SymbolDeclaration(symbol) => {
-                let declaration = Declaration::Symbol(*symbol);
-                (
-                    ctx.declaration_name(declaration)
-                        .map(|name| name.text().to_string()),
-                    ctx.documentation(declaration),
-                )
-            }
-            SyntaxItemKind::TypeDeclaration(ty) => {
-                let declaration = Declaration::Type(*ty);
-                (
-                    ctx.declaration_name(declaration)
-                        .map(|name| name.text().to_string()),
-                    ctx.documentation(declaration),
-                )
-            }
-            SyntaxItemKind::FieldDeclaration(field) => (
-                Some(field.name.clone()),
-                ctx.field_documentation(field.container, &field.name),
-            ),
-            _ => continue,
+        let Some((item_name, item_documentation)) = declared(ctx, item) else {
+            continue;
         };
 
         if item_name.as_deref() == Some(name) {
@@ -107,12 +109,15 @@ fn documentation_rules() {
         // So do other comments, which aren't documentation
         ("/// Too far.\n// Plain.\nfn f() {}\n", None),
         ("/// Too far.\n/* Block. */\nfn f() {}\n", None),
+        ("/// Too far.\n/* Block. */ fn f() {}\n", None),
         ("/// Too far.\n//// Four slashes.\nfn f() {}\n", None),
         ("//// Four slashes.\nfn f() {}\n", None),
         // A `///` at the end of a line of code doesn't document what's on the next line
         ("const A: Int = 1; /// Not this.\nfn f() {}\n", None),
-        // Empty `///` lines on their own aren't documentation
+        // Empty `///` lines on their own aren't documentation, and empty lines at the start and end
+        // are left out
         ("///\n///\nfn f() {}\n", None),
+        ("///\n/// Doc.\n///\nfn f() {}\n", Some("Doc.")),
     ] {
         assert_eq!(
             documentation_of(source, "f").as_deref(),
@@ -143,45 +148,21 @@ fn std_is_documented() {
             continue;
         };
 
-        let (name, documented) = match &item.kind {
-            SyntaxItemKind::SymbolDeclaration(symbol) => {
-                // Parameters and bindings aren't documented on their own
-                if !matches!(
-                    ctx.symbol(*symbol),
-                    Symbol::Function(_) | Symbol::Constant(_) | Symbol::Module(_)
-                ) {
-                    continue;
-                }
-
-                let declaration = Declaration::Symbol(*symbol);
-                (
-                    ctx.declaration_name(declaration)
-                        .map(|name| name.text().to_string()),
-                    ctx.documentation(declaration).is_some(),
-                )
-            }
-            SyntaxItemKind::TypeDeclaration(ty) => {
-                // Generic parameters aren't documented on their own
-                if matches!(ctx.ty(*ty), Type::Generic(_)) {
-                    continue;
-                }
-
-                let declaration = Declaration::Type(*ty);
-                (
-                    ctx.declaration_name(declaration)
-                        .map(|name| name.text().to_string()),
-                    ctx.documentation(declaration).is_some(),
-                )
-            }
-            SyntaxItemKind::FieldDeclaration(field) => (
-                Some(field.name.clone()),
-                ctx.field_documentation(field.container, &field.name)
-                    .is_some(),
+        // Parameters, bindings and generic parameters aren't documented on their own
+        let documentable = match &item.kind {
+            SyntaxItemKind::SymbolDeclaration(symbol) => matches!(
+                ctx.symbol(*symbol),
+                Symbol::Function(_) | Symbol::Constant(_) | Symbol::Module(_)
             ),
-            _ => continue,
+            SyntaxItemKind::TypeDeclaration(ty) => !matches!(ctx.ty(*ty), Type::Generic(_)),
+            _ => true,
         };
 
-        if !documented {
+        let Some((name, documentation)) = declared(&ctx, item).filter(|_| documentable) else {
+            continue;
+        };
+
+        if documentation.is_none() {
             missing.push(format!("{path}: {}", name.unwrap_or_default()));
         }
     }

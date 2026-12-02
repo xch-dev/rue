@@ -28,9 +28,9 @@ pub fn builtin_type_documentation(name: &str) -> Option<&'static str> {
         }
         "R1Signature" => "A 64 byte secp256r1 signature, which `secp256r1_verify` checks.",
         "Int" => {
-            "A signed integer of any size, stored as a big-endian two's complement atom. Arithmetic \
-             produces it with no unneeded leading bytes, but an `Int` from a solution isn't \
-             checked for them."
+            "A signed integer of any size, stored as a big-endian two's complement atom. \
+             Arithmetic produces it with no unneeded leading bytes, but an `Int` from a solution \
+             isn't checked for them."
         }
         "Bool" => "`true` or `false`, which are the atoms `1` and `nil`.",
         "Any" => {
@@ -69,7 +69,7 @@ pub fn builtin_symbol_documentation(name: &str) -> Option<&'static str> {
         "sha256_inline" => {
             "The SHA-256 hash of the bytes. If they're known when compiling, the hash is computed \
              then and the program holds the 32 byte result, which costs less to run, and only \
-             takes more bytes than `sha256` when the value is shorter than 32 bytes."
+             takes more bytes than `sha256` when the value is a few bytes shorter than the hash."
         }
         "keccak256" => {
             "The Keccak-256 hash of the bytes, or of several values joined together, as used by \

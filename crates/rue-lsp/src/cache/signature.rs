@@ -306,9 +306,25 @@ impl Cache {
             .map(|field| self.field_documentation(ty, &field.name))
             .collect();
 
+        // The struct is documented like its name is on hover, so that an alias of it shows the
+        // alias's documentation, and otherwise like the struct it is
+        let documentation = initializer
+            .path()
+            .and_then(|path| path.segments().last())
+            .and_then(|segment| segment.name())
+            .and_then(|name| {
+                self.items_in(name.text_range())
+                    .find_map(|kind| match kind {
+                        SyntaxItemKind::TypeReference(ty) => Some(*ty),
+                        _ => None,
+                    })
+            })
+            .and_then(|reference| self.documentation(Declaration::Type(reference)))
+            .or_else(|| self.struct_documentation(ty));
+
         Some(Signatures {
             signatures: vec![Signature {
-                documentation: self.struct_documentation(ty),
+                documentation,
                 parameter_documentation,
                 ..Signature::new(&format!("{name} {{ "), &declarations, " }", active)
             }],
