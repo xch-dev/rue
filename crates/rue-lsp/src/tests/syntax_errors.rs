@@ -567,7 +567,7 @@ fn test_unfinished_parameters() {
         expect![[r#"
             hover:
             type Int
-            /// A signed integer of any size, stored as a big-endian two's complement atom with no unneeded leading bytes.
+            /// A signed integer of any size, stored as a big-endian two's complement atom. Arithmetic produces it with no unneeded leading bytes, but an `Int` from a solution isn't checked for them.
             definitions:
             <none>
             references:

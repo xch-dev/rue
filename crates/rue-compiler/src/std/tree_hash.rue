@@ -8,13 +8,13 @@ export fn tree_hash(value: Any) -> Bytes32 {
     }
 }
 
-/// The tree hash of an atom, which is `sha256(1, value)`.
+/// The tree hash of an atom, which is `sha256(1 as Bytes + value)`.
 export inline fn tree_hash_atom(value: Bytes) -> Bytes32 {
     sha256(1 as Bytes + value)
 }
 
 /// The tree hash of a pair, from the tree hashes of its first and rest, which is
-/// `sha256(2, first, rest)`.
+/// `sha256(2 as Bytes + first + rest)`.
 export inline fn tree_hash_pair(first: Bytes32, rest: Bytes32) -> Bytes32 {
     sha256(2 as Bytes + first + rest)
 }

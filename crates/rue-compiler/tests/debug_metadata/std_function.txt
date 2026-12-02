@@ -1,6 +1,6 @@
 ===== debug =====
 program: (a (q 2 (q 2 (i (= 23 (q . 3)) (q . 2) (q 8 (q . "assertion failed at std_function.rue:6:5"))) 1) (c (a 2 (c 2 5)) 1)) (c (q 2 (i (not (l 3)) (q 11 (concat (q . 1) 3)) (q 11 (concat (concat (q . 2) (a 2 (c 2 (f 3)))) (a 2 (c 2 (r 3)))))) 1) 1))
-sidecar: 3290 bytes
+sidecar: 3311 bytes
 files:
   std_function.rue
   std/tree_hash.rue
@@ -29,7 +29,7 @@ nodes:
             std/tree_hash.rue:7:58-7:68  (r 3)
 ===== release =====
 program: (a (q 2 (i (= 11 (q . 3)) (q 2 2 (c 2 5)) (q 8)) 1) (c (q 2 (i (l 3) (q 11 (q . 2) (a 2 (c 2 5)) (a 2 (c 2 7))) (q 11 (q . 1) 3)) 1) 1))
-sidecar: 2728 bytes
+sidecar: 2749 bytes
 files:
   std_function.rue
   std/tree_hash.rue

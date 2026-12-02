@@ -1,5 +1,6 @@
 //! Documentation comments: the `///` comments directly before a declaration, which hover,
-//! completion and signature help show with it.
+//! completion and signature help show with it. Which comments are documentation is tested in the
+//! compiler (`documentation_tests.rs`).
 
 use expect_test::{Expect, expect};
 
@@ -121,52 +122,6 @@ fn main() -> Int {
 }
 
 #[test]
-fn test_not_documentation() {
-    // A blank line or another comment between them ends the documentation, and a comment that
-    // starts with four slashes, or two, isn't documentation
-    check_hover(
-        r#"
-/// Too far away.
-
-/// Kept.
-// A plain comment.
-//// Four slashes.
-/** A block comment. */
-fn val$0ue() -> Int {
-    1
-}
-
-fn main() -> Int {
-    value()
-}
-"#,
-        expect![[r#"
-            fn value() -> Int
-        "#]],
-    );
-}
-
-#[test]
-fn test_after_code() {
-    // A comment at the end of a line of code isn't documentation for what's on the next line
-    check_hover(
-        r#"
-fn main() -> Int {
-    value()
-}
-
-const ONE: Int = 1; /// Not this.
-fn val$0ue() -> Int {
-    ONE
-}
-"#,
-        expect![[r#"
-            fn value() -> Int
-        "#]],
-    );
-}
-
-#[test]
 fn test_struct_and_fields() {
     check_hover(
         r#"
@@ -214,28 +169,7 @@ fn main(point: Point) -> Int {
 }
 
 #[test]
-fn test_field_after_trailing_comment() {
-    // The comment after a field on the same line documents the field on the next line, as in Rust
-    check_hover(
-        r#"
-struct Point {
-    x: Int, // Not documentation.
-    $0y: Int,
-}
-
-fn main(point: Point) -> Int {
-    point.x + point.y
-}
-"#,
-        expect![[r#"
-            y: Int
-        "#]],
-    );
-}
-
-#[test]
 fn test_generic_struct_field() {
-    // The field is reached through the struct with its generic filled in
     check_hover(
         r#"
 struct Wrapper<T> {
@@ -487,6 +421,58 @@ fn main() -> (Int, Int) {
     expect![[r#"
         > fn divmod([numerator: Int], denominator: Int) -> (Int, Int)
           /// The quotient and remainder of dividing the numerator by the denominator, rounding the quotient down (toward negative infinity), as a pair. It raises an error if the denominator is `0`.
+    "#]]
+    .assert_eq(&project.documented_signature_help());
+}
+
+#[test]
+fn test_enum_completion() {
+    // A unit variant is completed as the constant for it, and the enum through the namespace of its
+    // variants, which are both shown with the documentation of what they refer to
+    let source = |cursor: &str| {
+        format!(
+            "/// A direction.\nenum Direction {{\n    /// Toward the top.\n    Up,\n    Down,\n}}\n\nfn main() -> Direction {{\n    {cursor}\n}}\n"
+        )
+    };
+
+    let project = TestProject::new(&[("main.rue", &source("Direction::U$0"))]);
+    expect![[r#"
+        Up [EnumMember] Direction::Up
+            /// Toward the top.
+    "#]]
+    .assert_eq(&project.documented_completions());
+
+    let project = TestProject::new(&[("main.rue", &source("Directio$0"))]);
+    expect![[r#"
+        Direction [Enum]
+            /// A direction.
+    "#]]
+    .assert_eq(&project.documented_completions());
+}
+
+#[test]
+fn test_generic_struct_completion_and_signature_help() {
+    // The fields and the struct are reached through the struct with its generic filled in, which
+    // isn't the type they're declared in
+    let source = |body: &str| {
+        format!(
+            "/// A wrapped value.\nstruct Wrapper<T> {{\n    /// The value.\n    value: T,\n}}\n\nfn main(wrapper: Wrapper<Int>) -> Wrapper<Int> {{\n    {body}\n}}\n"
+        )
+    };
+
+    let project = TestProject::new(&[("main.rue", &source("wrapper.$0\n    wrapper"))]);
+    expect![[r#"
+        value [Field] Int
+            /// The value.
+    "#]]
+    .assert_eq(&project.documented_completions());
+
+    let project = TestProject::new(&[("main.rue", &source("Wrapper { $0 }"))]);
+    expect![[r#"
+        > Wrapper { [value: T] }
+          /// A wrapped value.
+          value: T:
+            /// The value.
     "#]]
     .assert_eq(&project.documented_signature_help());
 }

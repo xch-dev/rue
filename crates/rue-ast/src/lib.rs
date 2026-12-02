@@ -237,8 +237,8 @@ impl AstItem {
 
 /// The documentation of a declaration (an item, struct field or enum variant): the text of the
 /// `///` comments directly before it, with each line's `///` and the space after it removed, or
-/// `None` if there aren't any. The comments can be above the declaration's attributes or between
-/// them. Each comment has to start its own line, and a blank line, another comment or code between
+/// `None` if there aren't any or they're empty. The comments can be above the declaration's
+/// attributes, between them or after the last one. Each comment has to start its own line, and a blank line, another comment or code between
 /// them ends them, so that a comment that isn't next to the declaration doesn't document it. A
 /// comment that starts with four slashes isn't documentation, as in Rust.
 pub fn documentation(node: &SyntaxNode) -> Option<String> {
@@ -290,12 +290,15 @@ pub fn documentation(node: &SyntaxNode) -> Option<String> {
         newlines = 0;
     }
 
-    if lines.is_empty() {
-        return None;
-    }
-
     lines.reverse();
-    Some(lines.join("\n"))
+    let documentation = lines.join("\n");
+
+    // Empty `///` lines on their own say nothing
+    if documentation.trim().is_empty() {
+        None
+    } else {
+        Some(documentation)
+    }
 }
 
 /// The text of a `///` comment, without the slashes, the space after them or the newline, or

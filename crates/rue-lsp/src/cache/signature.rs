@@ -122,27 +122,21 @@ impl Cache {
             .as_ref()
             .map_or_else(|| "fn".to_string(), |name| format!("fn {}", name.text()));
 
-        // The function is documented if its name refers to a declaration with documentation
-        let documentation = name.as_ref().and_then(|name| {
+        // The function that the name refers to, if it's named
+        let symbol = name.as_ref().and_then(|name| {
             self.items_in(name.text_range())
                 .find_map(|kind| match kind {
                     SyntaxItemKind::SymbolReference(symbol) => Some(*symbol),
                     _ => None,
                 })
-                .and_then(|symbol| self.documentation(Declaration::Symbol(symbol)))
         });
 
+        let documentation =
+            symbol.and_then(|symbol| self.documentation(Declaration::Symbol(symbol)));
+
         // Builtins are checked on their own, so they have signatures rather than a type
-        if let Some(name) = &name
-            && let Some(builtin) = self
-                .items_in(name.text_range())
-                .find_map(|kind| match kind {
-                    SyntaxItemKind::SymbolReference(symbol) => match self.ctx.symbol(*symbol) {
-                        Symbol::Builtin(builtin) => Some(*builtin),
-                        _ => None,
-                    },
-                    _ => None,
-                })
+        if let Some(symbol) = symbol
+            && let Symbol::Builtin(builtin) = *self.ctx.symbol(symbol)
         {
             let signatures = builtin
                 .signatures()

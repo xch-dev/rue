@@ -56,11 +56,11 @@ export inline const CREATE_PUZZLE_ANNOUNCEMENT: 62 = 62;
 export inline const ASSERT_PUZZLE_ANNOUNCEMENT: 63 = 63;
 
 /// The opcode of the `AssertConcurrentSpend` condition, which asserts that a given coin is spent
-/// in the same block.
+/// in the same spend bundle.
 export inline const ASSERT_CONCURRENT_SPEND: 64 = 64;
 
 /// The opcode of the `AssertConcurrentPuzzle` condition, which asserts that a coin with a given
-/// puzzle hash is spent in the same block.
+/// puzzle hash is spent in the same spend bundle.
 export inline const ASSERT_CONCURRENT_PUZZLE: 65 = 65;
 
 /// The opcode of the `SendMessage` condition, which sends a message to a coin that must receive

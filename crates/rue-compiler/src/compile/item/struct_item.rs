@@ -179,7 +179,7 @@ pub(crate) fn compile_fields(
             }),
             name.text_range(),
         );
-        ctx.document_field(struct_type, name.text().to_string(), field.syntax());
+        ctx.document_field(struct_type, name.text(), field.syntax());
     }
 
     ctx.insert_field_types(struct_type, field_types);

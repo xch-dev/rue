@@ -188,7 +188,7 @@ fn main(num: In$0t) -> Int {
 "#,
         expect![[r#"
             type Int
-            /// A signed integer of any size, stored as a big-endian two's complement atom with no unneeded leading bytes.
+            /// A signed integer of any size, stored as a big-endian two's complement atom. Arithmetic produces it with no unneeded leading bytes, but an `Int` from a solution isn't checked for them.
         "#]],
     );
 }
@@ -451,7 +451,7 @@ fn main() -> Bytes32 {
         expect![[r#"
             fn sha256(value: Bytes) -> Bytes32
             fn sha256(...values: List<Bytes>) -> Bytes32
-            /// The SHA-256 hash of the bytes, or of several values joined together. Constant values are hashed when the program runs, which keeps it smaller; `sha256_inline` hashes them when it's compiled instead.
+            /// The SHA-256 hash of the bytes, or of several values joined together. It's computed when the program runs, even for a constant; `sha256_inline` computes it when compiling instead.
         "#]],
     );
 }

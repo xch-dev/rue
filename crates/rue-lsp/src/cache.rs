@@ -764,35 +764,26 @@ impl Cache {
     /// The documentation of a struct or enum variant, which can be reached through the struct with
     /// its generic types filled in, which isn't the type it's declared as.
     pub(crate) fn struct_documentation(&mut self, ty: TypeId) -> Option<String> {
-        if let Some(documentation) = self.documentation(Declaration::Type(ty)) {
-            return Some(documentation);
-        }
-
-        let semantic = rue_types::unwrap_semantic(self.ctx.types_mut(), ty, true);
-
-        let Type::Struct(declared) = self.ctx.ty(semantic) else {
-            return None;
-        };
-
-        self.documentation(Declaration::Type(declared.semantic))
+        let declared = self.declared_struct(ty);
+        self.documentation(Declaration::Type(declared))
     }
 
-    /// The documentation of a field of a struct or enum variant. The field can be reached through
-    /// the struct with its generic types filled in, which isn't the type it's declared in.
+    /// The documentation of a field of a struct or enum variant, which can be reached through the
+    /// struct with its generic types filled in, which isn't the type it's declared in.
     pub(crate) fn field_documentation(&mut self, container: TypeId, field: &str) -> Option<String> {
-        if let Some(documentation) = self.ctx.field_documentation(container, field) {
-            return Some(documentation.to_string());
+        let declared = self.declared_struct(container);
+        self.ctx
+            .field_documentation(declared, field)
+            .map(str::to_string)
+    }
+
+    /// The struct that declares the fields of a type (see `field_owner`), or the type itself.
+    fn declared_struct(&mut self, ty: TypeId) -> TypeId {
+        if let Some(&owner) = self.field_owners.get(&ty) {
+            return owner;
         }
 
-        let semantic = rue_types::unwrap_semantic(self.ctx.types_mut(), container, true);
-
-        let Type::Struct(declared) = self.ctx.ty(semantic) else {
-            return None;
-        };
-
-        self.ctx
-            .field_documentation(declared.semantic, field)
-            .map(str::to_string)
+        field_owner(&mut self.ctx, ty).unwrap_or(ty)
     }
 
     pub fn hover(&mut self, scopes: &Scopes, index: usize) -> Vec<Hovered> {

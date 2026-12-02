@@ -2419,9 +2419,10 @@ impl Compiler {
     }
 
     /// Records the documentation of a field from the `///` comments before its syntax.
-    pub fn document_field(&mut self, ty: TypeId, field: String, syntax: &SyntaxNode) {
+    pub fn document_field(&mut self, ty: TypeId, field: &str, syntax: &SyntaxNode) {
         if let Some(documentation) = rue_ast::documentation(syntax) {
-            self.db.set_field_documentation(ty, field, documentation);
+            self.db
+                .set_field_documentation(ty, field.to_string(), documentation);
         }
     }
 
