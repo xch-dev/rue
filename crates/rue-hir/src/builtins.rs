@@ -2,8 +2,9 @@ use rue_diagnostic::Name;
 use rue_types::{BuiltinTypes, FunctionParameter, FunctionType, Generic, Type, TypeId};
 
 use crate::{
-    Builtin, ConstantSymbol, Database, FunctionCall, FunctionKind, FunctionSymbol, Hir, HirId,
-    ParameterSymbol, Scope, ScopeId, Symbol, SymbolId, UnaryOp, Value,
+    Builtin, ConstantSymbol, Database, Declaration, FunctionCall, FunctionKind, FunctionSymbol,
+    Hir, HirId, ParameterSymbol, Scope, ScopeId, Symbol, SymbolId, UnaryOp, Value,
+    builtin_symbol_documentation, builtin_type_documentation,
 };
 
 #[derive(Debug, Clone)]
@@ -232,6 +233,8 @@ impl Builtins {
             false,
         );
 
+        document_builtins(db, &scope);
+
         let scope = db.alloc_scope(scope);
         let spread_list = spread_list(db, &types);
 
@@ -370,4 +373,51 @@ fn unchecked_cast(db: &mut Database, generic: TypeId, any: TypeId) -> SymbolId {
         body: reference,
         kind: FunctionKind::Inline,
     }))
+}
+
+/// Records the documentation of each builtin type, function and constant in the scope.
+fn document_builtins(db: &mut Database, scope: &Scope) {
+    for name in scope.type_names() {
+        if let (Some(ty), Some(documentation)) = (scope.ty(name), builtin_type_documentation(name))
+        {
+            db.set_documentation(Declaration::Type(ty), documentation.to_string());
+        }
+    }
+
+    for name in scope.symbol_names() {
+        if let (Some(symbol), Some(documentation)) =
+            (scope.symbol(name), builtin_symbol_documentation(name))
+        {
+            db.set_documentation(Declaration::Symbol(symbol), documentation.to_string());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every builtin is documented, so that a new one isn't added without it.
+    #[test]
+    fn every_builtin_is_documented() {
+        let mut db = Database::new();
+        let builtins = Builtins::new(&mut db);
+        let scope = db.scope(builtins.scope);
+
+        for name in scope.type_names() {
+            let ty = scope.ty(name).unwrap();
+            assert!(
+                db.documentation(Declaration::Type(ty)).is_some(),
+                "the builtin type `{name}` isn't documented"
+            );
+        }
+
+        for name in scope.symbol_names() {
+            let symbol = scope.symbol(name).unwrap();
+            assert!(
+                db.documentation(Declaration::Symbol(symbol)).is_some(),
+                "the builtin `{name}` isn't documented"
+            );
+        }
+    }
 }

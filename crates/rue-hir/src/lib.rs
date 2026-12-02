@@ -1,4 +1,5 @@
 mod analysis;
+mod builtin_docs;
 mod builtins;
 mod database;
 mod dependency_graph;
@@ -20,6 +21,7 @@ mod unresolved;
 mod value;
 
 pub use analysis::FailureAnalysis;
+pub use builtin_docs::*;
 pub use builtins::*;
 pub use database::*;
 pub use dependency_graph::*;

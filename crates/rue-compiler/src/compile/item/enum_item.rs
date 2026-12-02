@@ -115,6 +115,7 @@ pub fn declare_enum_item(ctx: &mut Compiler, enum_item: &AstEnumItem) -> (TypeId
         }
 
         ctx.declaration_span(Declaration::Type(ty), name.text_range());
+        ctx.document(Declaration::Type(ty), enum_item.syntax());
     }
 
     ctx.pop_declaration();
@@ -175,6 +176,7 @@ fn declare_variant(
     ctx.scope_mut(namespace)
         .insert_type(name.text().to_string(), ty, true);
     ctx.declaration_span(Declaration::Type(ty), name.text_range());
+    ctx.document(Declaration::Type(ty), variant.syntax());
 
     // Using a variant uses the enum, so that it isn't reported as unused
     ctx.add_reference(Declaration::Type(ty), Declaration::Type(enum_type));

@@ -6,7 +6,7 @@ use std::ops::Range;
 use rowan::{TextRange, TextSize, TokenAtOffset};
 use rue_ast::{AstExpr, AstFunctionCallExpr, AstNode, AstStructInitializerExpr};
 use rue_compiler::{CompletionContext, SyntaxCall, SyntaxItemKind};
-use rue_hir::Symbol;
+use rue_hir::{Declaration, Symbol};
 use rue_parser::{SyntaxKind, SyntaxNode, T};
 use rue_types::Type;
 
@@ -31,6 +31,10 @@ pub struct Signature {
     pub parameters: Vec<Range<usize>>,
     /// The parameter that the argument at the cursor is for.
     pub active_parameter: Option<usize>,
+    /// The documentation of the function or struct.
+    pub documentation: Option<String>,
+    /// The documentation of each parameter, which only a struct's fields can have.
+    pub parameter_documentation: Vec<Option<String>>,
 }
 
 impl Signature {
@@ -58,8 +62,10 @@ impl Signature {
 
         Self {
             label,
+            parameter_documentation: vec![None; ranges.len()],
             parameters: ranges,
             active_parameter,
+            documentation: None,
         }
     }
 
@@ -116,6 +122,16 @@ impl Cache {
             .as_ref()
             .map_or_else(|| "fn".to_string(), |name| format!("fn {}", name.text()));
 
+        // The function is documented if its name refers to a declaration with documentation
+        let documentation = name.as_ref().and_then(|name| {
+            self.items_in(name.text_range())
+                .find_map(|kind| match kind {
+                    SyntaxItemKind::SymbolReference(symbol) => Some(*symbol),
+                    _ => None,
+                })
+                .and_then(|symbol| self.documentation(Declaration::Symbol(symbol)))
+        });
+
         // Builtins are checked on their own, so they have signatures rather than a type
         if let Some(name) = &name
             && let Some(builtin) = self
@@ -131,7 +147,10 @@ impl Cache {
             let signatures = builtin
                 .signatures()
                 .iter()
-                .map(|signature| builtin_signature(&prefix, signature, argument))
+                .map(|signature| Signature {
+                    documentation: documentation.clone(),
+                    ..builtin_signature(&prefix, signature, argument)
+                })
                 .collect::<Vec<_>>();
 
             // The first signature that has a parameter for the argument at the cursor
@@ -206,7 +225,10 @@ impl Cache {
         );
 
         Some(Signatures {
-            signatures: vec![Signature::new(&prefix, &parameters, &suffix, argument)],
+            signatures: vec![Signature {
+                documentation,
+                ..Signature::new(&prefix, &parameters, &suffix, argument)
+            }],
             active: 0,
         })
     }
@@ -285,14 +307,17 @@ impl Cache {
             .unwrap_or(0);
 
         let declarations = field_declarations(&fields, nil_terminated);
+        let parameter_documentation = fields
+            .iter()
+            .map(|field| self.field_documentation(ty, &field.name))
+            .collect();
 
         Some(Signatures {
-            signatures: vec![Signature::new(
-                &format!("{name} {{ "),
-                &declarations,
-                " }",
-                active,
-            )],
+            signatures: vec![Signature {
+                documentation: self.struct_documentation(ty),
+                parameter_documentation,
+                ..Signature::new(&format!("{name} {{ "), &declarations, " }", active)
+            }],
             active: 0,
         })
     }

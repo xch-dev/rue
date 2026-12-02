@@ -1,3 +1,5 @@
+use std::iter;
+
 use paste::paste;
 use rue_parser::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken, T};
 
@@ -230,6 +232,103 @@ impl AstItem {
     /// This doesn't include the inner attributes at the start of a module's body.
     pub fn attributes(&self) -> impl Iterator<Item = AstAttribute> {
         leading_attributes(self.syntax().children_with_tokens())
+    }
+}
+
+/// The documentation of a declaration (an item, struct field or enum variant): the text of the
+/// `///` comments directly before it, with each line's `///` and the space after it removed, or
+/// `None` if there aren't any. The comments can be above the declaration's attributes or between
+/// them. Each comment has to start its own line, and a blank line, another comment or code between
+/// them ends them, so that a comment that isn't next to the declaration doesn't document it. A
+/// comment that starts with four slashes isn't documentation, as in Rust.
+pub fn documentation(node: &SyntaxNode) -> Option<String> {
+    // The comments after the declaration's first attribute are inside its node, and the ones
+    // before it are before the node, so the elements are walked back from the first thing in the
+    // node that isn't an attribute, through the attributes and into the node's parent
+    let first = node
+        .children_with_tokens()
+        .find(|element| element.kind() != SyntaxKind::Attribute && !element.kind().is_trivia());
+    let inside = first
+        .and_then(|first| first.prev_sibling_or_token())
+        .into_iter()
+        .flat_map(|element| iter::successors(Some(element), SyntaxElement::prev_sibling_or_token));
+    let outside = iter::successors(
+        node.prev_sibling_or_token(),
+        SyntaxElement::prev_sibling_or_token,
+    );
+
+    let mut lines = Vec::new();
+    // The line breaks between the element that was walked back to last and the one before it
+    let mut newlines = 0;
+
+    for (element, is_inside) in inside.map(|e| (e, true)).chain(outside.map(|e| (e, false))) {
+        let text = element.as_token().map_or("", SyntaxToken::text);
+
+        match element.kind() {
+            SyntaxKind::Whitespace => {
+                newlines += text.matches('\n').count();
+                continue;
+            }
+            // A line comment includes the newline after it
+            SyntaxKind::LineComment => {
+                let blank_line = newlines + usize::from(text.ends_with('\n')) > 1;
+
+                let Some(line) = doc_comment_text(text) else {
+                    break;
+                };
+
+                if blank_line || !starts_line(&element) {
+                    break;
+                }
+
+                lines.push(line);
+            }
+            SyntaxKind::Attribute if is_inside && newlines <= 1 => {}
+            _ => break,
+        }
+
+        newlines = 0;
+    }
+
+    if lines.is_empty() {
+        return None;
+    }
+
+    lines.reverse();
+    Some(lines.join("\n"))
+}
+
+/// The text of a `///` comment, without the slashes, the space after them or the newline, or
+/// `None` if the comment isn't documentation.
+fn doc_comment_text(comment: &str) -> Option<String> {
+    let rest = comment.strip_prefix("///")?;
+
+    if rest.starts_with('/') {
+        return None;
+    }
+
+    let rest = rest.trim_end_matches(['\r', '\n']);
+    Some(rest.strip_prefix(' ').unwrap_or(rest).to_string())
+}
+
+/// Whether nothing but whitespace is before the element on its line.
+fn starts_line(element: &SyntaxElement) -> bool {
+    let mut previous = element.prev_sibling_or_token();
+
+    if let Some(whitespace) = previous.as_ref().and_then(|element| element.as_token())
+        && whitespace.kind() == SyntaxKind::Whitespace
+    {
+        if whitespace.text().contains('\n') {
+            return true;
+        }
+        previous = whitespace.prev_sibling_or_token();
+    }
+
+    // A line comment ends with a newline, and the start of the parent is the start of the file
+    // or a line before it
+    match previous {
+        None => true,
+        Some(previous) => previous.kind() == SyntaxKind::LineComment,
     }
 }
 

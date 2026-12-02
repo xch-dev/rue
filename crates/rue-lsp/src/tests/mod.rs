@@ -2,6 +2,7 @@ mod ambiguity;
 mod background;
 mod completion;
 mod diagnostics;
+mod documentation;
 mod for_expressions;
 mod formatting;
 mod hover;
@@ -32,13 +33,13 @@ use tower_lsp_server::LspService;
 use tower_lsp_server::ls_types::{
     CodeActionContext, CodeActionOrCommand, CodeActionParams, CompletionParams, CompletionResponse,
     Diagnostic, DocumentChangeOperation, DocumentChanges, DocumentFormattingParams, DocumentSymbol,
-    DocumentSymbolParams, DocumentSymbolResponse, FormattingOptions, GotoDefinitionParams,
-    GotoDefinitionResponse, HoverContents, HoverParams, InlayHintLabel, InlayHintParams,
-    InlayHintTooltip, Location, MarkedString, NumberOrString, OneOf, ParameterLabel,
-    PartialResultParams, Position, PrepareRenameResponse, Range, ReferenceContext, ReferenceParams,
-    RenameParams, ResourceOp, SignatureHelpParams, TextDocumentIdentifier,
-    TextDocumentPositionParams, TextEdit, Uri, WorkDoneProgressParams, WorkspaceEdit,
-    WorkspaceSymbolParams, WorkspaceSymbolResponse,
+    DocumentSymbolParams, DocumentSymbolResponse, Documentation, FormattingOptions,
+    GotoDefinitionParams, GotoDefinitionResponse, HoverContents, HoverParams, InlayHintLabel,
+    InlayHintParams, InlayHintTooltip, Location, MarkedString, MarkupContent, MarkupKind,
+    NumberOrString, OneOf, ParameterLabel, PartialResultParams, Position, PrepareRenameResponse,
+    Range, ReferenceContext, ReferenceParams, RenameParams, ResourceOp, SignatureHelpParams,
+    TextDocumentIdentifier, TextDocumentPositionParams, TextEdit, Uri, WorkDoneProgressParams,
+    WorkspaceEdit, WorkspaceSymbolParams, WorkspaceSymbolResponse,
 };
 
 use crate::paths::{path_to_uri, uri_to_path};
@@ -311,6 +312,16 @@ impl TestProject {
     }
 
     pub fn completions(&self) -> String {
+        self.render_completions(false)
+    }
+
+    /// Renders the completions like [`Self::completions`], with each one's documentation under
+    /// it as `///` lines.
+    pub fn documented_completions(&self) -> String {
+        self.render_completions(true)
+    }
+
+    fn render_completions(&self, documented: bool) -> String {
         let (uri, position) = self.cursor();
 
         let response = self.backend().on_completion(&CompletionParams {
@@ -342,6 +353,10 @@ impl TestProject {
                 .unwrap_or_default();
 
             writeln!(output, "{} [{kind}]{detail}", item.label).unwrap();
+
+            if documented && let Some(documentation) = item.documentation {
+                write_documentation(&mut output, "    ", &documentation_text(documentation));
+            }
         }
 
         output
@@ -502,6 +517,16 @@ impl TestProject {
     /// Renders the signatures at the cursor, with the active parameter of each in brackets and
     /// the active signature marked, or `<none>`.
     pub fn signature_help(&self) -> String {
+        self.render_signature_help(false)
+    }
+
+    /// Renders the signature help like [`Self::signature_help`], with the documentation of each
+    /// signature and parameter under it as `///` lines.
+    pub fn documented_signature_help(&self) -> String {
+        self.render_signature_help(true)
+    }
+
+    fn render_signature_help(&self, documented: bool) -> String {
         let (uri, position) = self.cursor();
 
         let Some(help) = block_on(self.backend().signature_help(SignatureHelpParams {
@@ -543,6 +568,7 @@ impl TestProject {
 
             let mut label = String::new();
             let mut end = 0;
+            let mut parameter_documentation = String::new();
 
             for (j, parameter) in signature.parameters.unwrap().into_iter().enumerate() {
                 let ParameterLabel::LabelOffsets([start, stop]) = parameter.label else {
@@ -560,12 +586,27 @@ impl TestProject {
                 }
 
                 end = stop;
+
+                if documented && let Some(documentation) = parameter.documentation {
+                    writeln!(parameter_documentation, "  {}:", text(start..stop)).unwrap();
+                    write_documentation(
+                        &mut parameter_documentation,
+                        "    ",
+                        &documentation_text(documentation),
+                    );
+                }
             }
 
             label.push_str(&text(end..units.len() as u32));
 
             let marker = if i == active { ">" } else { " " };
             writeln!(output, "{marker} {label}").unwrap();
+
+            if documented && let Some(documentation) = signature.documentation {
+                write_documentation(&mut output, "  ", &documentation_text(documentation));
+            }
+
+            output.push_str(&parameter_documentation);
         }
 
         output
@@ -925,19 +966,46 @@ fn hover(backend: &Backend, uri: Uri, position: Position) -> String {
 
     let mut output = String::new();
 
+    // Each item's declaration is a code block, which its documentation can follow
     for (i, content) in contents.into_iter().enumerate() {
-        let MarkedString::LanguageString(content) = content else {
-            panic!("unexpected marked string: {content:?}");
-        };
+        match content {
+            MarkedString::LanguageString(content) => {
+                if i > 0 {
+                    output.push_str("---\n");
+                }
 
-        if i > 0 {
-            output.push_str("---\n");
+                writeln!(output, "{}", content.value).unwrap();
+            }
+            MarkedString::String(documentation) => {
+                assert!(i > 0, "documentation without a declaration");
+                write_documentation(&mut output, "", &documentation);
+            }
         }
-
-        writeln!(output, "{}", content.value).unwrap();
     }
 
     output
+}
+
+/// Writes documentation as `///` lines, indented.
+fn write_documentation(output: &mut String, indent: &str, documentation: &str) {
+    for line in documentation.lines() {
+        if line.is_empty() {
+            writeln!(output, "{indent}///").unwrap();
+        } else {
+            writeln!(output, "{indent}/// {line}").unwrap();
+        }
+    }
+}
+
+/// The text of documentation, which the server always sends as Markdown.
+fn documentation_text(documentation: Documentation) -> String {
+    match documentation {
+        Documentation::MarkupContent(MarkupContent {
+            kind: MarkupKind::Markdown,
+            value,
+        }) => value,
+        documentation => panic!("unexpected documentation: {documentation:?}"),
+    }
 }
 
 fn range_string(range: Range) -> String {

@@ -565,19 +565,20 @@ fn test_unfinished_parameters() {
     check(
         "fn main(value: Int$0\n",
         expect![[r#"
-        hover:
-        type Int
-        definitions:
-        <none>
-        references:
-        main.rue:0:15-0:18
-        completions:
-        Int [Struct]
-        Signature [Struct]
-        K1Signature [Struct]
-        R1Signature [Struct]
-        ...
-    "#]],
+            hover:
+            type Int
+            /// A signed integer of any size, stored as a big-endian two's complement atom with no unneeded leading bytes.
+            definitions:
+            <none>
+            references:
+            main.rue:0:15-0:18
+            completions:
+            Int [Struct]
+            Signature [Struct]
+            K1Signature [Struct]
+            R1Signature [Struct]
+            ...
+        "#]],
     );
 }
 

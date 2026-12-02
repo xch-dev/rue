@@ -14,7 +14,8 @@ use rue_lexer::{Lexer, TokenKind};
 use rue_parser::{SyntaxKind, SyntaxToken, T};
 use rue_types::{DISCRIMINANT_FIELD, Type, TypeId, Union};
 use tower_lsp_server::ls_types::{
-    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, Location, Position,
+    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, Documentation, Location,
+    MarkupContent, MarkupKind, Position,
 };
 
 mod hints;
@@ -31,6 +32,13 @@ use crate::position::{position_to_offset, source_range};
 
 #[derive(Debug, Clone)]
 pub struct Scopes(Vec<ScopeId>);
+
+/// What's shown on hover for one item at the cursor: its declaration, and its documentation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hovered {
+    pub info: HoverInfo,
+    pub documentation: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HoverInfo {
@@ -517,13 +525,14 @@ impl Cache {
                         .into_iter()
                         .flat_map(|(fields, _)| fields)
                     {
-                        fields.insert(field.name, field.type_name);
+                        let documentation = self.field_documentation(semantic, &field.name);
+                        fields.insert(field.name, (field.type_name, documentation));
                     }
                 }
                 Type::Atom(_) => {
                     let ty = self.ctx.builtins().types.int;
                     let type_name = self.type_name(scopes, ty);
-                    fields.insert("length".to_string(), type_name);
+                    fields.insert("length".to_string(), (type_name, None));
                 }
                 Type::Pair(_) | Type::Union(_) => {
                     let pairs = rue_types::extract_pairs(self.ctx.types_mut(), ty, true);
@@ -548,14 +557,14 @@ impl Cache {
                         let first = self.type_name(scopes, first);
                         let rest = self.type_name(scopes, rest);
 
-                        fields.insert("first".to_string(), first);
-                        fields.insert("rest".to_string(), rest);
+                        fields.insert("first".to_string(), (first, None));
+                        fields.insert("rest".to_string(), (rest, None));
                     }
                 }
                 _ => {}
             }
 
-            for (field, field_type) in fields {
+            for (field, (field_type, documentation)) in fields {
                 if specified_fields
                     .as_ref()
                     .is_some_and(|fields| fields.contains(&field))
@@ -566,10 +575,13 @@ impl Cache {
                 if let Some(score) = fuzzy_match(&partial, &field) {
                     scored_items.push((
                         score,
-                        create_completion_item(
-                            field,
-                            Some(CompletionItemKind::FIELD),
-                            Some(field_type),
+                        documented(
+                            create_completion_item(
+                                field,
+                                Some(CompletionItemKind::FIELD),
+                                Some(field_type),
+                            ),
+                            documentation,
                         ),
                     ));
                 }
@@ -634,7 +646,10 @@ impl Cache {
                         self.symbol_detail(scopes, symbol, ty)
                     });
                     let kind = self.symbol_kind(symbol);
-                    scored_items.push((score, create_completion_item(name, kind, detail)));
+                    let documentation = self.documentation(Declaration::Symbol(symbol));
+                    let item =
+                        documented(create_completion_item(name, kind, detail), documentation);
+                    scored_items.push((score, item));
                 }
             }
 
@@ -650,8 +665,9 @@ impl Cache {
                 if let Some(score) = fuzzy_match(&partial, &name) {
                     let type_name = self.inner_type(ty).map(|ty| self.type_name(scopes, ty));
                     let kind = self.type_kind(ty);
-
-                    scored_items.push((score, create_completion_item(name, Some(kind), type_name)));
+                    let documentation = self.documentation(Declaration::Type(ty));
+                    let item = create_completion_item(name, Some(kind), type_name);
+                    scored_items.push((score, documented(item, documentation)));
                 }
             }
         }
@@ -706,7 +722,10 @@ impl Cache {
                         self.symbol_detail(scopes, symbol, ty)
                     });
                     let kind = self.symbol_kind(symbol);
-                    scored_items.push((score, create_completion_item(name, kind, detail)));
+                    let documentation = self.documentation(Declaration::Symbol(symbol));
+                    let item =
+                        documented(create_completion_item(name, kind, detail), documentation);
+                    scored_items.push((score, item));
                 }
             }
 
@@ -722,8 +741,9 @@ impl Cache {
                 if let Some(score) = fuzzy_match(&partial, &name) {
                     let type_name = self.inner_type(ty).map(|ty| self.type_name(scopes, ty));
                     let kind = self.type_kind(ty);
-
-                    scored_items.push((score, create_completion_item(name, Some(kind), type_name)));
+                    let documentation = self.documentation(Declaration::Type(ty));
+                    let item = create_completion_item(name, Some(kind), type_name);
+                    scored_items.push((score, documented(item, documentation)));
                 }
             }
         }
@@ -735,7 +755,47 @@ impl Cache {
         scored_items.into_iter().map(|(_, item)| item).collect()
     }
 
-    pub fn hover(&mut self, scopes: &Scopes, index: usize) -> Vec<HoverInfo> {
+    /// The documentation of a declaration, or of the one that references to it are shown as.
+    pub(crate) fn documentation(&self, declaration: Declaration) -> Option<String> {
+        let declaration = self.ctx.reference_target(declaration);
+        self.ctx.documentation(declaration).map(str::to_string)
+    }
+
+    /// The documentation of a struct or enum variant, which can be reached through the struct with
+    /// its generic types filled in, which isn't the type it's declared as.
+    pub(crate) fn struct_documentation(&mut self, ty: TypeId) -> Option<String> {
+        if let Some(documentation) = self.documentation(Declaration::Type(ty)) {
+            return Some(documentation);
+        }
+
+        let semantic = rue_types::unwrap_semantic(self.ctx.types_mut(), ty, true);
+
+        let Type::Struct(declared) = self.ctx.ty(semantic) else {
+            return None;
+        };
+
+        self.documentation(Declaration::Type(declared.semantic))
+    }
+
+    /// The documentation of a field of a struct or enum variant. The field can be reached through
+    /// the struct with its generic types filled in, which isn't the type it's declared in.
+    pub(crate) fn field_documentation(&mut self, container: TypeId, field: &str) -> Option<String> {
+        if let Some(documentation) = self.ctx.field_documentation(container, field) {
+            return Some(documentation.to_string());
+        }
+
+        let semantic = rue_types::unwrap_semantic(self.ctx.types_mut(), container, true);
+
+        let Type::Struct(declared) = self.ctx.ty(semantic) else {
+            return None;
+        };
+
+        self.ctx
+            .field_documentation(declared.semantic, field)
+            .map(str::to_string)
+    }
+
+    pub fn hover(&mut self, scopes: &Scopes, index: usize) -> Vec<Hovered> {
         let mut infos = Vec::new();
 
         let items = self
@@ -752,47 +812,57 @@ impl Cache {
                         continue;
                     };
 
-                    if let Symbol::Module(_) = self.ctx.symbol(symbol) {
-                        infos.push(HoverInfo::Module(ModuleHoverInfo { name }));
+                    let documentation = self.documentation(Declaration::Symbol(symbol));
+
+                    let info = if let Symbol::Module(_) = self.ctx.symbol(symbol) {
+                        HoverInfo::Module(ModuleHoverInfo { name })
                     } else {
                         let kind = self.symbol_hover_kind(scopes, symbol);
-                        infos.push(HoverInfo::Symbol(SymbolHoverInfo { name, kind }));
-                    }
+                        HoverInfo::Symbol(SymbolHoverInfo { name, kind })
+                    };
+
+                    infos.push(Hovered {
+                        info,
+                        documentation,
+                    });
                 }
                 SyntaxItemKind::TypeDeclaration(ty) | SyntaxItemKind::TypeReference(ty) => {
-                    if self.ctx.enum_variants(ty).is_some() {
-                        let info = self.enum_hover(scopes, ty);
-                        infos.push(HoverInfo::Enum(info));
-                        continue;
-                    }
+                    let documentation = self.documentation(Declaration::Type(ty));
 
-                    if let Some(info) = self.variant_hover(scopes, ty) {
-                        infos.push(HoverInfo::Variant(info));
-                        continue;
-                    }
-
-                    let fields = self.struct_fields(scopes, ty);
-
-                    if let Some((fields, nil_terminated)) = fields {
-                        infos.push(HoverInfo::Struct(StructHoverInfo {
+                    let info = if self.ctx.enum_variants(ty).is_some() {
+                        HoverInfo::Enum(self.enum_hover(scopes, ty))
+                    } else if let Some(info) = self.variant_hover(scopes, ty) {
+                        HoverInfo::Variant(info)
+                    } else if let Some((fields, nil_terminated)) = self.struct_fields(scopes, ty) {
+                        HoverInfo::Struct(StructHoverInfo {
                             name: self.declared_type_name(scopes, ty),
                             fields,
                             nil_terminated,
-                        }));
+                        })
                     } else {
-                        infos.push(HoverInfo::Type(TypeHoverInfo {
+                        HoverInfo::Type(TypeHoverInfo {
                             name: self.declared_type_name(scopes, ty),
                             inner_name: self.inner_type(ty).map(|ty| self.type_name(scopes, ty)),
-                        }));
-                    }
+                        })
+                    };
+
+                    infos.push(Hovered {
+                        info,
+                        documentation,
+                    });
                 }
                 SyntaxItemKind::FieldDeclaration(field)
                 | SyntaxItemKind::FieldReference(field)
                 | SyntaxItemKind::FieldInitializer(field) => {
-                    infos.push(HoverInfo::Field(FieldHoverInfo {
-                        name: field.name,
-                        type_name: self.type_name(scopes, field.ty),
-                    }));
+                    let documentation = self.field_documentation(field.container, &field.name);
+
+                    infos.push(Hovered {
+                        info: HoverInfo::Field(FieldHoverInfo {
+                            type_name: self.type_name(scopes, field.ty),
+                            name: field.name,
+                        }),
+                        documentation,
+                    });
                 }
                 SyntaxItemKind::Call(_)
                 | SyntaxItemKind::Scope(_)
@@ -1427,6 +1497,22 @@ fn create_completion_item(
         }),
         ..Default::default()
     }
+}
+
+/// The completion item with its documentation.
+fn documented(item: CompletionItem, documentation: Option<String>) -> CompletionItem {
+    CompletionItem {
+        documentation: documentation.map(markdown),
+        ..item
+    }
+}
+
+/// Documentation, which is Markdown.
+pub(crate) fn markdown(value: String) -> Documentation {
+    Documentation::MarkupContent(MarkupContent {
+        kind: MarkupKind::Markdown,
+        value,
+    })
 }
 
 fn base_symbol_kind(symbol: &Symbol) -> Option<CompletionItemKind> {

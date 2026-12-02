@@ -66,6 +66,7 @@ pub fn declare_struct_item(ctx: &mut Compiler, struct_item: &AstStructItem) -> (
         );
 
         ctx.declaration_span(Declaration::Type(ty), name.text_range());
+        ctx.document(Declaration::Type(ty), struct_item.syntax());
     }
 
     ctx.pop_declaration();
@@ -178,6 +179,7 @@ pub(crate) fn compile_fields(
             }),
             name.text_range(),
         );
+        ctx.document_field(struct_type, name.text().to_string(), field.syntax());
     }
 
     ctx.insert_field_types(struct_type, field_types);

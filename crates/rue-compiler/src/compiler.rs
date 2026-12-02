@@ -2411,6 +2411,20 @@ impl Compiler {
         );
     }
 
+    /// Records the documentation of a declaration from the `///` comments before its syntax.
+    pub fn document(&mut self, declaration: Declaration, syntax: &SyntaxNode) {
+        if let Some(documentation) = rue_ast::documentation(syntax) {
+            self.db.set_documentation(declaration, documentation);
+        }
+    }
+
+    /// Records the documentation of a field from the `///` comments before its syntax.
+    pub fn document_field(&mut self, ty: TypeId, field: String, syntax: &SyntaxNode) {
+        if let Some(documentation) = rue_ast::documentation(syntax) {
+            self.db.set_field_documentation(ty, field, documentation);
+        }
+    }
+
     pub fn reference_span(&mut self, reference: Declaration, span: TextRange) {
         let reference = self.db.reference_target(reference);
         self.add_syntax(SyntaxItemKind::reference(reference), span);

@@ -32,6 +32,7 @@ pub fn declare_constant(ctx: &mut Compiler, constant: &AstConstantItem, symbol: 
 
     if let Some(name) = constant.name() {
         ctx.declaration_span(Declaration::Symbol(symbol), name.text_range());
+        ctx.document(Declaration::Symbol(symbol), constant.syntax());
     }
 
     ctx.pop_declaration();

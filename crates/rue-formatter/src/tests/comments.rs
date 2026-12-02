@@ -504,3 +504,41 @@ fn multiline_comments_at_the_start_of_a_line_add_no_blank_lines() {
         "#]],
     );
 }
+
+#[test]
+fn doc_comments_stay_next_to_their_declarations() {
+    // A blank line between a `///` comment and its declaration would stop it documenting it, so
+    // none is added there, even between attributes or in a struct's fields
+    check(
+        "/// The first.\nfn first()->Int{1}\n/// Above.\n#[allow(unused_function)]\n/// After.\nfn second()->Int{2}\n/// A point.\nstruct Point{\n/// Across.\nx:Int,y:Int,\n/// Up.\nz:Int}\n/// A direction.\nenum Direction{\n/// Up.\nUp,Down}",
+        expect![[r#"
+            /// The first.
+            fn first() -> Int {
+                1
+            }
+
+            /// Above.
+            #[allow(unused_function)]
+            /// After.
+            fn second() -> Int {
+                2
+            }
+
+            /// A point.
+            struct Point {
+                /// Across.
+                x: Int,
+                y: Int,
+                /// Up.
+                z: Int,
+            }
+
+            /// A direction.
+            enum Direction {
+                /// Up.
+                Up,
+                Down,
+            }
+        "#]],
+    );
+}
