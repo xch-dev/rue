@@ -1,13 +1,16 @@
 import tree_hash::{tree_hash_atom, tree_hash_pair};
 
+/// The tree hash of `(q . value)`, from the tree hash of `value`.
 inline fn quote_hash(value: Bytes32) -> Bytes32 {
     tree_hash_pair(tree_hash_atom(1 as Bytes), value)
 }
 
+/// The tree hash of the list `(first rest)`, from the tree hashes of its items.
 inline fn two_item_list_hash(first: Bytes32, rest: Bytes32) -> Bytes32 {
     tree_hash_pair(first, tree_hash_pair(rest, tree_hash_atom(nil)))
 }
 
+/// The tree hash of `(a (q . mod) environment)`, from the tree hashes of `mod` and `environment`.
 fn apply_hash(mod_hash: Bytes32, environment_hash: Bytes32) -> Bytes32 {
     sha256(
         2 as Bytes
@@ -16,6 +19,8 @@ fn apply_hash(mod_hash: Bytes32, environment_hash: Bytes32) -> Bytes32 {
     )
 }
 
+/// The tree hash of `(c (q . parameter) environment)`, from the tree hashes of `parameter` and
+/// `environment`.
 fn update_hash_with_parameter(parameter_hash: Bytes32, environment_hash: Bytes32) -> Bytes32 {
     sha256(
         2 as Bytes
@@ -24,12 +29,17 @@ fn update_hash_with_parameter(parameter_hash: Bytes32, environment_hash: Bytes32
     )
 }
 
+/// The tree hash of the environment that currying builds from the parameters, which is
+/// `(c (q . parameter) ...)` for each parameter in order, ending in `1`, from the tree hashes of
+/// the parameters.
 fn curried_params_hash(parameters: List<Bytes32>) -> Bytes32 {
     for parameter in parameters fold hash = tree_hash_atom(1 as Bytes) {
         update_hash_with_parameter(parameter, hash)
     }
 }
 
+/// The tree hash of the puzzle with the parameters curried into it, from the tree hash of the
+/// puzzle and the tree hashes of the parameters, in order.
 export fn curry_tree_hash(mod_hash: Bytes32, parameters: List<Bytes32>) -> Bytes32 {
     apply_hash(mod_hash, curried_params_hash(parameters))
 }

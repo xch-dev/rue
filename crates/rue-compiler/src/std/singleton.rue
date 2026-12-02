@@ -1,18 +1,31 @@
+/// The struct that identifies a singleton to the singleton top layer.
 export struct SingletonStruct {
+    /// The tree hash of the singleton top layer's puzzle.
     mod_hash: Bytes32,
+    /// The coin ID of the singleton's launcher, which identifies the singleton.
     launcher_id: Bytes32,
+    /// The puzzle hash of the singleton launcher.
     ...launcher_puzzle_hash: Bytes32,
 }
 
+/// A proof of the singleton's parent coin: a lineage proof, or an eve proof for the first spend
+/// after the launcher.
 export type Proof = LineageProof | EveProof;
 
+/// A proof that the parent coin is the singleton, for any spend but the first after the launcher.
 export struct LineageProof {
+    /// The parent coin ID of the parent coin.
     parent_parent_coin_info: Bytes32,
+    /// The inner puzzle hash of the parent coin.
     parent_inner_puzzle_hash: Bytes32,
+    /// The amount of the parent coin.
     parent_amount: Int,
 }
 
+/// A proof that the parent coin is the launcher, for the first spend after the launcher.
 export struct EveProof {
+    /// The parent coin ID of the launcher coin.
     parent_parent_coin_info: Bytes32,
+    /// The amount of the launcher coin.
     parent_amount: Int,
 }

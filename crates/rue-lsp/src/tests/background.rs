@@ -493,10 +493,13 @@ async fn test_standard_library_survives_copying_the_compiler() {
         &[("main.rue", source)],
     );
     let uri = project.uri("main.rue");
-    let hover = json!([{
-        "language": "rue",
-        "value": "fn length<T>(list: List<T>) -> Int"
-    }]);
+    let hover = json!([
+        {
+            "language": "rue",
+            "value": "fn length<T>(list: List<T>) -> Int"
+        },
+        "The number of items in the list."
+    ]);
 
     let mut client = Client::initialized().await;
     client.open(&uri, source).await;

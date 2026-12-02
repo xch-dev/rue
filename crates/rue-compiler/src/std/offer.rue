@@ -1,12 +1,19 @@
 import conditions::types::Memos;
 
+/// The payments that a settlement payments puzzle of a Chia offer makes, with a nonce.
 export struct NotarizedPayment {
+    /// The nonce, which ties the payments to the offer.
     nonce: Bytes32,
+    /// The payments.
     ...payments: List<Payment>,
 }
 
+/// A payment that a settlement payments puzzle makes.
 export struct Payment {
+    /// The puzzle hash that the payment is made to.
     puzzle_hash: Bytes32,
+    /// The amount of the payment.
     amount: Int,
+    /// The memos of the payment, if there are any.
     ...memos: Memos | nil,
 }

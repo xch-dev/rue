@@ -2,11 +2,18 @@
 
 import tree_hash::{tree_hash_atom, tree_hash_pair};
 
+/// A proof that a leaf is in a Merkle tree, which leads from the leaf to the root.
 export struct MerkleProof {
+    /// Which side of each pair the hashes are on, one bit for each, starting from the lowest bit.
+    /// A 1 bit means that the hash from `hashes` is on the left.
     path: Int,
+    /// The hashes that are paired with the hash so far, from the leaf's level up to the root.
     ...hashes: List<Bytes32>,
 }
 
+/// The Merkle root that `current_hash` leads to, pairing it with each hash in `additional_steps` in
+/// turn with `tree_hash_pair`. Each bit of `path`, starting from the lowest, says which side the
+/// hash from `additional_steps` is on: a 1 bit means it's on the left.
 export fn calculate_merkle_root(
     path: Int,
     current_hash: Bytes32,
@@ -26,6 +33,7 @@ export fn calculate_merkle_root(
     )
 }
 
+/// The Merkle root that the proof leads to from `leaf_hash`, which is already hashed.
 fn simplify_merkle_proof_after_leaf(leaf_hash: Bytes32, proof: MerkleProof) -> Bytes32 {
     if proof.hashes is nil {
         return leaf_hash;
@@ -40,6 +48,7 @@ fn simplify_merkle_proof_after_leaf(leaf_hash: Bytes32, proof: MerkleProof) -> B
     )
 }
 
+/// The Merkle root that the proof leads to from the leaf, which is first tree hashed as an atom.
 export inline fn simplify_merkle_proof(leaf: Bytes32, proof: MerkleProof) -> Bytes32 {
     simplify_merkle_proof_after_leaf(tree_hash_atom(leaf), proof)
 }

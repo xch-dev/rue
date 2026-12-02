@@ -1,35 +1,131 @@
+/// The opcode of the `Remark` condition, which does nothing.
 export inline const REMARK: 1 = 1;
+
+/// The opcode of the `AggSigParent` condition, which requires a signature bound to this coin's
+/// parent coin ID.
 export inline const AGG_SIG_PARENT: 43 = 43;
+
+/// The opcode of the `AggSigPuzzle` condition, which requires a signature bound to this coin's
+/// puzzle hash.
 export inline const AGG_SIG_PUZZLE: 44 = 44;
+
+/// The opcode of the `AggSigAmount` condition, which requires a signature bound to this coin's
+/// amount.
 export inline const AGG_SIG_AMOUNT: 45 = 45;
+
+/// The opcode of the `AggSigPuzzleAmount` condition, which requires a signature bound to this
+/// coin's puzzle hash and amount.
 export inline const AGG_SIG_PUZZLE_AMOUNT: 46 = 46;
+
+/// The opcode of the `AggSigParentAmount` condition, which requires a signature bound to this
+/// coin's parent coin ID and amount.
 export inline const AGG_SIG_PARENT_AMOUNT: 47 = 47;
+
+/// The opcode of the `AggSigParentPuzzle` condition, which requires a signature bound to this
+/// coin's parent coin ID and puzzle hash.
 export inline const AGG_SIG_PARENT_PUZZLE: 48 = 48;
+
+/// The opcode of the `AggSigUnsafe` condition, which requires a signature that isn't bound to
+/// any coin.
 export inline const AGG_SIG_UNSAFE: 49 = 49;
+
+/// The opcode of the `AggSigMe` condition, which requires a signature bound to this coin's ID.
 export inline const AGG_SIG_ME: 50 = 50;
+
+/// The opcode of the `CreateCoin` condition, which creates a new coin as a child of this one.
 export inline const CREATE_COIN: 51 = 51;
+
+/// The opcode of the `ReserveFee` condition, which asserts that the spend bundle pays at least a
+/// given fee.
 export inline const RESERVE_FEE: 52 = 52;
+
+/// The opcode of the `CreateCoinAnnouncement` condition, which creates an announcement tied to
+/// this coin's ID.
 export inline const CREATE_COIN_ANNOUNCEMENT: 60 = 60;
+
+/// The opcode of the `AssertCoinAnnouncement` condition, which asserts that a coin announcement
+/// was created.
 export inline const ASSERT_COIN_ANNOUNCEMENT: 61 = 61;
+
+/// The opcode of the `CreatePuzzleAnnouncement` condition, which creates an announcement tied to
+/// this coin's puzzle hash.
 export inline const CREATE_PUZZLE_ANNOUNCEMENT: 62 = 62;
+
+/// The opcode of the `AssertPuzzleAnnouncement` condition, which asserts that a puzzle
+/// announcement was created.
 export inline const ASSERT_PUZZLE_ANNOUNCEMENT: 63 = 63;
+
+/// The opcode of the `AssertConcurrentSpend` condition, which asserts that a given coin is spent
+/// in the same block.
 export inline const ASSERT_CONCURRENT_SPEND: 64 = 64;
+
+/// The opcode of the `AssertConcurrentPuzzle` condition, which asserts that a coin with a given
+/// puzzle hash is spent in the same block.
 export inline const ASSERT_CONCURRENT_PUZZLE: 65 = 65;
+
+/// The opcode of the `SendMessage` condition, which sends a message to a coin that must receive
+/// it.
 export inline const SEND_MESSAGE: 66 = 66;
+
+/// The opcode of the `ReceiveMessage` condition, which receives a message that a coin must send.
 export inline const RECEIVE_MESSAGE: 67 = 67;
+
+/// The opcode of the `AssertMyCoinId` condition, which asserts this coin's ID.
 export inline const ASSERT_MY_COIN_ID: 70 = 70;
+
+/// The opcode of the `AssertMyParentId` condition, which asserts this coin's parent coin ID.
 export inline const ASSERT_MY_PARENT_ID: 71 = 71;
+
+/// The opcode of the `AssertMyPuzzleHash` condition, which asserts this coin's puzzle hash.
 export inline const ASSERT_MY_PUZZLE_HASH: 72 = 72;
+
+/// The opcode of the `AssertMyAmount` condition, which asserts this coin's amount.
 export inline const ASSERT_MY_AMOUNT: 73 = 73;
+
+/// The opcode of the `AssertMyBirthSeconds` condition, which asserts the timestamp at which this
+/// coin was created.
 export inline const ASSERT_MY_BIRTH_SECONDS: 74 = 74;
+
+/// The opcode of the `AssertMyBirthHeight` condition, which asserts the height at which this coin
+/// was created.
 export inline const ASSERT_MY_BIRTH_HEIGHT: 75 = 75;
+
+/// The opcode of the `AssertEphemeral` condition, which asserts that this coin was created in the
+/// same block.
 export inline const ASSERT_EPHEMERAL: 76 = 76;
+
+/// The opcode of the `AssertSecondsRelative` condition, which asserts that enough seconds have
+/// passed since this coin was created.
 export inline const ASSERT_SECONDS_RELATIVE: 80 = 80;
+
+/// The opcode of the `AssertSecondsAbsolute` condition, which asserts that a timestamp has been
+/// reached.
 export inline const ASSERT_SECONDS_ABSOLUTE: 81 = 81;
+
+/// The opcode of the `AssertHeightRelative` condition, which asserts that enough blocks have
+/// passed since this coin was created.
 export inline const ASSERT_HEIGHT_RELATIVE: 82 = 82;
+
+/// The opcode of the `AssertHeightAbsolute` condition, which asserts that a block height has been
+/// reached.
 export inline const ASSERT_HEIGHT_ABSOLUTE: 83 = 83;
+
+/// The opcode of the `AssertBeforeSecondsRelative` condition, which asserts that not too many
+/// seconds have passed since this coin was created.
 export inline const ASSERT_BEFORE_SECONDS_RELATIVE: 84 = 84;
+
+/// The opcode of the `AssertBeforeSecondsAbsolute` condition, which asserts that a timestamp
+/// hasn't been reached yet.
 export inline const ASSERT_BEFORE_SECONDS_ABSOLUTE: 85 = 85;
+
+/// The opcode of the `AssertBeforeHeightRelative` condition, which asserts that not too many
+/// blocks have passed since this coin was created.
 export inline const ASSERT_BEFORE_HEIGHT_RELATIVE: 86 = 86;
+
+/// The opcode of the `AssertBeforeHeightAbsolute` condition, which asserts that a block height
+/// hasn't been reached yet.
 export inline const ASSERT_BEFORE_HEIGHT_ABSOLUTE: 87 = 87;
+
+/// The opcode of the `Softfork` condition, which charges a given cost and is otherwise reserved
+/// for conditions added by future soft forks.
 export inline const SOFTFORK: 90 = 90;

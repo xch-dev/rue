@@ -1,49 +1,295 @@
 // The variants are also exported by their own names, such as `CreateCoin`
 export Condition::*;
 
-// The conditions that a puzzle can output, each a list that starts with its opcode. A condition
-// without fields is written with braces, like the others (`AssertEphemeral {}`). The senders and
-// receivers of messages are each bytes or an amount, depending on the mode, which are the same at
-// runtime but written as both to show what's expected.
+/// The conditions that a puzzle can output, each a list that starts with its opcode. A condition
+/// without fields is written with braces, like the others (`AssertEphemeral {}`). The senders and
+/// receivers of messages are each bytes or an amount, depending on the mode, which are the same at
+/// runtime but written as both to show what's expected.
 #[allow(indistinguishable_union_member)]
 export enum Condition {
-    Remark = 1 { ...rest: Any = nil },
-    AggSigParent = 43 { public_key: PublicKey, message: Bytes },
-    AggSigPuzzle = 44 { public_key: PublicKey, message: Bytes },
-    AggSigAmount = 45 { public_key: PublicKey, message: Bytes },
-    AggSigPuzzleAmount = 46 { public_key: PublicKey, message: Bytes },
-    AggSigParentAmount = 47 { public_key: PublicKey, message: Bytes },
-    AggSigParentPuzzle = 48 { public_key: PublicKey, message: Bytes },
-    AggSigUnsafe = 49 { public_key: PublicKey, message: Bytes },
-    AggSigMe = 50 { public_key: PublicKey, message: Bytes },
-    CreateCoin = 51 { puzzle_hash: Bytes32, amount: Int, ...memos: Memos | nil = nil },
-    ReserveFee = 52 { amount: Int },
-    CreateCoinAnnouncement = 60 { message: Bytes },
-    AssertCoinAnnouncement = 61 { id: Bytes32 },
-    CreatePuzzleAnnouncement = 62 { message: Bytes },
-    AssertPuzzleAnnouncement = 63 { id: Bytes32 },
-    AssertConcurrentSpend = 64 { coin_id: Bytes32 },
-    AssertConcurrentPuzzle = 65 { puzzle_hash: Bytes32 },
-    SendMessage = 66 { mode: Int, message: Bytes, ...receiver: List<Bytes | Int> },
-    ReceiveMessage = 67 { mode: Int, message: Bytes, ...sender: List<Bytes | Int> },
-    AssertMyCoinId = 70 { coin_id: Bytes32 },
-    AssertMyParentId = 71 { parent_id: Bytes32 },
-    AssertMyPuzzleHash = 72 { puzzle_hash: Bytes32 },
-    AssertMyAmount = 73 { amount: Int },
-    AssertMyBirthSeconds = 74 { seconds: Int },
-    AssertMyBirthHeight = 75 { height: Int },
+    /// Does nothing, whatever its arguments.
+    Remark = 1 {
+        /// The arguments, which are ignored.
+        ...rest: Any = nil,
+    },
+
+    /// Requires a signature by `public_key` of `message` followed by this coin's parent coin ID and
+    /// the network's `AGG_SIG_PARENT` data, in the spend bundle's aggregate signature.
+    AggSigParent = 43 {
+        /// The BLS public key that must sign the message.
+        public_key: PublicKey,
+        /// The message to sign, before this coin's parent coin ID is appended, at most 1024 bytes.
+        message: Bytes,
+    },
+
+    /// Requires a signature by `public_key` of `message` followed by this coin's puzzle hash and
+    /// the network's `AGG_SIG_PUZZLE` data, in the spend bundle's aggregate signature.
+    AggSigPuzzle = 44 {
+        /// The BLS public key that must sign the message.
+        public_key: PublicKey,
+        /// The message to sign, before this coin's puzzle hash is appended, at most 1024 bytes.
+        message: Bytes,
+    },
+
+    /// Requires a signature by `public_key` of `message` followed by this coin's amount and the
+    /// network's `AGG_SIG_AMOUNT` data, in the spend bundle's aggregate signature.
+    AggSigAmount = 45 {
+        /// The BLS public key that must sign the message.
+        public_key: PublicKey,
+        /// The message to sign, before this coin's amount is appended, at most 1024 bytes.
+        message: Bytes,
+    },
+
+    /// Requires a signature by `public_key` of `message` followed by this coin's puzzle hash and
+    /// amount and the network's `AGG_SIG_PUZZLE_AMOUNT` data, in the spend bundle's aggregate
+    /// signature.
+    AggSigPuzzleAmount = 46 {
+        /// The BLS public key that must sign the message.
+        public_key: PublicKey,
+        /// The message to sign, before this coin's puzzle hash and amount are appended, at most
+        /// 1024 bytes.
+        message: Bytes,
+    },
+
+    /// Requires a signature by `public_key` of `message` followed by this coin's parent coin ID and
+    /// amount and the network's `AGG_SIG_PARENT_AMOUNT` data, in the spend bundle's aggregate
+    /// signature.
+    AggSigParentAmount = 47 {
+        /// The BLS public key that must sign the message.
+        public_key: PublicKey,
+        /// The message to sign, before this coin's parent coin ID and amount are appended, at most
+        /// 1024 bytes.
+        message: Bytes,
+    },
+
+    /// Requires a signature by `public_key` of `message` followed by this coin's parent coin ID and
+    /// puzzle hash and the network's `AGG_SIG_PARENT_PUZZLE` data, in the spend bundle's aggregate
+    /// signature.
+    AggSigParentPuzzle = 48 {
+        /// The BLS public key that must sign the message.
+        public_key: PublicKey,
+        /// The message to sign, before this coin's parent coin ID and puzzle hash are appended, at
+        /// most 1024 bytes.
+        message: Bytes,
+    },
+
+    /// Requires a signature by `public_key` of `message` as it is, in the spend bundle's aggregate
+    /// signature. The signature isn't bound to this coin, so it can be reused by any spend that
+    /// outputs the same condition.
+    AggSigUnsafe = 49 {
+        /// The BLS public key that must sign the message.
+        public_key: PublicKey,
+        /// The message to sign, at most 1024 bytes, which can't end with the network data that the
+        /// other `AGG_SIG_*` conditions append.
+        message: Bytes,
+    },
+
+    /// Requires a signature by `public_key` of `message` followed by this coin's ID and the
+    /// network's `AGG_SIG_ME` data, in the spend bundle's aggregate signature.
+    AggSigMe = 50 {
+        /// The BLS public key that must sign the message.
+        public_key: PublicKey,
+        /// The message to sign, before this coin's ID is appended, at most 1024 bytes.
+        message: Bytes,
+    },
+
+    /// Creates a new coin with this coin as its parent. A spend can't create two coins with the
+    /// same puzzle hash and amount, since they would have the same coin ID.
+    CreateCoin = 51 {
+        /// The puzzle hash of the new coin.
+        puzzle_hash: Bytes32,
+        /// The amount of the new coin, in mojos.
+        amount: Int,
+        /// The new coin's memos, if any.
+        ...memos: Memos | nil = nil,
+    },
+
+    /// Asserts that the spend bundle's fee, the total amount of the coins it spends minus that of
+    /// the coins it creates, is at least `amount`. The amounts of every `ReserveFee` in the spend
+    /// bundle are added together.
+    ReserveFee = 52 {
+        /// The minimum fee, in mojos.
+        amount: Int,
+    },
+
+    /// Creates an announcement whose ID is the sha256 hash of this coin's ID followed by `message`,
+    /// which a coin in the spend bundle can assert with `AssertCoinAnnouncement`.
+    CreateCoinAnnouncement = 60 {
+        /// The message to announce, at most 1024 bytes.
+        message: Bytes,
+    },
+
+    /// Asserts that a spend in the spend bundle created a coin announcement with the given ID.
+    AssertCoinAnnouncement = 61 {
+        /// The sha256 hash of the announcing coin's ID followed by the announcement's message.
+        id: Bytes32,
+    },
+
+    /// Creates an announcement whose ID is the sha256 hash of this coin's puzzle hash followed by
+    /// `message`, which a coin in the spend bundle can assert with `AssertPuzzleAnnouncement`.
+    CreatePuzzleAnnouncement = 62 {
+        /// The message to announce, at most 1024 bytes.
+        message: Bytes,
+    },
+
+    /// Asserts that a spend in the spend bundle created a puzzle announcement with the given ID.
+    AssertPuzzleAnnouncement = 63 {
+        /// The sha256 hash of the announcing coin's puzzle hash followed by the announcement's
+        /// message.
+        id: Bytes32,
+    },
+
+    /// Asserts that the coin with the given ID is spent in the same spend bundle.
+    AssertConcurrentSpend = 64 {
+        /// The ID of the coin that must be spent.
+        coin_id: Bytes32,
+    },
+
+    /// Asserts that a coin with the given puzzle hash is spent in the same spend bundle.
+    AssertConcurrentPuzzle = 65 {
+        /// The puzzle hash of the coin that must be spent.
+        puzzle_hash: Bytes32,
+    },
+
+    /// Sends `message` to a coin, which must receive it with a `ReceiveMessage` that has the same
+    /// mode and message. Every message sent in a spend bundle must be received, and every message
+    /// received must be sent.
+    SendMessage = 66 {
+        /// The flags that select which of this coin's parent coin ID, puzzle hash and amount the
+        /// message commits to (`SENDER_*`), and which of the receiver's (`RECEIVER_*`).
+        mode: Int,
+        /// The message to send, at most 1024 bytes.
+        message: Bytes,
+        /// The receiver's coin ID if `mode` has all the `RECEIVER_*` flags, or otherwise those of
+        /// its parent coin ID, puzzle hash and amount that `mode` selects, in that order.
+        ...receiver: List<Bytes | Int>,
+    },
+
+    /// Receives `message` from a coin, which must send it with a `SendMessage` that has the same
+    /// mode and message. Every message received in a spend bundle must be sent, and every message
+    /// sent must be received.
+    ReceiveMessage = 67 {
+        /// The flags that select which of the sender's parent coin ID, puzzle hash and amount the
+        /// message commits to (`SENDER_*`), and which of this coin's (`RECEIVER_*`).
+        mode: Int,
+        /// The message to receive, at most 1024 bytes.
+        message: Bytes,
+        /// The sender's coin ID if `mode` has all the `SENDER_*` flags, or otherwise those of its
+        /// parent coin ID, puzzle hash and amount that `mode` selects, in that order.
+        ...sender: List<Bytes | Int>,
+    },
+
+    /// Asserts that this coin's ID is `coin_id`.
+    AssertMyCoinId = 70 {
+        /// The expected ID of this coin.
+        coin_id: Bytes32,
+    },
+
+    /// Asserts that this coin's parent coin ID is `parent_id`.
+    AssertMyParentId = 71 {
+        /// The expected ID of this coin's parent.
+        parent_id: Bytes32,
+    },
+
+    /// Asserts that this coin's puzzle hash is `puzzle_hash`.
+    AssertMyPuzzleHash = 72 {
+        /// The expected puzzle hash of this coin.
+        puzzle_hash: Bytes32,
+    },
+
+    /// Asserts that this coin's amount is `amount`.
+    AssertMyAmount = 73 {
+        /// The expected amount of this coin, in mojos.
+        amount: Int,
+    },
+
+    /// Asserts that this coin was created in a block with the timestamp `seconds`. It fails if the
+    /// coin is created in the same block it's spent in.
+    AssertMyBirthSeconds = 74 {
+        /// The expected timestamp of the block that created this coin, in seconds since the Unix
+        /// epoch.
+        seconds: Int,
+    },
+
+    /// Asserts that this coin was created at the block height `height`. It fails if the coin is
+    /// created in the same block it's spent in.
+    AssertMyBirthHeight = 75 {
+        /// The expected height of the block that created this coin.
+        height: Int,
+    },
+
+    /// Asserts that this coin was created in the same block it's spent in.
     AssertEphemeral = 76 {},
-    AssertSecondsRelative = 80 { seconds: Int },
-    AssertSecondsAbsolute = 81 { seconds: Int },
-    AssertHeightRelative = 82 { height: Int },
-    AssertHeightAbsolute = 83 { height: Int },
-    AssertBeforeSecondsRelative = 84 { seconds: Int },
-    AssertBeforeSecondsAbsolute = 85 { seconds: Int },
-    AssertBeforeHeightRelative = 86 { height: Int },
-    AssertBeforeHeightAbsolute = 87 { height: Int },
-    Softfork = 90 { cost: Int, ...args: List<Any> },
+
+    /// Asserts that at least `seconds` have passed between this coin's creation and the timestamp
+    /// of the previous transaction block. It fails if the coin is created in the same block it's
+    /// spent in.
+    AssertSecondsRelative = 80 {
+        /// The minimum number of seconds since this coin was created.
+        seconds: Int,
+    },
+
+    /// Asserts that the timestamp of the previous transaction block is at least `seconds`.
+    AssertSecondsAbsolute = 81 {
+        /// The earliest timestamp, in seconds since the Unix epoch.
+        seconds: Int,
+    },
+
+    /// Asserts that the height of the previous transaction block is at least `height` more than the
+    /// height at which this coin was created. It fails if the coin is created in the same block
+    /// it's spent in.
+    AssertHeightRelative = 82 {
+        /// The minimum number of blocks since this coin was created.
+        height: Int,
+    },
+
+    /// Asserts that the height of the previous transaction block is at least `height`.
+    AssertHeightAbsolute = 83 {
+        /// The earliest block height.
+        height: Int,
+    },
+
+    /// Asserts that fewer than `seconds` have passed between this coin's creation and the timestamp
+    /// of the previous transaction block. It fails if the coin is created in the same block it's
+    /// spent in.
+    AssertBeforeSecondsRelative = 84 {
+        /// The number of seconds since this coin was created by which it must be spent.
+        seconds: Int,
+    },
+
+    /// Asserts that the timestamp of the previous transaction block is less than `seconds`.
+    AssertBeforeSecondsAbsolute = 85 {
+        /// The timestamp by which this coin must be spent, in seconds since the Unix epoch.
+        seconds: Int,
+    },
+
+    /// Asserts that the height of the previous transaction block is less than `height` more than
+    /// the height at which this coin was created. It fails if the coin is created in the same
+    /// block it's spent in.
+    AssertBeforeHeightRelative = 86 {
+        /// The number of blocks since this coin was created by which it must be spent.
+        height: Int,
+    },
+
+    /// Asserts that the height of the previous transaction block is less than `height`.
+    AssertBeforeHeightAbsolute = 87 {
+        /// The block height by which this coin must be spent.
+        height: Int,
+    },
+
+    /// Adds `cost` to the cost of the spend, and is otherwise reserved for conditions that future
+    /// soft forks add. The mempool rejects it.
+    Softfork = 90 {
+        /// The cost to add, in units of 10,000.
+        cost: Int,
+        /// The arguments of the future condition, which are currently ignored.
+        ...args: List<Any>,
+    },
 }
 
+/// The memos of a `CreateCoin` condition, which come after its amount.
 export struct Memos {
+    /// The list of memos. Its first item is conventionally a hint, such as the inner puzzle hash of
+    /// the coin's owner, that wallets use to find the coin.
     value: Any,
 }

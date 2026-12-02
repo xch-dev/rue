@@ -27,6 +27,7 @@ fn main() -> Int {
         expect![[r#"
             hover:
             fn length<T>(list: List<T>) -> Int
+            /// The number of items in the list.
             definitions:
             <none>
             references:
@@ -46,6 +47,8 @@ fn main() -> Bool {
         expect![[r#"
             hover:
             fn deep_equal(a: Any, b: Any) -> Bool
+            /// Whether the two values are the same tree: atoms with the same bytes, or pairs with deeply equal
+            /// firsts and rests.
             definitions:
             <none>
             references:
@@ -84,6 +87,8 @@ fn main(puzzle_hash: Bytes32) -> CreateCoin {
         expect![[r#"
             hover:
             CreateCoin = 51 { puzzle_hash: Bytes32, amount: Int, ...memos: Memos | nil }
+            /// Creates a new coin with this coin as its parent. A spend can't create two coins with the
+            /// same puzzle hash and amount, since they would have the same coin ID.
             definitions:
             <none>
             references:
@@ -104,6 +109,7 @@ fn main(condition: CreateCoin) -> Int {
         expect![[r#"
             hover:
             amount: Int
+            /// The amount of the new coin, in mojos.
             definitions:
             <none>
             references:
@@ -159,6 +165,10 @@ fn main(condition: Condi$0tion) -> Bool {
                 AssertBeforeHeightAbsolute = 87 { height: Int },
                 Softfork = 90 { cost: Int, ...args: List<Any> },
             }
+            /// The conditions that a puzzle can output, each a list that starts with its opcode. A condition
+            /// without fields is written with braces, like the others (`AssertEphemeral {}`). The senders and
+            /// receivers of messages are each bytes or an amount, depending on the mode, which are the same at
+            /// runtime but written as both to show what's expected.
             definitions:
             <none>
             references:
@@ -178,6 +188,7 @@ fn main() -> Int {
         expect![[r#"
             hover:
             inline const CREATE_COIN: 51
+            /// The opcode of the `CreateCoin` condition, which creates a new coin as a child of this one.
             definitions:
             <none>
             references:
