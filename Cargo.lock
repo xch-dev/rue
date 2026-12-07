@@ -259,7 +259,23 @@ checksum = "24bbab499266cf15a3b6bcdbd751d320c7beb420e79de940f88ab7abbaead565"
 dependencies = [
  "blst",
  "chia-sha2 0.52.1",
- "chia-traits",
+ "chia-traits 0.52.1",
+ "hex",
+ "hkdf",
+ "linked-hash-map",
+ "sha2 0.10.9",
+ "thiserror",
+]
+
+[[package]]
+name = "chia-bls"
+version = "0.55.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fd363dfd88e2ce013105ce141cd57f7284205cfe9e61146ab5d65501262a627"
+dependencies = [
+ "blst",
+ "chia-sha2 0.55.0",
+ "chia-traits 0.55.0",
  "hex",
  "hkdf",
  "linked-hash-map",
@@ -286,13 +302,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "chia-sha2"
+version = "0.56.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5942a76f61147fc823c229ebbbc0647b2a8c9ed0ceb020118fb680801a597372"
+dependencies = [
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "chia-traits"
 version = "0.52.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4675206e4334db1ca01defcfdcd8d62e4a3b4685fa6fa8850c9276938e124139"
 dependencies = [
  "chia-sha2 0.52.1",
- "chia_streamable_macro",
+ "chia_streamable_macro 0.52.1",
+ "thiserror",
+]
+
+[[package]]
+name = "chia-traits"
+version = "0.55.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc4126364b85ff40c70ad8b6d0b09ea62d3282a42f32cc5c6caca7cb32932960"
+dependencies = [
+ "chia-sha2 0.55.0",
+ "chia_streamable_macro 0.55.0",
  "thiserror",
 ]
 
@@ -309,14 +345,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "chia_streamable_macro"
+version = "0.55.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a77cfe2e43c7bd37b41eb939dfbef370a08a83e79ef7878e88bcd22e3098a0c"
+dependencies = [
+ "proc-macro-crate 1.3.1",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "chialisp"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1462c4f14c0fe868be2ac69811c5772e5fcecc73e7152db4b4319e5d9c128470"
 dependencies = [
  "binascii",
- "chia-bls",
- "clvmr",
+ "chia-bls 0.52.1",
+ "clvmr 0.22.0",
  "crypto-bigint",
  "ctutils",
  "do-notation",
@@ -329,7 +377,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "tempfile",
  "unicode-segmentation",
  "yaml-rust2",
@@ -377,24 +425,24 @@ checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
 name = "clvm-traits"
-version = "0.55.0"
+version = "0.56.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7de81c9a95c2d310fc162db35d31c25b3c35ee45e5161f5c86205dd9549fe5ca"
+checksum = "fdcd58bf945381652ebe36f167dca0d78f7cea7dcaeba50c3376e876bdbd728a"
 dependencies = [
- "clvmr",
+ "clvmr 0.24.0",
  "num-bigint",
  "thiserror",
 ]
 
 [[package]]
 name = "clvm-utils"
-version = "0.55.0"
+version = "0.56.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "315ddd5157358c8949d3b9d15257c07caccc14dacb5b22fb68c40a736782abff"
+checksum = "cf59ec84bb4cbbeff16d4c32fccb6ff849aa85ce7b3d4661085f014fd2e2b016"
 dependencies = [
- "chia-sha2 0.55.0",
+ "chia-sha2 0.56.1",
  "clvm-traits",
- "clvmr",
+ "clvmr 0.24.0",
  "hex",
  "hex-literal 0.4.1",
 ]
@@ -408,7 +456,33 @@ dependencies = [
  "bitflags",
  "bitvec",
  "bumpalo",
- "chia-bls",
+ "chia-bls 0.52.1",
+ "chia-sha2 0.52.1",
+ "hex",
+ "hex-literal 1.1.0",
+ "k256",
+ "lazy_static",
+ "malachite-bigint",
+ "num-bigint",
+ "num-integer",
+ "num-traits",
+ "p256",
+ "rand",
+ "sha1",
+ "sha3 0.10.9",
+ "thiserror",
+]
+
+[[package]]
+name = "clvmr"
+version = "0.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4fb06811479033227ed7d8ac00c9d796d9c8171fb29bead1565d6ff982bd3428"
+dependencies = [
+ "bitflags",
+ "bitvec",
+ "bumpalo",
+ "chia-bls 0.55.0",
  "chia-sha2 0.52.1",
  "hex",
  "hex-literal 1.1.0",
@@ -1177,7 +1251,7 @@ dependencies = [
  "ecdsa",
  "elliptic-curve",
  "primeorder",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "signature",
  "wnaf",
 ]
@@ -1416,7 +1490,7 @@ dependencies = [
  "elliptic-curve",
  "primefield",
  "primeorder",
- "sha2 0.11.2",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -1755,7 +1829,7 @@ dependencies = [
  "chialisp",
  "clap",
  "clvm-utils",
- "clvmr",
+ "clvmr 0.24.0",
  "colored",
  "expect-test",
  "glob",
@@ -1766,7 +1840,7 @@ dependencies = [
  "rue-formatter",
  "rue-lir",
  "rue-options",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "tempfile",
  "toml",
  "walkdir",
@@ -1776,7 +1850,7 @@ dependencies = [
 name = "rue-clvm"
 version = "0.13.1"
 dependencies = [
- "clvmr",
+ "clvmr 0.24.0",
  "hex",
  "num-bigint",
  "thiserror",
@@ -1787,7 +1861,7 @@ name = "rue-compiler"
 version = "0.13.1"
 dependencies = [
  "clvm-utils",
- "clvmr",
+ "clvmr 0.24.0",
  "expect-test",
  "hex",
  "id-arena",
@@ -1807,7 +1881,7 @@ dependencies = [
  "rue-options",
  "rue-parser",
  "rue-types",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "tempfile",
  "thiserror",
 ]
@@ -1839,7 +1913,7 @@ dependencies = [
 name = "rue-hir"
 version = "0.13.1"
 dependencies = [
- "clvmr",
+ "clvmr 0.24.0",
  "derive_more",
  "expect-test",
  "hex",
@@ -1880,14 +1954,14 @@ name = "rue-lir"
 version = "0.13.1"
 dependencies = [
  "clvm-traits",
- "clvmr",
+ "clvmr 0.24.0",
  "colored",
  "expect-test",
  "id-arena",
  "num-bigint",
  "num-integer",
  "rue-clvm",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "sha3 0.12.0",
  "stacker",
  "thiserror",
@@ -1949,7 +2023,7 @@ version = "0.13.1"
 dependencies = [
  "anyhow",
  "clvm-utils",
- "clvmr",
+ "clvmr 0.24.0",
  "env_logger",
  "expect-test",
  "id-arena",
@@ -1974,7 +2048,7 @@ dependencies = [
 name = "rue-types"
 version = "0.13.1"
 dependencies = [
- "clvmr",
+ "clvmr 0.24.0",
  "derive_more",
  "expect-test",
  "hex",
@@ -1994,7 +2068,7 @@ name = "rue-wasm"
 version = "0.13.1"
 dependencies = [
  "clvm-utils",
- "clvmr",
+ "clvmr 0.24.0",
  "console_error_panic_hook",
  "getrandom",
  "hex",
@@ -2204,9 +2278,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if 1.0.5",
  "cpufeatures 0.3.1",
