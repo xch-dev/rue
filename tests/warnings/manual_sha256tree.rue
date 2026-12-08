@@ -1,0 +1,12 @@
+#![warn(manual_sha256tree)]
+
+// Without `hard_fork_2`, `sha256tree` is an error, so nothing is reported, even when the lint is
+// enabled. `tests/hard_fork_2/manual_sha256tree.rue` has the same tests with it.
+
+test fn tree_hash_of_value(value: Any) -> Bytes32 {
+    tree_hash(value)
+}
+
+test fn tree_hash_pair_of_atoms(first: Bytes, rest: Bytes) -> Bytes32 {
+    tree_hash_pair(tree_hash_atom(first), tree_hash_atom(rest))
+}

@@ -1,3 +1,5 @@
+#![allow(manual_sha256tree)]
+
 // Compiled with `hard_fork_2` (see `tree_hash_costs.yaml`), so both versions use the same cost
 // model. Each test hashes one, two or three values from the solution, which are `CREATE_COIN`
 // conditions, `(51 PUZZLE_HASH AMOUNT)`, either with `tree_hash` from the standard library, which
@@ -26,4 +28,23 @@ test fn sha256tree_two(a: Any, b: Any) -> (Bytes32, Bytes32) {
 
 test fn sha256tree_three(a: Any, b: Any, c: Any) -> (Bytes32, (Bytes32, Bytes32)) {
     (sha256tree(a), (sha256tree(b), sha256tree(c)))
+}
+
+// `tree_hash_atom` and `tree_hash_pair` are inline, so they're compiled to `sha256` directly, and
+// `sha256tree` can be used in their place: an atom's tree hash, and a pair's from its two values.
+
+test fn tree_hash_atom_one(a: Bytes) -> Bytes32 {
+    tree_hash_atom(a)
+}
+
+test fn sha256tree_atom_one(a: Bytes) -> Bytes32 {
+    sha256tree(a)
+}
+
+test fn tree_hash_pair_of_atoms(a: Bytes, b: Bytes) -> Bytes32 {
+    tree_hash_pair(tree_hash_atom(a), tree_hash_atom(b))
+}
+
+test fn sha256tree_pair_of_atoms(a: Bytes, b: Bytes) -> Bytes32 {
+    sha256tree((a, b))
 }

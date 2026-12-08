@@ -113,6 +113,7 @@ pub(crate) fn hir_passes<'a>(input: &'a LintInput<'_>) -> Vec<Box<dyn HirLintPas
         Box::new(branches::NegatedCondition),
         Box::new(branches::ManualAssert),
         Box::new(hard_fork::NeedlessKeccak256Verify::new(input)),
+        Box::new(hard_fork::ManualSha256tree::new(input)),
         Box::new(statements::DebugStatement),
         Box::new(statements::NeedlessLetReturn),
         Box::new(casts::BytesIntConfusion),

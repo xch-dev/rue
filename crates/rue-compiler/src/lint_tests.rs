@@ -3854,3 +3854,117 @@ fn main(items: List<Int>) -> Int {
     assert_eq!(reports, Vec::<String>::new());
     assert!(!has_errors);
 }
+
+const MANUAL_SHA256TREE: &str = "\
+fn main(value: Any, first: Bytes, rest: Bytes, hash: Bytes32) -> List<Bytes32> {
+    [
+        tree_hash(value),
+        tree_hash_atom(first),
+        tree_hash_pair(tree_hash_atom(first), tree_hash_pair(tree_hash(value), sha256tree(rest))),
+        tree_hash_pair(hash, tree_hash_atom(rest)),
+        tree_hash_pair(hash, hash),
+        const { tree_hash([1, 2, 3]) },
+    ]
+}
+";
+
+/// The lints reported for `MANUAL_SHA256TREE`, and how many of them have a suggestion that can be
+/// applied automatically.
+fn manual_sha256tree_lints(configure: impl FnOnce(&mut CompilerOptions)) -> (usize, usize) {
+    let (diagnostics, has_errors) = compile_source(MANUAL_SHA256TREE, |options| {
+        options.std = true;
+        options.hard_fork_2 = true;
+        configure(options);
+    });
+    assert!(!has_errors, "{diagnostics:?}");
+
+    let lints = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.lint() == Some(Lint::ManualSha256tree))
+        .collect::<Vec<_>>();
+    let fixable = lints
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic
+                .suggestions
+                .iter()
+                .any(|suggestion| suggestion.applicability == Applicability::MachineApplicable)
+        })
+        .count();
+
+    (lints.len(), fixable)
+}
+
+#[test]
+fn manual_sha256tree_warns_by_default_with_hard_fork_2() {
+    assert_eq!(manual_sha256tree_lints(|_| {}), (4, 4));
+    assert_eq!(
+        manual_sha256tree_lints(|options| options
+            .lints
+            .set(Lint::ManualSha256tree, LintLevel::Allow)),
+        (0, 0)
+    );
+
+    // Without `hard_fork_2`, `sha256tree` is an error, so nothing is reported even when the lint
+    // is enabled
+    let (diagnostics, _) = compile_source(
+        "fn main(value: Any) -> Bytes32 {\n    tree_hash(value)\n}\n",
+        |options| {
+            options.std = true;
+            options.lints.set(Lint::ManualSha256tree, LintLevel::Warn);
+        },
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.lint() != Some(Lint::ManualSha256tree)),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn manual_sha256tree_suggestions_compile() {
+    let compile = |source: &str| {
+        compile_with(source, |options| {
+            options.std = true;
+            options.hard_fork_2 = true;
+        })
+    };
+    let compiled = compile(MANUAL_SHA256TREE);
+
+    let edits = compiled
+        .diagnostics
+        .iter()
+        .flat_map(|diagnostic| &diagnostic.suggestions)
+        .filter(|suggestion| suggestion.applicability == Applicability::MachineApplicable)
+        .flat_map(|suggestion| &suggestion.edits)
+        .collect::<Vec<_>>();
+    let fixed = apply_edits(MANUAL_SHA256TREE, &edits);
+
+    assert_eq!(
+        fixed,
+        "\
+fn main(value: Any, first: Bytes, rest: Bytes, hash: Bytes32) -> List<Bytes32> {
+    [
+        sha256tree(value),
+        sha256tree(first),
+        sha256tree((first, (value, rest))),
+        tree_hash_pair(hash, sha256tree(rest)),
+        tree_hash_pair(hash, hash),
+        const { tree_hash([1, 2, 3]) },
+    ]
+}
+"
+    );
+
+    let compiled = compile(&fixed);
+    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics);
+    assert!(
+        compiled
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.lint() != Some(Lint::ManualSha256tree)),
+        "{:?}",
+        compiled.diagnostics
+    );
+}

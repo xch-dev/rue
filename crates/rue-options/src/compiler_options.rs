@@ -114,9 +114,10 @@ pub struct CompilerOptions {
     /// - `secp256k1_verify` and `secp256r1_verify` are compiled to the four byte opcodes that
     ///   encode their cost.
     ///
-    /// When it's on, `modpow`, `keccak256` and `sha256tree` are allowed, programs are run with the
-    /// new cost model and with relaxed BLS point checks, `keccak256_verify` checks the hash outside
-    /// of the guard, and the secp operators are compiled to the one byte opcodes 64 and 65, which
+    /// When it's on, `modpow`, `keccak256` and `sha256tree` are allowed (and the lints
+    /// `needless_keccak256_verify` and `manual_sha256tree` warn by default, suggesting them), programs
+    /// are run with the new cost model and with relaxed BLS point checks, `keccak256_verify` checks
+    /// the hash outside of the guard, and the secp operators are compiled to the one byte opcodes 64 and 65, which
     /// `rue build` and `rue debug` write as `secp256k1_verify` and `secp256r1_verify`. Hard fork 2
     /// also removes `LIMITS`, so [`operand_limits`](Self::operand_limits) has no effect.
     ///

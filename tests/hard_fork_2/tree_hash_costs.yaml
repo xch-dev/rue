@@ -48,3 +48,35 @@ tests:
   runtime_cost: 6855
   byte_cost: 300000
   total_cost: 306855
+- name: tree_hash_atom_one
+  program: (sha256 (q . 1) 2)
+  debug_program: (sha256 (concat (q . 1) 2))
+  solution: (0x1111111111111111111111111111111111111111111111111111111111111111)
+  output: "0xc2ad0a997751e04066912fa490a9976d6135d221c0df197dfb8c8a7a7e04da0e"
+  runtime_cost: 1907
+  byte_cost: 108000
+  total_cost: 109907
+- name: sha256tree_atom_one
+  program: (sha256tree 2)
+  debug_program: (sha256tree 2)
+  solution: (0x1111111111111111111111111111111111111111111111111111111111111111)
+  output: "0xc2ad0a997751e04066912fa490a9976d6135d221c0df197dfb8c8a7a7e04da0e"
+  runtime_cost: 837
+  byte_cost: 60000
+  total_cost: 60837
+- name: tree_hash_pair_of_atoms
+  program: (sha256 (q . 2) (sha256 (q . 1) 2) (sha256 (q . 1) 5))
+  debug_program: (sha256 (concat (concat (q . 2) (sha256 (concat (q . 1) 2))) (sha256 (concat (q . 1) 5))))
+  solution: (0x1111111111111111111111111111111111111111111111111111111111111111 0x2222222222222222222222222222222222222222222222222222222222222222)
+  output: "0xd7b209efe73f0349a25c1792368a6f6fc6685520a634c9b7ab387770a330c340"
+  runtime_cost: 6029
+  byte_cost: 324000
+  total_cost: 330029
+- name: sha256tree_pair_of_atoms
+  program: (sha256tree (c 2 5))
+  debug_program: (sha256tree (c 2 5))
+  solution: (0x1111111111111111111111111111111111111111111111111111111111111111 0x2222222222222222222222222222222222222222222222222222222222222222)
+  output: "0xd7b209efe73f0349a25c1792368a6f6fc6685520a634c9b7ab387770a330c340"
+  runtime_cost: 1598
+  byte_cost: 132000
+  total_cost: 133598

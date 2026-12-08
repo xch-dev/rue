@@ -250,6 +250,7 @@ lints! {
     MissingDocs("missing_docs", Allow, "Exported items, and the fields and variants of exported structs and enums, that have no documentation (`///` comments)"),
     UnconditionalRecursion("unconditional_recursion", Warn, "Functions that call themselves on every path, so they never return"),
     NeedlessKeccak256Verify("needless_keccak256_verify", Allow, "`keccak256_verify` calls, which can be written as `assert keccak256(value) == hash` after hard fork 2 (warns by default with `hard_fork_2`)"),
+    ManualSha256tree("manual_sha256tree", Allow, "Tree hashes computed with `tree_hash`, `tree_hash_atom` or `tree_hash_pair` from the standard library, which the cheaper `sha256tree` operator computes after hard fork 2 (warns by default with `hard_fork_2`)"),
     BracketedFor("bracketed_for", Warn, "Lists whose only item is a `for` expression, which is a list already, so the brackets make a list with one list in it"),
     BytesIntConfusion("bytes_int_confusion", Warn, "Casts of byte literals to `Int` whose value is negative or not in canonical form"),
     UnknownLint("unknown_lint", Warn, "Lint names in attributes or `Rue.toml` that don't refer to a known lint or group"),
@@ -270,7 +271,9 @@ impl Lint {
     /// can be written more simply after hard fork 2 is only reported by default with it.
     pub fn default_level_for(self, hard_fork_2: bool) -> LintLevel {
         match self {
-            Self::NeedlessKeccak256Verify if hard_fork_2 => LintLevel::Warn,
+            Self::NeedlessKeccak256Verify | Self::ManualSha256tree if hard_fork_2 => {
+                LintLevel::Warn
+            }
             _ => self.default_level(),
         }
     }
@@ -579,6 +582,14 @@ mod tests {
         let lint = Lint::NeedlessKeccak256Verify;
         assert_eq!(lint.default_level_for(false), LintLevel::Allow);
         assert_eq!(lint.default_level_for(true), LintLevel::Warn);
+        assert_eq!(
+            Lint::ManualSha256tree.default_level_for(false),
+            LintLevel::Allow
+        );
+        assert_eq!(
+            Lint::ManualSha256tree.default_level_for(true),
+            LintLevel::Warn
+        );
         assert_eq!(
             Lint::UnusedBinding.default_level_for(true),
             Lint::UnusedBinding.default_level()

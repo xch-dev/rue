@@ -64,6 +64,7 @@ test fn keccak256_in_const() -> Bytes {
 
 // Run on quoted values, since the hash of a short constant costs more to include in the program
 // than the operator does, so it isn't folded
+#[allow(manual_sha256tree)]
 test fn sha256tree_of_constants() {
     assert sha256tree(
         "hello",
@@ -85,6 +86,7 @@ test fn sha256tree_in_const() -> Bytes32 {
 
 // Run on a value from the solution, so it isn't folded at compile time, and compared with the
 // standard library's `tree_hash`
+#[allow(manual_sha256tree)]
 test fn sha256tree_of_solution(value: Any) -> Bytes32 {
     let hash = sha256tree(value);
     assert hash == tree_hash(value);
