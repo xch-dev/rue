@@ -2,7 +2,7 @@ use clvmr::{Allocator, NodePtr, error::EvalErr};
 use num_bigint::BigInt;
 use thiserror::Error;
 
-use crate::operator_atom;
+use crate::operator_atom_for;
 
 #[derive(Debug, Error)]
 pub enum AssembleError {
@@ -31,15 +31,27 @@ pub enum AssembleError {
     Eval(#[from] EvalErr),
 }
 
-/// Parses the textual representation of a CLVM program or value.
+/// Parses the textual representation of a CLVM program or value from before hard fork 2.
 ///
 /// The text must contain at most one value, optionally surrounded by whitespace and `;`
 /// comments. Empty text is parsed as nil.
 pub fn assemble(allocator: &mut Allocator, text: &str) -> Result<NodePtr, AssembleError> {
+    assemble_for(allocator, text, false)
+}
+
+/// Parses the textual representation of a CLVM program or value, like [`assemble`], with the
+/// keywords of programs from after hard fork 2 if `hard_fork_2` is set (see
+/// [`HARD_FORK_2_OPERATORS`](crate::HARD_FORK_2_OPERATORS)).
+pub fn assemble_for(
+    allocator: &mut Allocator,
+    text: &str,
+    hard_fork_2: bool,
+) -> Result<NodePtr, AssembleError> {
     let mut reader = Reader {
         allocator,
         text: text.as_bytes(),
         pos: 0,
+        hard_fork_2,
     };
 
     reader.skip_whitespace();
@@ -63,6 +75,7 @@ struct Reader<'a> {
     allocator: &'a mut Allocator,
     text: &'a [u8],
     pos: usize,
+    hard_fork_2: bool,
 }
 
 impl Reader<'_> {
@@ -186,7 +199,7 @@ impl Reader<'_> {
 
         // Tokens only end at ASCII bytes, so they are always valid UTF-8.
         let token = std::str::from_utf8(&self.text[start..self.pos]).expect("valid UTF-8");
-        let atom = atom_from_token(start, token)?;
+        let atom = atom_from_token(start, token, self.hard_fork_2)?;
         Ok(self.allocator.new_atom(&atom)?)
     }
 
@@ -197,7 +210,7 @@ impl Reader<'_> {
     }
 }
 
-fn atom_from_token(pos: usize, token: &str) -> Result<Vec<u8>, AssembleError> {
+fn atom_from_token(pos: usize, token: &str, hard_fork_2: bool) -> Result<Vec<u8>, AssembleError> {
     if let Some(digits) = token
         .strip_prefix("0x")
         .or_else(|| token.strip_prefix("0X"))
@@ -220,7 +233,7 @@ fn atom_from_token(pos: usize, token: &str) -> Result<Vec<u8>, AssembleError> {
         return Ok(int_atom(&number));
     }
 
-    Ok(match operator_atom(token) {
+    Ok(match operator_atom_for(token, hard_fork_2) {
         Some(atom) => atom.to_vec(),
         None => token.as_bytes().to_vec(),
     })

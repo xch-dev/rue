@@ -136,6 +136,7 @@ pub struct BindingSymbol {
 pub enum Builtin {
     Sha256 { inline: bool },
     Keccak256 { inline: bool },
+    Sha256Tree,
     Concat,
     CoinId,
     Sum,
@@ -171,6 +172,7 @@ impl Builtin {
             Self::Sha256 { inline: true } | Self::Keccak256 { inline: true } => {
                 &["(value: Bytes) -> Bytes32"]
             }
+            Self::Sha256Tree => &["(value: Any) -> Bytes32"],
             Self::Concat => &["(values: List<Bytes>) -> Bytes"],
             Self::CoinId => {
                 &["(parent_coin_id: Bytes, puzzle_hash: Bytes, amount: Int) -> Bytes32"]
@@ -227,6 +229,7 @@ impl fmt::Display for Builtin {
                     } else {
                         "keccak256"
                     },
+                Self::Sha256Tree => "sha256tree",
                 Self::Concat => "concat",
                 Self::CoinId => "coinid",
                 Self::Sum => "sum",

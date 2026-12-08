@@ -15,7 +15,7 @@ use clvmr::{
     serde::{node_from_bytes, node_to_bytes},
 };
 use colored::Colorize;
-use rue_clvm::{assemble, disassemble_program, disassemble_value};
+use rue_clvm::{assemble_for, disassemble_program_for, disassemble_value};
 use rue_compiler::{CompiledExport, CompiledTest, Compiler, FileTree, clvm_target, normalize_path};
 use rue_diagnostic::{
     Diagnostic, DiagnosticSeverity, ForbiddenBy, LineIndex, Lint, LintGroup, LintLevel, LintLevels,
@@ -106,8 +106,8 @@ pub struct TargetArgs {
     /// This is the same as `operand_limits = true` in `Rue.toml`, and turns it on if it's off there
     #[clap(long)]
     operand_limits: bool,
-    /// Target mainnet as it will be after hard fork 2, which allows `modpow` and `keccak256`, and
-    /// uses the new cost model. This is the same as `hard_fork_2 = true` in `Rue.toml`, and turns
+    /// Target mainnet as it will be after hard fork 2, which allows `modpow`, `keccak256` and
+    /// `sha256tree`, and uses the new cost model. This is the same as `hard_fork_2 = true` in `Rue.toml`, and turns
     /// it on if it's off there
     #[clap(long)]
     hard_fork_2: bool,
@@ -777,7 +777,10 @@ fn build(args: BuildArgs) -> Result<()> {
         }
 
         if !args.hex && !args.hash {
-            println!("{}", disassemble_program(&allocator, program));
+            println!(
+                "{}",
+                disassemble_program_for(&allocator, program, ctx.target().hard_fork_2)
+            );
         }
 
         if let Some(metadata) = metadata {
@@ -1052,7 +1055,7 @@ fn debug_in(args: DebugArgs, dir: &Path) -> Result<String> {
         let bytes = hex::decode(args.program)?;
         node_from_bytes(&mut allocator, &bytes)?
     } else {
-        assemble(&mut allocator, &args.program)?
+        assemble_for(&mut allocator, &args.program, target.hard_fork_2)?
     };
 
     let solution = if let Some(solution) = args.solution {
@@ -1060,7 +1063,7 @@ fn debug_in(args: DebugArgs, dir: &Path) -> Result<String> {
             let bytes = hex::decode(solution)?;
             node_from_bytes(&mut allocator, &bytes)?
         } else {
-            assemble(&mut allocator, &solution)?
+            assemble_for(&mut allocator, &solution, target.hard_fork_2)?
         }
     } else {
         NodePtr::NIL
@@ -1901,6 +1904,25 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("hard_fork_2"), "{error}");
+    }
+
+    #[test]
+    fn debug_reads_the_keywords_of_the_target() {
+        // `sha256tree` is unknown until hard fork 2
+        let program = "(sha256tree (q 1 2))";
+        let hash = "0x47b84b887e3aa3adaabc104120d0c2d617b5e0c8d569932b5292a8ec359d0c28";
+
+        assert!(run_debug(&[program]).is_err());
+        assert_eq!(run_debug(&[program, "()", "--hard-fork-2"]).unwrap(), hash);
+
+        // The secp keywords stand for the one byte opcodes after hard fork 2, which Rue compiles
+        // them to then
+        let program = "(q secp256k1_verify secp256r1_verify)";
+        assert_eq!(run_debug(&[program]).unwrap(), "(332799744 473599744)");
+        assert_eq!(
+            run_debug(&[program, "()", "--hard-fork-2"]).unwrap(),
+            "(64 65)"
+        );
     }
 
     #[test]

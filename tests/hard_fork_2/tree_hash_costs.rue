@@ -1,0 +1,29 @@
+// Compiled with `hard_fork_2` (see `tree_hash_costs.yaml`), so both versions use the same cost
+// model. Each test hashes one, two or three values from the solution, which are `CREATE_COIN`
+// conditions, `(51 PUZZLE_HASH AMOUNT)`, either with `tree_hash` from the standard library, which
+// is a recursive function included in the program once, or with the `sha256tree` operator. The
+// snapshot records the byte, runtime and total costs of each, for comparing them.
+
+test fn tree_hash_one(a: Any) -> Bytes32 {
+    tree_hash(a)
+}
+
+test fn tree_hash_two(a: Any, b: Any) -> (Bytes32, Bytes32) {
+    (tree_hash(a), tree_hash(b))
+}
+
+test fn tree_hash_three(a: Any, b: Any, c: Any) -> (Bytes32, (Bytes32, Bytes32)) {
+    (tree_hash(a), (tree_hash(b), tree_hash(c)))
+}
+
+test fn sha256tree_one(a: Any) -> Bytes32 {
+    sha256tree(a)
+}
+
+test fn sha256tree_two(a: Any, b: Any) -> (Bytes32, Bytes32) {
+    (sha256tree(a), sha256tree(b))
+}
+
+test fn sha256tree_three(a: Any, b: Any, c: Any) -> (Bytes32, (Bytes32, Bytes32)) {
+    (sha256tree(a), (sha256tree(b), sha256tree(c)))
+}

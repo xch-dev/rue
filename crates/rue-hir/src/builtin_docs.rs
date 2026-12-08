@@ -80,6 +80,11 @@ pub fn builtin_symbol_documentation(name: &str) -> Option<&'static str> {
             "The Keccak-256 hash of the bytes, computed when compiling if they're known then, \
              like `sha256_inline`. Only available after hard fork 2 (the `hard_fork_2` option)."
         }
+        "sha256tree" => {
+            "The tree hash of the value, the same as `tree_hash` from the standard library, \
+             computed by a single operator, which costs less to run. Only available after hard \
+             fork 2 (the `hard_fork_2` option)."
+        }
         "concat" => "The bytes of each value in the list, joined together.",
         "coinid" => {
             "The ID of a coin, which is the SHA-256 hash of its parent coin ID, its puzzle hash \

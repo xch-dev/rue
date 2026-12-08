@@ -146,7 +146,11 @@ impl RepeatCost<'_> {
                     | UnaryOp::Sha256Inline
                     | UnaryOp::Keccak256
                     | UnaryOp::Keccak256Inline => true,
-                    UnaryOp::G1Negate | UnaryOp::G2Negate | UnaryOp::PubkeyForExp => false,
+                    // The cost of `sha256tree` grows with the size of the value
+                    UnaryOp::G1Negate
+                    | UnaryOp::G2Negate
+                    | UnaryOp::PubkeyForExp
+                    | UnaryOp::Sha256Tree => false,
                 };
 
                 cheap && self.take() && self.fits(*value)

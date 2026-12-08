@@ -308,8 +308,9 @@ impl Lowerer<'_, '_, '_> {
             Hir::Block(block) if block.statements.is_empty() => {
                 block.body.is_some_and(|body| self.is_cheap(body, budget))
             }
-            // This costs as much to run as a hundred bytes do
-            Hir::Unary(UnaryOp::PubkeyForExp, _) => false,
+            // This costs as much to run as a hundred bytes do, and the cost of `sha256tree` grows
+            // with the size of the value
+            Hir::Unary(UnaryOp::PubkeyForExp | UnaryOp::Sha256Tree, _) => false,
             Hir::Cast(_)
             | Hir::Unary(..)
             | Hir::Binary(..)

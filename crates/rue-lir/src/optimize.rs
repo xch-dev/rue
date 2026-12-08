@@ -143,6 +143,7 @@ fn optimize_step(
         | Lir::Ash(..)
         | Lir::Lsh(..)
         | Lir::PubkeyForExp(_)
+        | Lir::Sha256Tree(_)
         | Lir::G1Add(_)
         | Lir::G1Subtract(_)
         | Lir::G1Multiply(..)

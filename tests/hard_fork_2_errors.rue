@@ -1,6 +1,6 @@
-// Without `hard_fork_2`, each call of `modpow`, `keccak256` and `keccak256_inline` is an error,
-// whatever its form, including in constants and const expressions. `tests/hard_fork_2/builtins.rue`
-// has them compiled with `hard_fork_2`.
+// Without `hard_fork_2`, each call of `modpow`, `keccak256`, `keccak256_inline` and `sha256tree` is
+// an error, whatever its form, including in constants and const expressions.
+// `tests/hard_fork_2/builtins.rue` has them compiled with `hard_fork_2`.
 
 const POWER: Int = modpow(2, 3, 5);
 
@@ -15,4 +15,8 @@ fn main(value: Bytes, values: List<Bytes>, base: Int) -> (
             (keccak256_inline(value), (modpow(base, 2, 7), (POWER, const { keccak256("hello") }))),
         ),
     )
+}
+
+test fn tree_hash_of(value: Any) -> Bytes32 {
+    sha256tree(value)
 }

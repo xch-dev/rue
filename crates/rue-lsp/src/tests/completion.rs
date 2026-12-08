@@ -36,6 +36,7 @@ fn helper() -> Int {
             sha256_inline [Function] fn(value: Bytes) -> Bytes32
             keccak256 [Function] fn(value: Bytes) -> Bytes32
             keccak256_inline [Function] fn(value: Bytes) -> Bytes32
+            sha256tree [Function] fn(value: Any) -> Bytes32
             concat [Function] fn(values: List<Bytes>) -> Bytes
             coinid [Function] fn(parent_coin_id: Bytes, puzzle_hash: Bytes, amount: Int) -> Bytes32
             sum [Function] fn(values: List<Int>) -> Int
@@ -280,6 +281,7 @@ fn main(value: Bytes, index: Int) -> Bytes {
             sha256_inline [Function] fn(value: Bytes) -> Bytes32
             keccak256 [Function] fn(value: Bytes) -> Bytes32
             keccak256_inline [Function] fn(value: Bytes) -> Bytes32
+            sha256tree [Function] fn(value: Any) -> Bytes32
             concat [Function] fn(values: List<Bytes>) -> Bytes
             coinid [Function] fn(parent_coin_id: Bytes, puzzle_hash: Bytes, amount: Int) -> Bytes32
             sum [Function] fn(values: List<Int>) -> Int
@@ -326,6 +328,7 @@ fn main(value: Bytes, index: Int) -> Bytes {
             sha256_inline [Function] fn(value: Bytes) -> Bytes32
             keccak256 [Function] fn(value: Bytes) -> Bytes32
             keccak256_inline [Function] fn(value: Bytes) -> Bytes32
+            sha256tree [Function] fn(value: Any) -> Bytes32
             concat [Function] fn(values: List<Bytes>) -> Bytes
             coinid [Function] fn(parent_coin_id: Bytes, puzzle_hash: Bytes, amount: Int) -> Bytes32
             sum [Function] fn(values: List<Int>) -> Int
@@ -964,6 +967,7 @@ fn main(value: Int | nil) -> Int {
             sha256_inline [Function] fn(value: Bytes) -> Bytes32
             keccak256 [Function] fn(value: Bytes) -> Bytes32
             keccak256_inline [Function] fn(value: Bytes) -> Bytes32
+            sha256tree [Function] fn(value: Any) -> Bytes32
             concat [Function] fn(values: List<Bytes>) -> Bytes
             coinid [Function] fn(parent_coin_id: Bytes, puzzle_hash: Bytes, amount: Int) -> Bytes32
             sum [Function] fn(values: List<Int>) -> Int
@@ -1346,6 +1350,7 @@ fn test_complete_empty_match_arm_condition() {
             sha256_inline [Function] fn(value: Bytes) -> Bytes32
             keccak256 [Function] fn(value: Bytes) -> Bytes32
             keccak256_inline [Function] fn(value: Bytes) -> Bytes32
+            sha256tree [Function] fn(value: Any) -> Bytes32
             concat [Function] fn(values: List<Bytes>) -> Bytes
             coinid [Function] fn(parent_coin_id: Bytes, puzzle_hash: Bytes, amount: Int) -> Bytes32
             sum [Function] fn(values: List<Int>) -> Int
@@ -1386,6 +1391,7 @@ fn test_complete_empty_match_arm_condition() {
             sha256_inline [Function] fn(value: Bytes) -> Bytes32
             keccak256 [Function] fn(value: Bytes) -> Bytes32
             keccak256_inline [Function] fn(value: Bytes) -> Bytes32
+            sha256tree [Function] fn(value: Any) -> Bytes32
             concat [Function] fn(values: List<Bytes>) -> Bytes
             coinid [Function] fn(parent_coin_id: Bytes, puzzle_hash: Bytes, amount: Int) -> Bytes32
             sum [Function] fn(values: List<Int>) -> Int
@@ -1510,6 +1516,7 @@ fn main(point: Point) -> Point {
             sha256_inline [Function] fn(value: Bytes) -> Bytes32
             keccak256 [Function] fn(value: Bytes) -> Bytes32
             keccak256_inline [Function] fn(value: Bytes) -> Bytes32
+            sha256tree [Function] fn(value: Any) -> Bytes32
             concat [Function] fn(values: List<Bytes>) -> Bytes
             coinid [Function] fn(parent_coin_id: Bytes, puzzle_hash: Bytes, amount: Int) -> Bytes32
             sum [Function] fn(values: List<Int>) -> Int
@@ -1556,6 +1563,7 @@ fn main(items: List<Int>) -> List<Int> {
             sha256_inline [Function] fn(value: Bytes) -> Bytes32
             keccak256 [Function] fn(value: Bytes) -> Bytes32
             keccak256_inline [Function] fn(value: Bytes) -> Bytes32
+            sha256tree [Function] fn(value: Any) -> Bytes32
             concat [Function] fn(values: List<Bytes>) -> Bytes
             coinid [Function] fn(parent_coin_id: Bytes, puzzle_hash: Bytes, amount: Int) -> Bytes32
             sum [Function] fn(values: List<Int>) -> Int
@@ -1601,6 +1609,7 @@ fn main(items: List<Int>) -> Int {
             sha256_inline [Function] fn(value: Bytes) -> Bytes32
             keccak256 [Function] fn(value: Bytes) -> Bytes32
             keccak256_inline [Function] fn(value: Bytes) -> Bytes32
+            sha256tree [Function] fn(value: Any) -> Bytes32
             concat [Function] fn(values: List<Bytes>) -> Bytes
             coinid [Function] fn(parent_coin_id: Bytes, puzzle_hash: Bytes, amount: Int) -> Bytes32
             sum [Function] fn(values: List<Int>) -> Int

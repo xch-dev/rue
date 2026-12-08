@@ -1,7 +1,7 @@
 use clvmr::{Allocator, NodePtr, SExp};
 use num_bigint::BigInt;
 
-use crate::operator_name;
+use crate::operator_name_for;
 
 /// The largest atom that is written as a decimal integer. Larger atoms are usually hashes or
 /// keys rather than numbers, so they are written as hex instead.
@@ -10,15 +10,20 @@ const MAX_DECIMAL_LEN: usize = 8;
 /// The shortest atom that is written as a string. Shorter atoms are usually small integers.
 const MIN_STRING_LEN: usize = 3;
 
-type WriteFn = fn(&Allocator, NodePtr, &mut String);
-
-/// Converts a CLVM program to its textual representation.
+/// Converts a CLVM program from before hard fork 2 to its textual representation.
 ///
 /// The first item of every list is written as an operator keyword where possible. This includes
 /// quoted values, since programs often quote code to run later.
 pub fn disassemble_program(allocator: &Allocator, node: NodePtr) -> String {
+    disassemble_program_for(allocator, node, false)
+}
+
+/// Converts a CLVM program to its textual representation, like [`disassemble_program`], with the
+/// keywords of programs from after hard fork 2 if `hard_fork_2` is set (see
+/// [`HARD_FORK_2_OPERATORS`](crate::HARD_FORK_2_OPERATORS)).
+pub fn disassemble_program_for(allocator: &Allocator, node: NodePtr, hard_fork_2: bool) -> String {
     let mut output = String::new();
-    write_program(allocator, node, &mut output);
+    write_program(allocator, node, hard_fork_2, &mut output);
     output
 }
 
@@ -29,14 +34,14 @@ pub fn disassemble_value(allocator: &Allocator, node: NodePtr) -> String {
     output
 }
 
-fn write_program(allocator: &Allocator, node: NodePtr, output: &mut String) {
+fn write_program(allocator: &Allocator, node: NodePtr, hard_fork_2: bool, output: &mut String) {
     let SExp::Pair(operator, args) = allocator.sexp(node) else {
         write_atom(allocator.atom(node).as_ref(), output);
         return;
     };
 
     let name = match allocator.sexp(operator) {
-        SExp::Atom => operator_name(allocator.atom(operator).as_ref()),
+        SExp::Atom => operator_name_for(allocator.atom(operator).as_ref(), hard_fork_2),
         SExp::Pair(..) => None,
     };
 
@@ -44,10 +49,15 @@ fn write_program(allocator: &Allocator, node: NodePtr, output: &mut String) {
 
     match name {
         Some(name) => output.push_str(name),
-        None => write_program(allocator, operator, output),
+        None => write_program(allocator, operator, hard_fork_2, output),
     }
 
-    write_rest(allocator, args, write_program, output);
+    write_rest(
+        allocator,
+        args,
+        &mut |allocator, item, output| write_program(allocator, item, hard_fork_2, output),
+        output,
+    );
 }
 
 fn write_value(allocator: &Allocator, node: NodePtr, output: &mut String) {
@@ -58,11 +68,16 @@ fn write_value(allocator: &Allocator, node: NodePtr, output: &mut String) {
 
     output.push('(');
     write_value(allocator, first, output);
-    write_rest(allocator, rest, write_value, output);
+    write_rest(allocator, rest, &mut write_value, output);
 }
 
 /// Writes the items after the first in a list, then the closing parenthesis.
-fn write_rest(allocator: &Allocator, mut rest: NodePtr, write_item: WriteFn, output: &mut String) {
+fn write_rest(
+    allocator: &Allocator,
+    mut rest: NodePtr,
+    write_item: &mut dyn FnMut(&Allocator, NodePtr, &mut String),
+    output: &mut String,
+) {
     loop {
         match allocator.sexp(rest) {
             SExp::Pair(item, next) => {
@@ -186,6 +201,30 @@ mod tests {
             let node = assemble(&mut a, input).unwrap();
             assert_eq!(disassemble_program(&a, node), expected);
         }
+    }
+
+    // After hard fork 2, the secp keywords stand for the one byte opcodes, and the four byte
+    // opcodes are written as numbers
+    #[test]
+    fn test_hard_fork_2_program() {
+        let mut a = Allocator::new();
+
+        let cases = [
+            ("(64 2 5 11)", "(secp256k1_verify 2 5 11)"),
+            ("(65 2 5 11)", "(secp256r1_verify 2 5 11)"),
+            ("(0x13d61f00 2 5 11)", "(332799744 2 5 11)"),
+            ("(0x1c3a8f00 2 5 11)", "(473599744 2 5 11)"),
+            ("(63 2)", "(sha256tree 2)"),
+            ("(2 (1 . 1) 1)", "(a (q . 1) 1)"),
+        ];
+
+        for (input, expected) in cases {
+            let node = assemble(&mut a, input).unwrap();
+            assert_eq!(disassemble_program_for(&a, node, true), expected);
+        }
+
+        let node = assemble(&mut a, "(63 2)").unwrap();
+        assert_eq!(disassemble_program(&a, node), "(sha256tree 2)");
     }
 
     #[test]

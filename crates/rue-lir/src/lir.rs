@@ -64,6 +64,8 @@ pub enum Lir {
     Sha256Inline(Vec<LirId>),
     Keccak256(Vec<LirId>),
     Keccak256Inline(Vec<LirId>),
+    /// The tree hash of the value, which is only available after hard fork 2.
+    Sha256Tree(LirId),
     CoinId(LirId, LirId, LirId),
     K1Verify(LirId, LirId, LirId),
     R1Verify(LirId, LirId, LirId),
@@ -86,6 +88,7 @@ impl Lir {
             | Self::Strlen(a)
             | Self::Lognot(a)
             | Self::PubkeyForExp(a)
+            | Self::Sha256Tree(a)
             | Self::G1Negate(a)
             | Self::G2Negate(a)
             | Self::Op(_, a)
@@ -186,6 +189,7 @@ impl Lir {
             Self::Ash(a, b) => Self::Ash(f(a), f(b)),
             Self::Lsh(a, b) => Self::Lsh(f(a), f(b)),
             Self::PubkeyForExp(a) => Self::PubkeyForExp(f(a)),
+            Self::Sha256Tree(a) => Self::Sha256Tree(f(a)),
             Self::G1Add(args) => Self::G1Add(list(args, &mut f)),
             Self::G1Subtract(args) => Self::G1Subtract(list(args, &mut f)),
             Self::G1Multiply(a, b) => Self::G1Multiply(f(a), f(b)),
@@ -281,6 +285,7 @@ impl Lir {
             Self::BlsVerify(..) => ClvmOp::BlsVerify,
             Self::Sha256(_) | Self::Sha256Inline(_) => ClvmOp::Sha256,
             Self::Keccak256(_) | Self::Keccak256Inline(_) => ClvmOp::Keccak256,
+            Self::Sha256Tree(_) => ClvmOp::Sha256Tree,
             Self::CoinId(..) => ClvmOp::CoinId,
             Self::K1Verify(..) => ClvmOp::Secp256K1Verify,
             Self::R1Verify(..) => ClvmOp::Secp256R1Verify,
@@ -338,6 +343,7 @@ pub enum ClvmOp {
     Secp256K1Verify,
     Secp256R1Verify,
     Keccak256,
+    Sha256Tree,
     Softfork,
 
     // Non-standard
@@ -406,6 +412,7 @@ impl ClvmOp {
             Self::Secp256K1Verify => return vec![0x13, 0xd6, 0x1f, 0x00],
             Self::Secp256R1Verify => return vec![0x1c, 0x3a, 0x8f, 0x00],
             Self::Keccak256 => 62,
+            Self::Sha256Tree => 63,
             Self::Softfork => 36,
             Self::DebugPrint => return b"debug_print".into(),
         };
@@ -488,6 +495,7 @@ mod tests {
             Lir::Sha256Inline(vec![a, b]),
             Lir::Keccak256(vec![a, b]),
             Lir::Keccak256Inline(vec![a, b]),
+            Lir::Sha256Tree(a),
             Lir::CoinId(a, b, c),
             Lir::K1Verify(a, b, c),
             Lir::R1Verify(a, b, c),
