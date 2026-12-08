@@ -132,7 +132,7 @@ pub struct BindingSymbol {
     pub inline: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Builtin {
     Sha256 { inline: bool },
     Keccak256 { inline: bool },

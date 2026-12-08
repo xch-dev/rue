@@ -679,19 +679,7 @@ fn build(args: BuildArgs) -> Result<()> {
                     process::exit(1);
                 }
 
-                let hex = hex::encode(node_to_bytes(&allocator, ptr)?);
-
-                let mut output = String::new();
-
-                if args.split {
-                    for line in split_hex(&hex) {
-                        output.push_str(line);
-                        output.push('\n');
-                    }
-                } else {
-                    output.push_str(&hex);
-                    output.push('\n');
-                }
+                let output = hex_output(&allocator, ptr, args.split)?;
 
                 let path = output_path(dist_dir.as_deref(), file_path, &name, "rue.hex");
 
@@ -813,17 +801,7 @@ fn program_output(
     let mut output = String::new();
 
     if format.hex {
-        let hex = hex::encode(node_to_bytes(allocator, program)?);
-
-        if format.split {
-            for line in split_hex(&hex) {
-                output.push_str(line);
-                output.push('\n');
-            }
-        } else {
-            output.push_str(&hex);
-            output.push('\n');
-        }
+        output.push_str(&hex_output(allocator, program, format.split)?);
     }
 
     if format.hex && format.hash {
@@ -841,6 +819,26 @@ fn program_output(
             program,
             format.hard_fork_2,
         ));
+        output.push('\n');
+    }
+
+    Ok(output)
+}
+
+/// The program serialized in hex, on one line or split into lines of 64 characters, as `rue build
+/// --hex` prints it and `rue build --all` writes it.
+fn hex_output(allocator: &Allocator, program: NodePtr, split: bool) -> Result<String> {
+    let hex = hex::encode(node_to_bytes(allocator, program)?);
+
+    let mut output = String::new();
+
+    if split {
+        for line in split_hex(&hex) {
+            output.push_str(line);
+            output.push('\n');
+        }
+    } else {
+        output.push_str(&hex);
         output.push('\n');
     }
 
@@ -2001,23 +1999,35 @@ mod tests {
             "(c (332799744 (q . 1) (q . 2) (q . 3)) (c (secp256k1_verify (q . 1) (q . 2) (q . 3)) (sha256tree 1)))\n"
         );
 
-        // The hex and the hash don't depend on the target
-        let program = assemble(&mut allocator, "(q . 1)").unwrap();
-        let hash = "69ae360134b1fae04326e5546f25dc794a19192a1f22a44a46d038e7f0d1ecbb";
+        // The hex and the hash don't depend on the target. The program is longer than a line of
+        // split hex, so `--split` breaks it
+        let program = assemble(&mut allocator, &format!("(q . 0x{})", "11".repeat(40))).unwrap();
+        let hex = format!("ff01a8{}", "11".repeat(40));
+        let (first, second) = hex.split_at(64);
+        let hash = tree_hash(&allocator, program).to_string();
 
         for hard_fork_2 in [false, true] {
-            assert_eq!(
+            let output = |hex, split, hash| {
                 program_output(
                     &allocator,
                     program,
                     ProgramFormat {
-                        hex: true,
-                        hash: true,
-                        ..format(hard_fork_2)
+                        hex,
+                        split,
+                        hash,
+                        hard_fork_2,
                     },
                 )
-                .unwrap(),
-                format!("ff0101\n\n{hash}\n")
+                .unwrap()
+            };
+
+            assert_eq!(output(true, false, false), format!("{hex}\n"));
+            assert_eq!(output(true, true, false), format!("{first}\n{second}\n"));
+            assert_eq!(output(false, false, true), format!("{hash}\n"));
+            assert_eq!(output(true, false, true), format!("{hex}\n\n{hash}\n"));
+            assert_eq!(
+                output(true, true, true),
+                format!("{first}\n{second}\n\n{hash}\n")
             );
         }
     }

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use rue_diagnostic::{Applicability, Lint, SourceKind, Suggestion};
 use rue_hir::{Builtin, Database, Hir, HirId, Statement, Symbol, UnaryOp};
 
@@ -45,9 +47,7 @@ impl HirLintPass for NeedlessKeccak256Verify {
         // `keccak256` must also name the builtin where the call is, rather than an item that shadows
         // it, which the `assert` would call instead
         let replaced = (self.hard_fork_2
-            && names_builtin(db, hir, "keccak256", |builtin| {
-                matches!(builtin, Builtin::Keccak256 { inline: false })
-            }))
+            && names_builtin(db, hir, Builtin::Keccak256 { inline: false }))
         .then(|| cx.parent())
         .flatten()
         .and_then(|parent| match db.hir(parent) {
@@ -111,12 +111,16 @@ impl HirLintPass for NeedlessKeccak256Verify {
 #[derive(Debug)]
 pub(crate) struct ManualSha256tree {
     hard_fork_2: bool,
+    /// The calls in the arguments of a `tree_hash_pair` that's reported, which are replaced along
+    /// with it. The walk visits the pair before its arguments.
+    covered: HashSet<HirId>,
 }
 
 impl ManualSha256tree {
     pub(crate) fn new(input: &LintInput<'_>) -> Self {
         Self {
             hard_fork_2: input.hard_fork_2,
+            covered: HashSet::new(),
         }
     }
 }
@@ -127,15 +131,11 @@ impl HirLintPass for ManualSha256tree {
     }
 
     fn check_hir(&mut self, cx: &mut LintContext<'_>, hir: HirId, node: &Hir) {
-        if !self.hard_fork_2 || !matches!(node, Hir::FunctionCall(_)) {
+        if !self.hard_fork_2 || !matches!(node, Hir::FunctionCall(_)) || self.covered.remove(&hir) {
             return;
         }
 
         let db = cx.db();
-
-        let Some(tree) = hashed_tree(db, hir) else {
-            return;
-        };
 
         // A `const` expression is evaluated at compile time, so what it costs doesn't matter
         if cx
@@ -146,16 +146,13 @@ impl HirLintPass for ManualSha256tree {
             return;
         }
 
-        // A call in the arguments of a `tree_hash_pair` that's reported is replaced along with it
-        let parent = cx
-            .parents()
-            .iter()
-            .rev()
-            .find(|&&parent| !matches!(db.hir(parent), Hir::Cast(_)));
+        let mut inner = Vec::new();
 
-        if parent.is_some_and(|&parent| matches!(hashed_tree(db, parent), Some(Tree::Pair(..)))) {
+        let Some(tree) = hashed_tree(db, hir, &mut inner) else {
             return;
-        }
+        };
+
+        self.covered.extend(inner);
 
         let Some(srcloc) = db.hir_srcloc(hir).cloned() else {
             return;
@@ -163,13 +160,11 @@ impl HirLintPass for ManualSha256tree {
 
         // `sha256tree` must name the builtin where the call is, rather than an item that shadows it,
         // and comments outside of the hashed values would be dropped
-        let replacement = names_builtin(db, hir, "sha256tree", |builtin| {
-            matches!(builtin, Builtin::Sha256Tree)
-        })
-        .then(|| tree_text(db, &tree))
-        .flatten()
-        .filter(|value| comment_count(srcloc.text()) == comment_count(value))
-        .map(|value| format!("sha256tree({value})"));
+        let replacement = names_builtin(db, hir, Builtin::Sha256Tree)
+            .then(|| tree_text(db, &tree))
+            .flatten()
+            .filter(|value| comment_count(srcloc.text()) == comment_count(value))
+            .map(|value| format!("sha256tree({value})"));
 
         let Some(diagnostic) = cx.report(
             Lint::ManualSha256tree,
@@ -197,9 +192,18 @@ enum Tree {
     Pair(Box<Tree>, Box<Tree>),
 }
 
+/// The functions of the standard library's `tree_hash` module.
+#[derive(Debug, Clone, Copy)]
+enum TreeHashFunction {
+    TreeHash,
+    Atom,
+    Pair,
+}
+
 /// The value whose tree hash the node computes, if it's a call to `tree_hash` or `tree_hash_atom`,
-/// a `tree_hash_pair` of two such hashes, or `sha256tree` itself.
-fn hashed_tree(db: &Database, hir: HirId) -> Option<Tree> {
+/// a `tree_hash_pair` of two such hashes, or `sha256tree` itself. The calls in the arguments of a
+/// `tree_hash_pair` are added to `inner`.
+fn hashed_tree(db: &Database, hir: HirId, inner: &mut Vec<HirId>) -> Option<Tree> {
     match db.hir(db.without_casts(hir)) {
         Hir::Unary(UnaryOp::Sha256Tree, value) => Some(Tree::Value(*value)),
         Hir::FunctionCall(call) if call.nil_terminated => {
@@ -207,21 +211,29 @@ fn hashed_tree(db: &Database, hir: HirId) -> Option<Tree> {
                 std_tree_hash_function(db, call.function)?,
                 call.args.as_slice(),
             ) {
-                ("tree_hash" | "tree_hash_atom", &[value]) => Some(Tree::Value(value)),
-                ("tree_hash_pair", &[first, rest]) => Some(Tree::Pair(
-                    Box::new(hashed_tree(db, first)?),
-                    Box::new(hashed_tree(db, rest)?),
-                )),
-                _ => None,
+                (TreeHashFunction::TreeHash | TreeHashFunction::Atom, &[value]) => {
+                    Some(Tree::Value(value))
+                }
+                (TreeHashFunction::Pair, &[first, rest]) => {
+                    inner.extend([db.without_casts(first), db.without_casts(rest)]);
+
+                    Some(Tree::Pair(
+                        Box::new(hashed_tree(db, first, inner)?),
+                        Box::new(hashed_tree(db, rest, inner)?),
+                    ))
+                }
+                (
+                    TreeHashFunction::TreeHash | TreeHashFunction::Atom | TreeHashFunction::Pair,
+                    _,
+                ) => None,
             }
         }
         _ => None,
     }
 }
 
-/// The name of the function in the standard library's `tree_hash` module that's called, if it is
-/// one.
-fn std_tree_hash_function(db: &Database, function: HirId) -> Option<&str> {
+/// The function in the standard library's `tree_hash` module that's called, if it is one.
+fn std_tree_hash_function(db: &Database, function: HirId) -> Option<TreeHashFunction> {
     let Hir::Reference(symbol) = db.hir(db.without_casts(function)) else {
         return None;
     };
@@ -232,8 +244,16 @@ fn std_tree_hash_function(db: &Database, function: HirId) -> Option<&str> {
 
     let name = function.name.as_ref()?;
 
-    matches!(&name.srcloc()?.source.kind, SourceKind::Std(path) if path == "tree_hash.rue")
-        .then(|| name.text())
+    if !matches!(&name.srcloc()?.source.kind, SourceKind::Std(path) if path == "tree_hash.rue") {
+        return None;
+    }
+
+    match name.text() {
+        "tree_hash" => Some(TreeHashFunction::TreeHash),
+        "tree_hash_atom" => Some(TreeHashFunction::Atom),
+        "tree_hash_pair" => Some(TreeHashFunction::Pair),
+        _ => None,
+    }
 }
 
 /// The code for the value that's hashed, with pairs written as `(first, rest)`.
@@ -248,15 +268,16 @@ fn tree_text(db: &Database, tree: &Tree) -> Option<String> {
     }
 }
 
-/// Whether the name refers to the builtin in the scope of the node, looking it up in that scope
+/// Whether the builtin's name refers to it in the scope of the node, looking it up in that scope
 /// and each enclosing one, as the compiler does. A scope whose enclosing scopes aren't known, or a
 /// name that refers to anything else, means it doesn't.
-fn names_builtin(db: &Database, hir: HirId, name: &str, is_builtin: fn(Builtin) -> bool) -> bool {
+fn names_builtin(db: &Database, hir: HirId, builtin: Builtin) -> bool {
+    let name = builtin.to_string();
     let mut scope = db.hir_scope(hir);
 
     while let Some(id) = scope {
-        if let Some(symbol) = db.scope(id).symbol(name) {
-            return matches!(db.symbol(symbol), Symbol::Builtin(builtin) if is_builtin(*builtin));
+        if let Some(symbol) = db.scope(id).symbol(&name) {
+            return matches!(db.symbol(symbol), Symbol::Builtin(found) if *found == builtin);
         }
 
         scope = db.scope(id).parent();

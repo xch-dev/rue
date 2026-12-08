@@ -3864,6 +3864,8 @@ fn main(value: Any, first: Bytes, rest: Bytes, hash: Bytes32) -> List<Bytes32> {
         tree_hash_pair(hash, tree_hash_atom(rest)),
         tree_hash_pair(hash, hash),
         const { tree_hash([1, 2, 3]) },
+        tree_hash((first, rest)),
+        tree_hash_pair(tree_hash((first, rest)), tree_hash(value)),
     ]
 }
 ";
@@ -3897,7 +3899,7 @@ fn manual_sha256tree_lints(configure: impl FnOnce(&mut CompilerOptions)) -> (usi
 
 #[test]
 fn manual_sha256tree_warns_by_default_with_hard_fork_2() {
-    assert_eq!(manual_sha256tree_lints(|_| {}), (4, 4));
+    assert_eq!(manual_sha256tree_lints(|_| {}), (6, 6));
     assert_eq!(
         manual_sha256tree_lints(|options| options
             .lints
@@ -3952,6 +3954,8 @@ fn main(value: Any, first: Bytes, rest: Bytes, hash: Bytes32) -> List<Bytes32> {
         tree_hash_pair(hash, sha256tree(rest)),
         tree_hash_pair(hash, hash),
         const { tree_hash([1, 2, 3]) },
+        sha256tree((first, rest)),
+        sha256tree(((first, rest), value)),
     ]
 }
 "
