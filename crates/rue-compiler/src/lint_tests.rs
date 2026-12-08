@@ -3972,3 +3972,41 @@ fn main(value: Any, first: Bytes, rest: Bytes, hash: Bytes32) -> List<Bytes32> {
         compiled.diagnostics
     );
 }
+
+/// Commas inside of a list or struct initializer in parentheses aren't a pair's, so the
+/// parentheses are still removed when the suggestion doesn't need them.
+#[test]
+fn parentheses_around_lists_and_structs_are_removed() {
+    let source = "\
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+fn main(a: Int, b: Int) -> Int {
+    if !(Point { x: a, y: 2 }.x == 1) {
+        raise;
+    }
+    if !([a, b].first == 1) {
+        raise;
+    }
+    a
+}
+";
+
+    assert_eq!(
+        fix(source),
+        "\
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+fn main(a: Int, b: Int) -> Int {
+    assert Point { x: a, y: 2 }.x == 1;
+    assert [a, b].first == 1;
+    a
+}
+"
+    );
+}

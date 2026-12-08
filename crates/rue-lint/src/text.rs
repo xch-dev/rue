@@ -204,7 +204,10 @@ fn parens(text: &str) -> Option<(&str, bool)> {
     // aren't counted
     for token in Lexer::new(text) {
         match token.kind {
-            TokenKind::OpenParen => depth += 1,
+            // Brackets and braces are counted too, so that only a comma directly inside of the
+            // outer parentheses is a pair's
+            TokenKind::OpenParen | TokenKind::OpenBracket | TokenKind::OpenBrace => depth += 1,
+            TokenKind::CloseBracket | TokenKind::CloseBrace => depth -= 1,
             TokenKind::CloseParen => {
                 depth -= 1;
 
@@ -369,6 +372,9 @@ mod tests {
         assert_eq!(strip_parens("(a, b)"), "(a, b)");
         assert_eq!(strip_parens("((a, b))"), "(a, b)");
         assert_eq!(strip_parens("(f(a, b))"), "f(a, b)");
+        assert_eq!(strip_parens("([1, 2].first == n)"), "[1, 2].first == n");
+        assert_eq!(strip_parens("(P { x: 1, y: 2 }.x)"), "P { x: 1, y: 2 }.x");
+        assert_eq!(strip_parens("([a, b], c)"), "([a, b], c)");
         assert_eq!(strip_parens("(a /* ) */)"), "a /* ) */");
 
         // Without the parentheses, the comment would continue onto the code after it
