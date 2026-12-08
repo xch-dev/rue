@@ -2,7 +2,8 @@
 
 use clvmr::{Allocator, NodePtr, serde::node_to_bytes};
 use rue_clvm::{
-    HARD_FORK_2_OPERATORS, OPERATORS, assemble_for, disassemble_program_for, disassemble_value,
+    HARD_FORK_2_OPERATORS, OPERATORS, PRE_HARD_FORK_2_OPERATORS, assemble_for,
+    disassemble_program_for, disassemble_value,
 };
 
 /// A small deterministic PRNG, so that failures are reproducible.
@@ -58,7 +59,8 @@ fn random_atom(rng: &mut Rng) -> Vec<u8> {
     match rng.below(4) {
         0 => rng.pick(INTERESTING_ATOMS).to_vec(),
         1 => {
-            let operators = *rng.pick(&[OPERATORS, HARD_FORK_2_OPERATORS]);
+            let operators =
+                *rng.pick(&[OPERATORS, PRE_HARD_FORK_2_OPERATORS, HARD_FORK_2_OPERATORS]);
             rng.pick(operators).0.to_vec()
         }
         2 => {

@@ -107,8 +107,8 @@ pub struct TargetArgs {
     #[clap(long)]
     operand_limits: bool,
     /// Target mainnet as it will be after hard fork 2, which allows `modpow`, `keccak256` and
-    /// `sha256tree`, and uses the new cost model. This is the same as `hard_fork_2 = true` in `Rue.toml`, and turns
-    /// it on if it's off there
+    /// `sha256tree`, and uses the new cost model. This is the same as `hard_fork_2 = true` in
+    /// `Rue.toml`, and turns it on if it's off there
     #[clap(long)]
     hard_fork_2: bool,
 }

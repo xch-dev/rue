@@ -1,5 +1,6 @@
-/// The atom and name of every CLVM operator that has a textual keyword, as they're written for
-/// programs from before hard fork 2. [`HARD_FORK_2_OPERATORS`] changes some of them after it.
+/// The atom and name of every CLVM operator that has a textual keyword and is written the same way
+/// before and after hard fork 2. The others are in [`PRE_HARD_FORK_2_OPERATORS`] and
+/// [`HARD_FORK_2_OPERATORS`].
 pub const OPERATORS: &[(&[u8], &str)] = &[
     (&[0x01], "q"),
     (&[0x02], "a"),
@@ -49,36 +50,31 @@ pub const OPERATORS: &[(&[u8], &str)] = &[
     (&[0x3d], "%"),
     (&[0x3e], "keccak256"),
     (&[0x3f], "sha256tree"),
+];
+
+/// The keywords that stand for a different atom before hard fork 2 than after it: the secp
+/// operators, as the four byte opcodes that encode their cost.
+pub const PRE_HARD_FORK_2_OPERATORS: &[(&[u8], &str)] = &[
     (&[0x13, 0xd6, 0x1f, 0x00], "secp256k1_verify"),
     (&[0x1c, 0x3a, 0x8f, 0x00], "secp256r1_verify"),
 ];
 
-/// The keywords that stand for a different atom after hard fork 2. Hard fork 2 makes the secp
-/// operators available as the one byte opcodes 64 and 65, which Rue compiles them to then, so the
-/// keywords stand for those. The four byte opcodes still work, but they're written as atoms, so
-/// that each keyword stands for one atom and text is still read back as the same program.
+/// The keywords that stand for a different atom after hard fork 2 than before it. Hard fork 2 makes
+/// the secp operators available as the one byte opcodes 64 and 65, which Rue compiles them to then,
+/// so the keywords stand for those. The four byte opcodes still work, but they're written as atoms,
+/// so that each keyword stands for one atom and text is still read back as the same program.
 pub const HARD_FORK_2_OPERATORS: &[(&[u8], &str)] =
     &[(&[0x40], "secp256k1_verify"), (&[0x41], "secp256r1_verify")];
 
-/// The keywords for programs from before hard fork 2, or after it if `hard_fork_2` is set (see
-/// [`HARD_FORK_2_OPERATORS`]).
+/// The keywords for programs from before hard fork 2, or after it if `hard_fork_2` is set.
 pub fn operators(hard_fork_2: bool) -> impl Iterator<Item = (&'static [u8], &'static str)> {
-    let replaced = move |name: &str| {
-        hard_fork_2
-            && HARD_FORK_2_OPERATORS
-                .iter()
-                .any(|(_, replacement)| *replacement == name)
+    let target = if hard_fork_2 {
+        HARD_FORK_2_OPERATORS
+    } else {
+        PRE_HARD_FORK_2_OPERATORS
     };
 
-    OPERATORS
-        .iter()
-        .filter(move |(_, name)| !replaced(name))
-        .chain(if hard_fork_2 {
-            HARD_FORK_2_OPERATORS
-        } else {
-            &[]
-        })
-        .copied()
+    OPERATORS.iter().chain(target).copied()
 }
 
 /// The keyword for the atom in programs from before hard fork 2.
@@ -121,7 +117,10 @@ mod tests {
                 assert_eq!(operator_name_for(atom, hard_fork_2), Some(*name));
             }
 
-            assert_eq!(operators.len(), OPERATORS.len());
+            assert_eq!(
+                operators.len(),
+                OPERATORS.len() + PRE_HARD_FORK_2_OPERATORS.len()
+            );
         }
     }
 
