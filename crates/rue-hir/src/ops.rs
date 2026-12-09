@@ -47,6 +47,9 @@ pub enum UnaryOp {
 
     #[display("pubkey_for_exp")]
     PubkeyForExp,
+
+    #[display("sha256tree")]
+    Sha256Tree,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Display)]

@@ -190,7 +190,8 @@ pub(crate) fn is_parenthesized(text: &str) -> bool {
 }
 
 /// The text inside of the parentheses around the whole of it, if there are any, along with
-/// whether it ends in a line comment.
+/// whether it ends in a line comment. The brackets of a pair, such as `(a, b)`, aren't
+/// parentheses around the whole, since removing them would leave `a, b`.
 fn parens(text: &str) -> Option<(&str, bool)> {
     if !text.starts_with('(') || !text.ends_with(')') {
         return None;
@@ -203,7 +204,10 @@ fn parens(text: &str) -> Option<(&str, bool)> {
     // aren't counted
     for token in Lexer::new(text) {
         match token.kind {
-            TokenKind::OpenParen => depth += 1,
+            // Brackets and braces are counted too, so that only a comma directly inside of the
+            // outer parentheses is a pair's
+            TokenKind::OpenParen | TokenKind::OpenBracket | TokenKind::OpenBrace => depth += 1,
+            TokenKind::CloseBracket | TokenKind::CloseBrace => depth -= 1,
             TokenKind::CloseParen => {
                 depth -= 1;
 
@@ -212,6 +216,7 @@ fn parens(text: &str) -> Option<(&str, bool)> {
                         .then(|| (text[1..text.len() - 1].trim(), ends_in_line_comment));
                 }
             }
+            TokenKind::Comma if depth == 1 => return None,
             TokenKind::Whitespace => continue,
             _ => {}
         }
@@ -364,6 +369,12 @@ mod tests {
     fn test_strip_parens() {
         assert_eq!(strip_parens("((a + b))"), "a + b");
         assert_eq!(strip_parens("(a) + (b)"), "(a) + (b)");
+        assert_eq!(strip_parens("(a, b)"), "(a, b)");
+        assert_eq!(strip_parens("((a, b))"), "(a, b)");
+        assert_eq!(strip_parens("(f(a, b))"), "f(a, b)");
+        assert_eq!(strip_parens("([1, 2].first == n)"), "[1, 2].first == n");
+        assert_eq!(strip_parens("(P { x: 1, y: 2 }.x)"), "P { x: 1, y: 2 }.x");
+        assert_eq!(strip_parens("([a, b], c)"), "([a, b], c)");
         assert_eq!(strip_parens("(a /* ) */)"), "a /* ) */");
 
         // Without the parentheses, the comment would continue onto the code after it

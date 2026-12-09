@@ -1,7 +1,10 @@
 //! Checks that every value can be written as text and parsed back to the same value.
 
 use clvmr::{Allocator, NodePtr, serde::node_to_bytes};
-use rue_clvm::{OPERATORS, assemble, disassemble_program, disassemble_value};
+use rue_clvm::{
+    HARD_FORK_2_OPERATORS, OPERATORS, PRE_HARD_FORK_2_OPERATORS, assemble_for,
+    disassemble_program_for, disassemble_value,
+};
 
 /// A small deterministic PRNG, so that failures are reproducible.
 struct Rng(u64);
@@ -55,7 +58,11 @@ const INTERESTING_ATOMS: &[&[u8]] = &[
 fn random_atom(rng: &mut Rng) -> Vec<u8> {
     match rng.below(4) {
         0 => rng.pick(INTERESTING_ATOMS).to_vec(),
-        1 => rng.pick(OPERATORS).0.to_vec(),
+        1 => {
+            let operators =
+                *rng.pick(&[OPERATORS, PRE_HARD_FORK_2_OPERATORS, HARD_FORK_2_OPERATORS]);
+            rng.pick(operators).0.to_vec()
+        }
         2 => {
             let len = rng.below(12);
             (0..len).map(|_| rng.next() as u8).collect()
@@ -89,14 +96,17 @@ fn test_roundtrip() {
         let node = random_node(&mut rng, &mut allocator, 6);
         let expected = node_to_bytes(&allocator, node).unwrap();
 
-        for text in [
-            disassemble_program(&allocator, node),
-            disassemble_value(&allocator, node),
-        ] {
-            let mut allocator = Allocator::new();
-            let parsed = assemble(&mut allocator, &text).unwrap();
-            let actual = node_to_bytes(&allocator, parsed).unwrap();
-            assert_eq!(actual, expected, "round trip of {text}");
+        // The keywords of each target are read back as the atoms they were written for
+        for hard_fork_2 in [false, true] {
+            for text in [
+                disassemble_program_for(&allocator, node, hard_fork_2),
+                disassemble_value(&allocator, node),
+            ] {
+                let mut allocator = Allocator::new();
+                let parsed = assemble_for(&mut allocator, &text, hard_fork_2).unwrap();
+                let actual = node_to_bytes(&allocator, parsed).unwrap();
+                assert_eq!(actual, expected, "round trip of {text}");
+            }
         }
     }
 }

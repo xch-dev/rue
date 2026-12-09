@@ -15,7 +15,7 @@ use clvmr::{
     serde::{node_from_bytes, node_to_bytes},
 };
 use colored::Colorize;
-use rue_clvm::{assemble, disassemble_program, disassemble_value};
+use rue_clvm::{assemble_for, disassemble_program_for, disassemble_value};
 use rue_compiler::{CompiledExport, CompiledTest, Compiler, FileTree, clvm_target, normalize_path};
 use rue_diagnostic::{
     Diagnostic, DiagnosticSeverity, ForbiddenBy, LineIndex, Lint, LintGroup, LintLevel, LintLevels,
@@ -106,9 +106,9 @@ pub struct TargetArgs {
     /// This is the same as `operand_limits = true` in `Rue.toml`, and turns it on if it's off there
     #[clap(long)]
     operand_limits: bool,
-    /// Target mainnet as it will be after hard fork 2, which allows `modpow` and `keccak256`, and
-    /// uses the new cost model. This is the same as `hard_fork_2 = true` in `Rue.toml`, and turns
-    /// it on if it's off there
+    /// Target mainnet as it will be after hard fork 2, which allows `modpow`, `keccak256` and
+    /// `sha256tree`, and uses the new cost model. This is the same as `hard_fork_2 = true` in
+    /// `Rue.toml`, and turns it on if it's off there
     #[clap(long)]
     hard_fork_2: bool,
 }
@@ -679,19 +679,7 @@ fn build(args: BuildArgs) -> Result<()> {
                     process::exit(1);
                 }
 
-                let hex = hex::encode(node_to_bytes(&allocator, ptr)?);
-
-                let mut output = String::new();
-
-                if args.split {
-                    for line in split_hex(&hex) {
-                        output.push_str(line);
-                        output.push('\n');
-                    }
-                } else {
-                    output.push_str(&hex);
-                    output.push('\n');
-                }
+                let output = hex_output(&allocator, ptr, args.split)?;
 
                 let path = output_path(dist_dir.as_deref(), file_path, &name, "rue.hex");
 
@@ -753,32 +741,24 @@ fn build(args: BuildArgs) -> Result<()> {
             process::exit(1);
         };
 
-        if args.hex {
-            let hex = hex::encode(node_to_bytes(&allocator, program)?);
-
-            if args.split {
-                for line in split_hex(&hex) {
-                    println!("{line}");
-                }
-            } else {
-                println!("{hex}");
-            }
-        } else if args.split {
+        if args.split && !args.hex {
             eprintln!("{}", "Cannot use `--split` without `--hex`".red().bold());
             process::exit(1);
         }
 
-        if args.hex && args.hash {
-            println!();
-        }
-
-        if args.hash {
-            println!("{}", tree_hash(&allocator, program));
-        }
-
-        if !args.hex && !args.hash {
-            println!("{}", disassemble_program(&allocator, program));
-        }
+        print!(
+            "{}",
+            program_output(
+                &allocator,
+                program,
+                ProgramFormat {
+                    hex: args.hex,
+                    split: args.split,
+                    hash: args.hash,
+                    hard_fork_2: ctx.target().hard_fork_2,
+                },
+            )?
+        );
 
         if let Some(metadata) = metadata {
             let path = args.debug_metadata.flatten().unwrap_or_else(|| {
@@ -794,6 +774,75 @@ fn build(args: BuildArgs) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// How `rue build` prints a single program.
+#[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
+struct ProgramFormat {
+    /// Print the serialized program in hex.
+    hex: bool,
+    /// Split the hex into lines.
+    split: bool,
+    /// Print the tree hash of the program, after the hex if both are printed.
+    hash: bool,
+    /// Whether the program is compiled for after hard fork 2, which decides the keywords it's
+    /// written with when it's printed as text.
+    hard_fork_2: bool,
+}
+
+/// What `rue build` prints for a single program: its hex, its tree hash, or both, and the program
+/// written as text with the keywords of the target if neither is asked for.
+fn program_output(
+    allocator: &Allocator,
+    program: NodePtr,
+    format: ProgramFormat,
+) -> Result<String> {
+    let mut output = String::new();
+
+    if format.hex {
+        output.push_str(&hex_output(allocator, program, format.split)?);
+    }
+
+    if format.hex && format.hash {
+        output.push('\n');
+    }
+
+    if format.hash {
+        output.push_str(&tree_hash(allocator, program).to_string());
+        output.push('\n');
+    }
+
+    if !format.hex && !format.hash {
+        output.push_str(&disassemble_program_for(
+            allocator,
+            program,
+            format.hard_fork_2,
+        ));
+        output.push('\n');
+    }
+
+    Ok(output)
+}
+
+/// The program serialized in hex, on one line or split into lines of 64 characters, as `rue build
+/// --hex` prints it and `rue build --all` writes it.
+fn hex_output(allocator: &Allocator, program: NodePtr, split: bool) -> Result<String> {
+    let hex = hex::encode(node_to_bytes(allocator, program)?);
+
+    let mut output = String::new();
+
+    if split {
+        for line in split_hex(&hex) {
+            output.push_str(line);
+            output.push('\n');
+        }
+    } else {
+        output.push_str(&hex);
+        output.push('\n');
+    }
+
+    Ok(output)
 }
 
 /// Compiles `main` in the file, along with its debug metadata sidecar if it's requested.
@@ -1052,7 +1101,7 @@ fn debug_in(args: DebugArgs, dir: &Path) -> Result<String> {
         let bytes = hex::decode(args.program)?;
         node_from_bytes(&mut allocator, &bytes)?
     } else {
-        assemble(&mut allocator, &args.program)?
+        assemble_for(&mut allocator, &args.program, target.hard_fork_2)?
     };
 
     let solution = if let Some(solution) = args.solution {
@@ -1060,7 +1109,7 @@ fn debug_in(args: DebugArgs, dir: &Path) -> Result<String> {
             let bytes = hex::decode(solution)?;
             node_from_bytes(&mut allocator, &bytes)?
         } else {
-            assemble(&mut allocator, &solution)?
+            assemble_for(&mut allocator, &solution, target.hard_fork_2)?
         }
     } else {
         NodePtr::NIL
@@ -1118,8 +1167,9 @@ mod tests {
     use std::{fs, path::Path};
 
     use super::{
-        Command, CostArgs, DEFAULT_MAX_COST, build, debug, debug_in, debug_metadata_path,
-        run_and_trace_test, run_test, single_debug_metadata_path, trace_test,
+        Command, CostArgs, DEFAULT_MAX_COST, ProgramFormat, build, debug, debug_in,
+        debug_metadata_path, program_output, run_and_trace_test, run_test,
+        single_debug_metadata_path, trace_test,
     };
     use clap::{CommandFactory, Parser, error::ErrorKind};
     use clvm_utils::tree_hash;
@@ -1901,6 +1951,85 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("hard_fork_2"), "{error}");
+    }
+
+    #[test]
+    fn debug_reads_the_keywords_of_the_target() {
+        // `sha256tree` is unknown until hard fork 2
+        let program = "(sha256tree (q 1 2))";
+        let hash = "0x47b84b887e3aa3adaabc104120d0c2d617b5e0c8d569932b5292a8ec359d0c28";
+
+        assert!(run_debug(&[program]).is_err());
+        assert_eq!(run_debug(&[program, "()", "--hard-fork-2"]).unwrap(), hash);
+
+        // The secp keywords stand for the one byte opcodes after hard fork 2, which Rue compiles
+        // them to then
+        let program = "(q secp256k1_verify secp256r1_verify)";
+        assert_eq!(run_debug(&[program]).unwrap(), "(332799744 473599744)");
+        assert_eq!(
+            run_debug(&[program, "()", "--hard-fork-2"]).unwrap(),
+            "(64 65)"
+        );
+    }
+
+    #[test]
+    fn build_writes_the_keywords_of_the_target() {
+        let mut allocator = Allocator::new();
+        let format = |hard_fork_2| ProgramFormat {
+            hex: false,
+            split: false,
+            hash: false,
+            hard_fork_2,
+        };
+
+        // The secp keywords name the opcodes that Rue compiles them to for the target, and the
+        // others are written as numbers
+        let program = assemble(
+            &mut allocator,
+            "(c (332799744 (q . 1) (q . 2) (q . 3)) (c (64 (q . 1) (q . 2) (q . 3)) (sha256tree 1)))",
+        )
+        .unwrap();
+
+        assert_eq!(
+            program_output(&allocator, program, format(false)).unwrap(),
+            "(c (secp256k1_verify (q . 1) (q . 2) (q . 3)) (c (64 (q . 1) (q . 2) (q . 3)) (sha256tree 1)))\n"
+        );
+        assert_eq!(
+            program_output(&allocator, program, format(true)).unwrap(),
+            "(c (332799744 (q . 1) (q . 2) (q . 3)) (c (secp256k1_verify (q . 1) (q . 2) (q . 3)) (sha256tree 1)))\n"
+        );
+
+        // The hex and the hash don't depend on the target. The program is longer than a line of
+        // split hex, so `--split` breaks it
+        let program = assemble(&mut allocator, &format!("(q . 0x{})", "11".repeat(40))).unwrap();
+        let hex = format!("ff01a8{}", "11".repeat(40));
+        let (first, second) = hex.split_at(64);
+        let hash = tree_hash(&allocator, program).to_string();
+
+        for hard_fork_2 in [false, true] {
+            let output = |hex, split, hash| {
+                program_output(
+                    &allocator,
+                    program,
+                    ProgramFormat {
+                        hex,
+                        split,
+                        hash,
+                        hard_fork_2,
+                    },
+                )
+                .unwrap()
+            };
+
+            assert_eq!(output(true, false, false), format!("{hex}\n"));
+            assert_eq!(output(true, true, false), format!("{first}\n{second}\n"));
+            assert_eq!(output(false, false, true), format!("{hash}\n"));
+            assert_eq!(output(true, false, true), format!("{hex}\n\n{hash}\n"));
+            assert_eq!(
+                output(true, true, true),
+                format!("{first}\n{second}\n\n{hash}\n")
+            );
+        }
     }
 
     #[test]

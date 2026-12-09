@@ -16,7 +16,7 @@ use clvm_utils::tree_hash;
 use clvmr::error::EvalErr;
 use clvmr::{Allocator, ChiaDialect, NodePtr, run_program, serde::node_to_bytes};
 use indexmap::IndexMap;
-use rue_clvm::{assemble, disassemble_program, disassemble_value};
+use rue_clvm::{assemble_for, disassemble_program_for, disassemble_value};
 use rue_compiler::normalize_path;
 use rue_compiler::{CompiledTest, Compiler, Error, FileTree};
 use rue_diagnostic::{Diagnostic, DiagnosticSeverity, SourceKind};
@@ -1000,10 +1000,18 @@ fn handle_test_case(
 
     let debug_ptr = debug_program.unwrap();
 
-    let env = assemble(allocator, test_case.solution.as_deref().unwrap_or("()"))?;
+    let env = assemble_for(
+        allocator,
+        test_case.solution.as_deref().unwrap_or("()"),
+        target.hard_fork_2,
+    )?;
 
-    test_case.program = Some(disassemble_program(allocator, ptr));
-    test_case.debug_program = Some(disassemble_program(allocator, debug_ptr));
+    test_case.program = Some(disassemble_program_for(allocator, ptr, target.hard_fork_2));
+    test_case.debug_program = Some(disassemble_program_for(
+        allocator,
+        debug_ptr,
+        target.hard_fork_2,
+    ));
 
     let response = run_program(
         allocator,

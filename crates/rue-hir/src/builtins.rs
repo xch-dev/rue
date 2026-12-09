@@ -85,6 +85,12 @@ impl Builtins {
         );
 
         scope.insert_symbol(
+            "sha256tree".to_string(),
+            db.alloc_symbol(Symbol::Builtin(Builtin::Sha256Tree)),
+            false,
+        );
+
+        scope.insert_symbol(
             "concat".to_string(),
             db.alloc_symbol(Symbol::Builtin(Builtin::Concat)),
             false,

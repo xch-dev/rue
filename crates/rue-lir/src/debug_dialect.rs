@@ -24,8 +24,8 @@ pub struct ClvmTarget {
     pub operand_limits: bool,
 
     /// Whether the program is run as it will be after hard fork 2: with the new cost model,
-    /// `keccak256` outside of the softfork guard, the secp operators as opcodes 64 and 65, and
-    /// relaxed BLS point checks, and without `DISABLE_OP` or `LIMITS`.
+    /// `keccak256` outside of the softfork guard, `sha256tree`, the secp operators as opcodes 64
+    /// and 65, and relaxed BLS point checks, and without `DISABLE_OP` or `LIMITS`.
     pub hard_fork_2: bool,
 }
 
@@ -78,16 +78,17 @@ impl ClvmTarget {
     ///   compiler rejects it.
     ///
     /// After hard fork 2, they use the new cost model, enable `keccak256` outside of the guard,
-    /// the secp operators as opcodes 64 and 65, and relaxed BLS point checks, as chia does once
-    /// hard fork 2 activates. They don't include `LIMITS`, which chia stops setting then, or
-    /// `DISABLE_OP`, which chia's mempool flags still include but which has no effect with the new
-    /// cost model.
+    /// `sha256tree`, the secp operators as opcodes 64 and 65, and relaxed BLS point checks, as
+    /// chia does once hard fork 2 activates. They don't include `LIMITS`, which chia stops setting
+    /// then, or `DISABLE_OP`, which chia's mempool flags still include but which has no effect with
+    /// the new cost model.
     pub const fn flags(self) -> ClvmFlags {
         if self.hard_fork_2 {
             return MEMPOOL_MODE
                 .difference(ClvmFlags::DISABLE_OP)
                 .union(ClvmFlags::NEW_COST_MODEL)
                 .union(ClvmFlags::ENABLE_KECCAK_OPS_OUTSIDE_GUARD)
+                .union(ClvmFlags::ENABLE_SHA256_TREE)
                 .union(ClvmFlags::ENABLE_SECP_OPS)
                 .union(ClvmFlags::RELAXED_BLS);
         }

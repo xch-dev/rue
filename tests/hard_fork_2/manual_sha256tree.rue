@@ -1,0 +1,102 @@
+// Compiled with `hard_fork_2` (see `manual_sha256tree.yaml`), where the lint warns by default.
+// `tests/warnings/manual_sha256tree.rue` has some of the same tests without it.
+
+test fn tree_hash_of_value(value: Any) -> Bytes32 {
+    tree_hash(value)
+}
+
+test fn tree_hash_atom_of_value(value: Bytes) -> Bytes32 {
+    tree_hash_atom(value)
+}
+
+test fn tree_hash_atom_of_int(value: Int) -> Bytes32 {
+    tree_hash_atom(value as Bytes)
+}
+
+// The whole pair is replaced, rather than each of the hashes in it
+test fn tree_hash_pair_of_atoms(first: Bytes, rest: Bytes) -> Bytes32 {
+    tree_hash_pair(tree_hash_atom(first), tree_hash_atom(rest))
+}
+
+test fn tree_hash_pair_nested(first: Any, second: Bytes, third: Bytes32) -> Bytes32 {
+    tree_hash_pair(tree_hash(first), tree_hash_pair(tree_hash_atom(second), sha256tree(third)))
+}
+
+// The hash of a value that's already hashed can't be computed from the value, so only the hashes
+// of values in it are reported, as in `curry_tree_hash`
+test fn tree_hash_pair_of_hashes(first: Bytes32, rest: Bytes) -> Bytes32 {
+    tree_hash_pair(first, tree_hash_atom(rest))
+}
+
+test fn sha256tree_is_not_reported(value: Any) -> Bytes32 {
+    sha256tree(value)
+}
+
+test fn curry_tree_hash_is_not_reported(mod_hash: Bytes32, parameter: Bytes32) -> Bytes32 {
+    curry_tree_hash(mod_hash, [parameter])
+}
+
+test fn as_an_operand(first: Any, rest: Any) -> Bool {
+    tree_hash(first) == tree_hash(rest)
+}
+
+// A comment in the call would be dropped, so there's no suggestion
+test fn with_comment(value: Any) -> Bytes32 {
+    tree_hash(/* the value */ value)
+}
+
+test fn with_comment_in_pair(first: Bytes, rest: Bytes) -> Bytes32 {
+    tree_hash_pair(
+        // the first value
+        tree_hash_atom(first),
+        tree_hash_atom(rest),
+    )
+}
+
+#[allow(manual_sha256tree)]
+test fn allowed(value: Any) -> Bytes32 {
+    tree_hash(value)
+}
+
+// A function with the same name that isn't the standard library's isn't reported
+test fn other_function(value: Bytes) -> Bytes32 {
+    local::tree_hash_atom(value)
+}
+
+mod local {
+    export fn tree_hash_atom(value: Bytes) -> Bytes32 {
+        sha256(value)
+    }
+}
+
+// `sha256tree` doesn't name the builtin here, so there's no suggestion
+test fn shadowed(value: Any) -> Bytes32 {
+    shadowing::hash(value)
+}
+
+mod shadowing {
+    fn sha256tree(value: Any) -> Bytes32 {
+        tree_hash(value)
+    }
+
+    export fn hash(value: Any) -> Bytes32 {
+        sha256tree(value)
+    }
+}
+
+// A constant is compiled where it's used, so its value isn't computed at compile time, and the
+// hash costs less with `sha256tree` even for constant values
+const HASH: Bytes32 = tree_hash([1, 2, 3]);
+
+test fn constant() -> Bytes32 {
+    HASH
+}
+
+test fn constant_atom() -> Bytes32 {
+    tree_hash_atom(1 as Bytes)
+}
+
+// A `const` expression is evaluated at compile time, so it's not reported
+test fn const_expression() -> Bytes32 {
+    const { tree_hash([1, 2, 3]) }
+}

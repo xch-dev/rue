@@ -846,6 +846,7 @@ impl<'d, 'a, 'g> Lowerer<'d, 'a, 'g> {
                     UnaryOp::Keccak256 => self.arena.alloc(Lir::Keccak256(vec![lir])),
                     UnaryOp::Keccak256Inline => self.arena.alloc(Lir::Keccak256Inline(vec![lir])),
                     UnaryOp::PubkeyForExp => self.arena.alloc(Lir::PubkeyForExp(lir)),
+                    UnaryOp::Sha256Tree => self.arena.alloc(Lir::Sha256Tree(lir)),
                 }
             }
             Hir::Binary(op, left_hir, right_hir) => {

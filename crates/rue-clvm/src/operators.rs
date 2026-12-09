@@ -1,4 +1,6 @@
-/// The atom and name of every CLVM operator that has a textual keyword.
+/// The atom and name of every CLVM operator that has a textual keyword and is written the same way
+/// before and after hard fork 2. The others are in [`PRE_HARD_FORK_2_OPERATORS`] and
+/// [`HARD_FORK_2_OPERATORS`].
 pub const OPERATORS: &[(&[u8], &str)] = &[
     (&[0x01], "q"),
     (&[0x02], "a"),
@@ -47,20 +49,98 @@ pub const OPERATORS: &[(&[u8], &str)] = &[
     (&[0x3c], "modpow"),
     (&[0x3d], "%"),
     (&[0x3e], "keccak256"),
+    (&[0x3f], "sha256tree"),
+];
+
+/// The keywords that stand for a different atom before hard fork 2 than after it: the secp
+/// operators, as the four byte opcodes that encode their cost.
+pub const PRE_HARD_FORK_2_OPERATORS: &[(&[u8], &str)] = &[
     (&[0x13, 0xd6, 0x1f, 0x00], "secp256k1_verify"),
     (&[0x1c, 0x3a, 0x8f, 0x00], "secp256r1_verify"),
 ];
 
-pub fn operator_name(atom: &[u8]) -> Option<&'static str> {
-    OPERATORS
-        .iter()
-        .find(|(value, _)| *value == atom)
-        .map(|(_, name)| *name)
+/// The keywords that stand for a different atom after hard fork 2 than before it. Hard fork 2 makes
+/// the secp operators available as the one byte opcodes 64 and 65, which Rue compiles them to then,
+/// so the keywords stand for those. The four byte opcodes still work, but they're written as atoms,
+/// so that each keyword stands for one atom and text is still read back as the same program.
+pub const HARD_FORK_2_OPERATORS: &[(&[u8], &str)] =
+    &[(&[0x40], "secp256k1_verify"), (&[0x41], "secp256r1_verify")];
+
+/// The keywords for programs from before hard fork 2, or after it if `hard_fork_2` is set.
+pub fn operators(hard_fork_2: bool) -> impl Iterator<Item = (&'static [u8], &'static str)> {
+    let target = if hard_fork_2 {
+        HARD_FORK_2_OPERATORS
+    } else {
+        PRE_HARD_FORK_2_OPERATORS
+    };
+
+    OPERATORS.iter().chain(target).copied()
 }
 
+/// The keyword for the atom in programs from before hard fork 2.
+pub fn operator_name(atom: &[u8]) -> Option<&'static str> {
+    operator_name_for(atom, false)
+}
+
+/// The atom of the keyword in programs from before hard fork 2.
 pub fn operator_atom(name: &str) -> Option<&'static [u8]> {
-    OPERATORS
-        .iter()
+    operator_atom_for(name, false)
+}
+
+/// The keyword for the atom, in programs from after hard fork 2 if `hard_fork_2` is set.
+pub fn operator_name_for(atom: &[u8], hard_fork_2: bool) -> Option<&'static str> {
+    operators(hard_fork_2)
+        .find(|(value, _)| *value == atom)
+        .map(|(_, name)| name)
+}
+
+/// The atom of the keyword, in programs from after hard fork 2 if `hard_fork_2` is set.
+pub fn operator_atom_for(name: &str, hard_fork_2: bool) -> Option<&'static [u8]> {
+    operators(hard_fork_2)
         .find(|(_, value)| *value == name)
-        .map(|(atom, _)| *atom)
+        .map(|(atom, _)| atom)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Each keyword stands for one atom and each atom has at most one keyword, for both targets,
+    // so text is read back as the same program
+    #[test]
+    fn keywords_are_one_to_one() {
+        for hard_fork_2 in [false, true] {
+            let operators: Vec<_> = operators(hard_fork_2).collect();
+
+            for (atom, name) in &operators {
+                assert_eq!(operator_atom_for(name, hard_fork_2), Some(*atom));
+                assert_eq!(operator_name_for(atom, hard_fork_2), Some(*name));
+            }
+
+            assert_eq!(
+                operators.len(),
+                OPERATORS.len() + PRE_HARD_FORK_2_OPERATORS.len()
+            );
+        }
+    }
+
+    #[test]
+    fn secp_keywords_follow_the_target() {
+        assert_eq!(
+            operator_atom_for("secp256k1_verify", false),
+            Some(&[0x13, 0xd6, 0x1f, 0x00][..])
+        );
+        assert_eq!(
+            operator_atom_for("secp256k1_verify", true),
+            Some(&[0x40][..])
+        );
+        assert_eq!(
+            operator_atom_for("secp256r1_verify", true),
+            Some(&[0x41][..])
+        );
+        assert_eq!(operator_name_for(&[0x40], false), None);
+        assert_eq!(operator_name_for(&[0x40], true), Some("secp256k1_verify"));
+        assert_eq!(operator_name_for(&[0x13, 0xd6, 0x1f, 0x00], true), None);
+        assert_eq!(operator_name_for(&[0x3f], false), Some("sha256tree"));
+    }
 }

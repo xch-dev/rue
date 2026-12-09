@@ -22,10 +22,13 @@ pub(crate) fn compile_builtin(
     let call = BuiltinCall::new(ctx, call, builtin);
     let types = ctx.builtins().types;
 
-    // Mainnet disables `modpow` and doesn't know `keccak256` outside of the softfork guard until
-    // hard fork 2. They're rejected wherever they're written, and their arguments are still
-    // checked, so that every error is reported at once.
-    if matches!(builtin, Builtin::Modpow | Builtin::Keccak256 { .. }) && !ctx.options().hard_fork_2
+    // Mainnet disables `modpow`, and doesn't know `keccak256` outside of the softfork guard or
+    // `sha256tree` at all, until hard fork 2. They're rejected wherever they're written, and their
+    // arguments are still checked, so that every error is reported at once.
+    if matches!(
+        builtin,
+        Builtin::Modpow | Builtin::Keccak256 { .. } | Builtin::Sha256Tree
+    ) && !ctx.options().hard_fork_2
     {
         let node = call
             .ast
@@ -52,6 +55,9 @@ pub(crate) fn compile_builtin(
             [UnaryOp::Keccak256, UnaryOp::Keccak256Inline],
             ClvmOp::Keccak256,
         ),
+        Builtin::Sha256Tree => call.fixed(ctx, [types.permissive_any], types.bytes32, |[value]| {
+            Hir::Unary(UnaryOp::Sha256Tree, value)
+        }),
         Builtin::Concat => call.list_op(ctx, ClvmOp::Concat, types.bytes),
         Builtin::Sum => call.list_op(ctx, ClvmOp::Add, types.int),
         Builtin::Difference => call.list_op(ctx, ClvmOp::Sub, types.int),

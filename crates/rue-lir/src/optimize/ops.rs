@@ -875,7 +875,8 @@ fn pass_condition(
 /// are among the ones the failure analysis of the HIR treats as unable to fail, which leaves
 /// out anything that runs other code, which could run for as long as it likes. It also leaves
 /// out the operators that only can't fail for some constants (division and shifts), and the
-/// ones that cost far more to run than a check does (`pubkey_for_exp`, `keccak256`).
+/// ones that cost far more to run than a check does (`pubkey_for_exp`, `keccak256`, and
+/// `sha256tree`, whose cost grows with the size of the value).
 fn is_cheap_check(
     arena: &Arena<Lir>,
     target: ClvmTarget,
@@ -931,6 +932,7 @@ fn is_cheap_check(
         | Lir::Ash(..)
         | Lir::Lsh(..)
         | Lir::PubkeyForExp(_)
+        | Lir::Sha256Tree(_)
         | Lir::G1Add(_)
         | Lir::G1Subtract(_)
         | Lir::G1Multiply(..)
@@ -1271,6 +1273,7 @@ fn same_value_step(arena: &Arena<Lir>, left: LirId, right: LirId) -> bool {
         | (Lir::Rest(left), Lir::Rest(right))
         | (Lir::Strlen(left), Lir::Strlen(right))
         | (Lir::Lognot(left), Lir::Lognot(right))
+        | (Lir::Sha256Tree(left), Lir::Sha256Tree(right))
         | (Lir::Not(left), Lir::Not(right)) => same_value(arena, *left, *right),
         (Lir::Cons(a, b), Lir::Cons(c, d))
         | (Lir::Div(a, b), Lir::Div(c, d))

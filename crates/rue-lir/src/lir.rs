@@ -64,6 +64,8 @@ pub enum Lir {
     Sha256Inline(Vec<LirId>),
     Keccak256(Vec<LirId>),
     Keccak256Inline(Vec<LirId>),
+    /// The tree hash of the value, which is only available after hard fork 2.
+    Sha256Tree(LirId),
     CoinId(LirId, LirId, LirId),
     K1Verify(LirId, LirId, LirId),
     R1Verify(LirId, LirId, LirId),
@@ -86,6 +88,7 @@ impl Lir {
             | Self::Strlen(a)
             | Self::Lognot(a)
             | Self::PubkeyForExp(a)
+            | Self::Sha256Tree(a)
             | Self::G1Negate(a)
             | Self::G2Negate(a)
             | Self::Op(_, a)
@@ -186,6 +189,7 @@ impl Lir {
             Self::Ash(a, b) => Self::Ash(f(a), f(b)),
             Self::Lsh(a, b) => Self::Lsh(f(a), f(b)),
             Self::PubkeyForExp(a) => Self::PubkeyForExp(f(a)),
+            Self::Sha256Tree(a) => Self::Sha256Tree(f(a)),
             Self::G1Add(args) => Self::G1Add(list(args, &mut f)),
             Self::G1Subtract(args) => Self::G1Subtract(list(args, &mut f)),
             Self::G1Multiply(a, b) => Self::G1Multiply(f(a), f(b)),
@@ -281,6 +285,7 @@ impl Lir {
             Self::BlsVerify(..) => ClvmOp::BlsVerify,
             Self::Sha256(_) | Self::Sha256Inline(_) => ClvmOp::Sha256,
             Self::Keccak256(_) | Self::Keccak256Inline(_) => ClvmOp::Keccak256,
+            Self::Sha256Tree(_) => ClvmOp::Sha256Tree,
             Self::CoinId(..) => ClvmOp::CoinId,
             Self::K1Verify(..) => ClvmOp::Secp256K1Verify,
             Self::R1Verify(..) => ClvmOp::Secp256R1Verify,
@@ -338,6 +343,7 @@ pub enum ClvmOp {
     Secp256K1Verify,
     Secp256R1Verify,
     Keccak256,
+    Sha256Tree,
     Softfork,
 
     // Non-standard
@@ -406,6 +412,7 @@ impl ClvmOp {
             Self::Secp256K1Verify => return vec![0x13, 0xd6, 0x1f, 0x00],
             Self::Secp256R1Verify => return vec![0x1c, 0x3a, 0x8f, 0x00],
             Self::Keccak256 => 62,
+            Self::Sha256Tree => 63,
             Self::Softfork => 36,
             Self::DebugPrint => return b"debug_print".into(),
         };
@@ -488,6 +495,7 @@ mod tests {
             Lir::Sha256Inline(vec![a, b]),
             Lir::Keccak256(vec![a, b]),
             Lir::Keccak256Inline(vec![a, b]),
+            Lir::Sha256Tree(a),
             Lir::CoinId(a, b, c),
             Lir::K1Verify(a, b, c),
             Lir::R1Verify(a, b, c),
@@ -495,6 +503,143 @@ mod tests {
             Lir::Op(ClvmOp::Add, a),
             Lir::DebugPrint("srcloc".into(), a),
         ]
+    }
+
+    /// Every operator except `DebugPrint`, which isn't a CLVM operator.
+    const OPERATORS: [ClvmOp; 50] = [
+        ClvmOp::Quote,
+        ClvmOp::Apply,
+        ClvmOp::If,
+        ClvmOp::Cons,
+        ClvmOp::First,
+        ClvmOp::Rest,
+        ClvmOp::Listp,
+        ClvmOp::Raise,
+        ClvmOp::Eq,
+        ClvmOp::GtBytes,
+        ClvmOp::Sha256,
+        ClvmOp::Substr,
+        ClvmOp::Strlen,
+        ClvmOp::Concat,
+        ClvmOp::Add,
+        ClvmOp::Sub,
+        ClvmOp::Mul,
+        ClvmOp::Div,
+        ClvmOp::Divmod,
+        ClvmOp::Gt,
+        ClvmOp::Ash,
+        ClvmOp::Lsh,
+        ClvmOp::Logand,
+        ClvmOp::Logior,
+        ClvmOp::Logxor,
+        ClvmOp::Lognot,
+        ClvmOp::Not,
+        ClvmOp::Any,
+        ClvmOp::All,
+        ClvmOp::Modpow,
+        ClvmOp::Mod,
+        ClvmOp::CoinId,
+        ClvmOp::PubkeyForExp,
+        ClvmOp::G1Add,
+        ClvmOp::G1Subtract,
+        ClvmOp::G1Multiply,
+        ClvmOp::G1Negate,
+        ClvmOp::G2Add,
+        ClvmOp::G2Subtract,
+        ClvmOp::G2Multiply,
+        ClvmOp::G2Negate,
+        ClvmOp::G1Map,
+        ClvmOp::G2Map,
+        ClvmOp::BlsPairingIdentity,
+        ClvmOp::BlsVerify,
+        ClvmOp::Secp256K1Verify,
+        ClvmOp::Secp256R1Verify,
+        ClvmOp::Keccak256,
+        ClvmOp::Sha256Tree,
+        ClvmOp::Softfork,
+    ];
+
+    // `OPERATORS` has each operator once, and a new operator fails to compile here until it's
+    // added to it
+    #[test]
+    fn operators_lists_every_operator() {
+        let listed = |op: ClvmOp| match op {
+            ClvmOp::DebugPrint => false,
+            ClvmOp::Quote
+            | ClvmOp::Apply
+            | ClvmOp::If
+            | ClvmOp::Cons
+            | ClvmOp::First
+            | ClvmOp::Rest
+            | ClvmOp::Listp
+            | ClvmOp::Raise
+            | ClvmOp::Eq
+            | ClvmOp::GtBytes
+            | ClvmOp::Sha256
+            | ClvmOp::Substr
+            | ClvmOp::Strlen
+            | ClvmOp::Concat
+            | ClvmOp::Add
+            | ClvmOp::Sub
+            | ClvmOp::Mul
+            | ClvmOp::Div
+            | ClvmOp::Divmod
+            | ClvmOp::Gt
+            | ClvmOp::Ash
+            | ClvmOp::Lsh
+            | ClvmOp::Logand
+            | ClvmOp::Logior
+            | ClvmOp::Logxor
+            | ClvmOp::Lognot
+            | ClvmOp::Not
+            | ClvmOp::Any
+            | ClvmOp::All
+            | ClvmOp::Modpow
+            | ClvmOp::Mod
+            | ClvmOp::CoinId
+            | ClvmOp::PubkeyForExp
+            | ClvmOp::G1Add
+            | ClvmOp::G1Subtract
+            | ClvmOp::G1Multiply
+            | ClvmOp::G1Negate
+            | ClvmOp::G2Add
+            | ClvmOp::G2Subtract
+            | ClvmOp::G2Multiply
+            | ClvmOp::G2Negate
+            | ClvmOp::G1Map
+            | ClvmOp::G2Map
+            | ClvmOp::BlsPairingIdentity
+            | ClvmOp::BlsVerify
+            | ClvmOp::Secp256K1Verify
+            | ClvmOp::Secp256R1Verify
+            | ClvmOp::Keccak256
+            | ClvmOp::Sha256Tree
+            | ClvmOp::Softfork => true,
+        };
+
+        assert!(OPERATORS.iter().all(|&op| listed(op)));
+        let mut sorted = OPERATORS;
+        sorted.sort();
+        assert!(sorted.windows(2).all(|pair| pair[0] != pair[1]));
+    }
+
+    // The keywords in `rue_clvm` follow the opcodes that operators are compiled to for each
+    // target, so a disassembled program names each operator it uses, and the keyword is read back
+    // as the same opcode
+    #[test]
+    fn every_operator_has_a_keyword_for_each_target() {
+        for target in ClvmTarget::ALL {
+            for op in OPERATORS {
+                let atom = op.to_target_atom(target);
+                let name = rue_clvm::operator_name_for(&atom, target.hard_fork_2)
+                    .unwrap_or_else(|| panic!("{op:?} has no keyword for {target:?}"));
+                assert_eq!(
+                    rue_clvm::operator_atom_for(name, target.hard_fork_2),
+                    Some(atom.as_slice()),
+                    "{op:?} for {target:?}"
+                );
+            }
+        }
     }
 
     // `map_children` visits the children in the order of `children`, and puts each replacement

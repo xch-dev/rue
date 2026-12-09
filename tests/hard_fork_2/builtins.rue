@@ -1,5 +1,5 @@
-// Compiled with `hard_fork_2` (see `builtins.yaml`), which allows `modpow` and `keccak256`, since
-// mainnet has them once hard fork 2 activates
+// Compiled with `hard_fork_2` (see `builtins.yaml`), which allows `modpow`, `keccak256` and
+// `sha256tree`, since mainnet has them once hard fork 2 activates
 
 test fn keccak256_hashes() {
     assert keccak256("hello") == 0x1c8aff950685c2ed4bc3174f3472287b56d9517b9c948127319a09a7a36deac8;
@@ -60,4 +60,35 @@ fn chain(value: Bytes, times: Int) -> Bytes {
 // flags after hard fork 2
 test fn keccak256_in_const() -> Bytes {
     const { chain("hello", 3) }
+}
+
+// Run on quoted values, since the hash of a short constant costs more to include in the program
+// than the operator does, so it isn't folded
+#[allow(manual_sha256tree)]
+test fn sha256tree_of_constants() {
+    assert sha256tree(
+        "hello",
+    ) == 0xcceeb7a985ecc3dabcb4c8f666cd637f16f008e3c963db6aa6f83a7b288c54ef;
+    assert sha256tree(nil) == tree_hash(nil);
+    assert sha256tree([1, 2, 3]) == tree_hash([1, 2, 3]);
+}
+
+// The hash of a long atom costs less to include than the atom, so it's computed at compile time,
+// with the flags after hard fork 2
+test fn sha256tree_folded() -> Bytes32 {
+    sha256tree(0x1111111111111111111111111111111111111111111111111111111111111111)
+}
+
+// Const expressions are evaluated at compile time, whatever the value is
+test fn sha256tree_in_const() -> Bytes32 {
+    const { sha256tree([1, 2, 3]) }
+}
+
+// Run on a value from the solution, so it isn't folded at compile time, and compared with the
+// standard library's `tree_hash`
+#[allow(manual_sha256tree)]
+test fn sha256tree_of_solution(value: Any) -> Bytes32 {
+    let hash = sha256tree(value);
+    assert hash == tree_hash(value);
+    hash
 }
