@@ -60,9 +60,9 @@ rue-lint = { path = "crates/rue-lint", version = "0.13.1" }
 rue-types = { path = "crates/rue-types", version = "0.13.1" }
 rue-clvm = { path = "crates/rue-clvm", version = "0.13.1" }
 anyhow = "1.0.98"
-clvm-traits = "0.55.0"
-clvm-utils = "0.55.0"
-clvmr = "0.22.0"
+clvm-traits = "0.56.1"
+clvm-utils = "0.56.1"
+clvmr = "0.24.0"
 chialisp = "0.7.0"
 derive_more = "2.0.1"
 expect-test = "1.5.1"
