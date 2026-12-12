@@ -951,7 +951,7 @@ impl Mirror {
         if scalars.iter().all(Zero::is_zero) {
             return (BigInt::zero(), BigInt::zero(), BigInt::zero());
         }
-        let lows = scalars.clone().map(|k| k & BigInt::from(3));
+        let lows = scalars.each_ref().map(|k| k & BigInt::from(3));
         let rests = std::array::from_fn(|i| {
             if lows[i] == BigInt::from(3) {
                 (&scalars[i] + 1) >> 1
@@ -1051,14 +1051,9 @@ fn the_special_cases_of_addition() {
     }
     assert!(jobs.len() > 500);
     check_all(&jobs);
-    // Every sum adds to the point at infinity and doubles it at its first steps, so the cases to
-    // look for are the other two.
-    for case in [
-        "adding to the point at infinity",
-        "adding a point to itself",
-        "adding a point to its negative",
-        "doubling the point at infinity",
-    ] {
+    // Every sum also adds to the point at infinity and doubles it at its first steps, so those
+    // cases are always taken; these two are the ones the keys and nonces above are chosen for.
+    for case in ["adding a point to itself", "adding a point to its negative"] {
         assert!(
             mirror.cases.get(case).copied().unwrap_or_default() > 10,
             "{case}: {:?}",

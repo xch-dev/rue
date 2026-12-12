@@ -133,7 +133,7 @@ fn sums_to_infinity(e: Int, signature: Signature, t: Int, q: Point, r_point: Poi
 
 /// Whether `k` is from 1 to N - 1.
 fn is_scalar(k: Int) -> Bool {
-    k > 0 && N > k
+    k > 0 && k < N
 }
 
 /// Whether the point is on the curve, with coordinates from 0 to P - 1. The point at infinity has
@@ -142,7 +142,7 @@ fn is_scalar(k: Int) -> Bool {
 fn is_on_curve(point: Point) -> Bool {
     let x = point.x;
     let y = point.y;
-    x >= 0 && P > x && y >= 0 && P > y && (y * y - (x * x - 3) * x - B) % P == 0
+    x >= 0 && x < P && y >= 0 && y < P && (y * y - (x * x - 3) * x - B) % P == 0
 }
 
 /// The number from -N / 2 to N / 2 that's equal to `k` modulo N, for a `k` from 0 to N - 1. With a
@@ -231,8 +231,8 @@ fn rest(k: Int, low: Int) -> Int {
     }
 }
 
-/// k0 G + k1 H + k2 Q + k3 R, where R is `r_point`. It ends when every scalar is used up, so it's exact for scalars of
-/// any length, and their lengths only set what it costs.
+/// k0 G + k1 H + k2 Q + k3 R, where R is `r_point`. It ends when every scalar is used up, so it's
+/// exact for scalars of any length, and their lengths only set what it costs.
 fn sum(k0: Int, k1: Int, k2: Int, k3: Int, q: Point, r_point: Point) -> JacobianPoint {
     if (k0 | k1 | k2 | k3) == 0 {
         return INFINITY;
