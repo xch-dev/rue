@@ -118,11 +118,12 @@ fn sums_to_infinity(e: Int, signature: Signature, t: Int, q: Point, r: Point) ->
     let te = t * e % N;
     let tr = t * signature.r % N;
     let ts = t * signature.s % N;
-    is_infinity(sum(te % TWO_192, te / TWO_192, balanced(tr), 0 - balanced(ts), q, r))
+    let (high, low) = divmod(te, TWO_192);
+    is_infinity(sum(low, high, balanced(tr), 0 - balanced(ts), q, r))
 }
 
 /// Whether `k` is from 1 to N - 1.
-inline fn is_scalar(k: Int) -> Bool {
+fn is_scalar(k: Int) -> Bool {
     k > 0 && N > k
 }
 
@@ -137,7 +138,7 @@ fn is_on_curve(point: Point) -> Bool {
 
 /// The number from -N / 2 to N / 2 that's equal to `k` modulo N, for a `k` from 0 to N - 1. With a
 /// good multiplier, this is about 192 bits long.
-inline fn balanced(k: Int) -> Int {
+fn balanced(k: Int) -> Int {
     if k + k >= N {
         k - N
     } else {
@@ -155,7 +156,7 @@ struct JacobianPoint {
 
 const INFINITY: JacobianPoint = JacobianPoint { x: 0, y: 0, z: 0 };
 
-inline fn is_infinity(point: JacobianPoint) -> Bool {
+fn is_infinity(point: JacobianPoint) -> Bool {
     point.z == 0
 }
 
@@ -185,7 +186,7 @@ fn add(p: JacobianPoint, q: Point) -> JacobianPoint {
         }
         if r == 0 {
             // The same point.
-            return double(JacobianPoint { x: q.x, y: q.y, z: 1 });
+            return double(p);
         }
         // A point and its negative.
         return INFINITY;
@@ -212,7 +213,7 @@ fn add_digit(p: JacobianPoint, low: Int, q: Point) -> JacobianPoint {
 /// What's left of a scalar after its lowest digit of the non-adjacent form, whose two lowest bits
 /// are `low`, has been taken away and the rest halved. It works for a negative scalar as it is,
 /// since the bits are those of two's complement and the shift rounds down.
-inline fn rest(k: Int, low: Int) -> Int {
+fn rest(k: Int, low: Int) -> Int {
     if low == 3 {
         (k + 1) >> 1
     } else {

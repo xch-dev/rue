@@ -868,7 +868,7 @@ impl Mirror {
             }
             if r.is_zero() {
                 *self.cases.entry("adding a point to itself").or_default() += 1;
-                return self.double(&(x2.clone(), y2.clone(), BigInt::one()));
+                return self.double(&(x1.clone(), y1.clone(), z1.clone()));
             }
             *self
                 .cases
