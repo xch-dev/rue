@@ -53,13 +53,17 @@ const TWO_192: Int = 0x01000000000000000000000000000000000000000000000000 as Int
 
 /// A point of the curve in affine coordinates, such as a public key.
 export struct Point {
+    /// The x coordinate, from 0 to P - 1.
     x: Int,
+    /// The y coordinate, from 0 to P - 1.
     y: Int,
 }
 
 /// An ECDSA signature.
 export struct Signature {
+    /// The x coordinate of the point R modulo N, from 1 to N - 1.
     r: Int,
+    /// From 1 to N - 1.
     s: Int,
 }
 
@@ -158,13 +162,18 @@ fn balanced(k: Int) -> Int {
 /// A point in Jacobian coordinates: (x / z^2, y / z^3). The point at infinity has a z of zero, and
 /// each z is reduced modulo P, so that zero can be told by comparing.
 struct JacobianPoint {
+    /// x / z^2 is the affine x coordinate.
     x: Int,
+    /// y / z^3 is the affine y coordinate.
     y: Int,
+    /// Zero for the point at infinity.
     z: Int,
 }
 
+/// The point at infinity, the identity of the group.
 const INFINITY: JacobianPoint = JacobianPoint { x: 0, y: 0, z: 0 };
 
+/// Whether a point is the point at infinity.
 fn is_infinity(point: JacobianPoint) -> Bool {
     point.z == 0
 }
