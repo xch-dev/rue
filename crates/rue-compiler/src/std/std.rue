@@ -6,6 +6,7 @@ export curry_tree_hash;
 export list;
 export merkle;
 export offer;
+export p384;
 export singleton;
 export tree_hash;
 export utils;
