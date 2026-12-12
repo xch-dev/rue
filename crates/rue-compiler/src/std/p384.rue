@@ -35,8 +35,9 @@
 // Each scalar is read in non-adjacent form, whose digits are -1, 0 and 1 and in which no two
 // adjacent digits are nonzero, so a third of the digits are nonzero on average.
 //
-// Every product here is of numbers below 2^400, so no operand is longer than the 256 bytes that
-// mainnet allows until hard fork 2.
+// The numbers that are checked are at most 48 bytes long, and nothing that's multiplied or divided
+// is longer than about 146 bytes, below the 256 bytes that mainnet allows as an operand of `*` and
+// a dividend of `%` until hard fork 2.
 
 /// The prime of the field that the coordinates are in.
 export const P: Int = 0x00fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff as Int;
@@ -46,14 +47,6 @@ export const N: Int = 0x00ffffffffffffffffffffffffffffffffffffffffffffffffc7634d
 
 /// The constant of the curve y^2 = x^3 - 3x + B.
 const B: Int = 0x00b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef as Int;
-
-/// The generator G.
-const G_X: Int = 0x00aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7 as Int;
-const G_Y: Int = 0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f as Int;
-
-/// H = 2^192 G, which the high half of the scalar of G is a multiple of.
-const H_X: Int = 0x00c19e0b4c800119c440f7f9e706421279b42a31af8a3e297ddb2987894d10ddeaba065458a4f52d78a628b09aaa03bd53 as Int;
-const H_Y: Int = 0x16f3fdbf0356b301e5a0191d1f5b77f6577a30eae3567af9c1c7cad135f6ebf2af68aa6de639d858822d0fc5e6c88c41 as Int;
 
 /// 2^192, where the scalar of G is split in two.
 const TWO_192: Int = 0x01000000000000000000000000000000000000000000000000 as Int;
@@ -85,12 +78,28 @@ export struct Hint {
     x_is_r_plus_n: Bool,
 }
 
+/// The generator G.
+const G: Point = Point {
+    x: 0x00aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7 as Int,
+    y: 0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f as Int,
+};
+
+/// H = 2^192 G, which the high half of the scalar of G is a multiple of.
+const H: Point = Point {
+    x: 0x00c19e0b4c800119c440f7f9e706421279b42a31af8a3e297ddb2987894d10ddeaba065458a4f52d78a628b09aaa03bd53 as Int,
+    y: 0x16f3fdbf0356b301e5a0191d1f5b77f6577a30eae3567af9c1c7cad135f6ebf2af68aa6de639d858822d0fc5e6c88c41 as Int,
+};
+
 /// Whether `signature` is a valid ECDSA signature of `hash` by `public_key`.
 ///
 /// `hash` is the hash of the message, as ECDSA takes it: an unsigned big endian number of at most
 /// 48 bytes. A hash that's longer, such as SHA-512, is cut to its first 48 bytes first. False is
 /// returned for a signature that isn't valid, and for a public key that isn't a point of the curve,
 /// and also when the hint is wrong, whether or not the signature is valid.
+///
+/// The numbers are checked before they're used, so one that's out of range gives false. An atom
+/// that's longer than 256 bytes, which no canonical number in range is, makes it raise instead,
+/// since the length of an operand of `*` is limited by mainnet until hard fork 2.
 export fn verify(public_key: Point, hash: Bytes, signature: Signature, hint: Hint) -> Bool {
     let r_point = Point {
         x: if hint.x_is_r_plus_n {
@@ -113,13 +122,13 @@ export fn verify(public_key: Point, hash: Bytes, signature: Signature, hint: Hin
 }
 
 /// Whether (t * e) G + (t * r) Q - (t * s) R is the point at infinity.
-fn sums_to_infinity(e: Int, signature: Signature, t: Int, q: Point, r: Point) -> Bool {
+fn sums_to_infinity(e: Int, signature: Signature, t: Int, q: Point, r_point: Point) -> Bool {
     // The scalars of G, Q and R, modulo N.
     let te = t * e % N;
     let tr = t * signature.r % N;
     let ts = t * signature.s % N;
     let (high, low) = divmod(te, TWO_192);
-    is_infinity(sum(low, high, balanced(tr), 0 - balanced(ts), q, r))
+    is_infinity(sum(low, high, balanced(tr), 0 - balanced(ts), q, r_point))
 }
 
 /// Whether `k` is from 1 to N - 1.
@@ -169,13 +178,14 @@ fn double(p: JacobianPoint) -> JacobianPoint {
     let yy = p.y * p.y % P;
     let s = 4 * p.x * yy;
     let x = (m * m - s - s) % P;
-    JacobianPoint { x, y: (m * (s - x) - 8 * yy * yy) % P, z: 2 * p.y * p.z % P }
+    JacobianPoint { x, y: (m * (s - x) - 8 * yy * yy) % P, z: (p.y + p.y) * p.z % P }
 }
 
 /// The sum of `p` and the affine point `q`, which is on the curve. The formulas don't hold when `p`
 /// is the point at infinity, or when the two have the same x, and in each of those cases, and in no
 /// other, the z that they give is zero.
 fn add(p: JacobianPoint, q: Point) -> JacobianPoint {
+    // The names are those of the formulas, and r isn't the r of a signature.
     let zz = p.z * p.z % P;
     let h = (q.x * zz - p.x) % P;
     let z = p.z * h % P;
@@ -221,9 +231,9 @@ fn rest(k: Int, low: Int) -> Int {
     }
 }
 
-/// k0 G + k1 H + k2 Q + k3 R. It ends when every scalar is used up, so it's exact for scalars of
+/// k0 G + k1 H + k2 Q + k3 R, where R is `r_point`. It ends when every scalar is used up, so it's exact for scalars of
 /// any length, and their lengths only set what it costs.
-fn sum(k0: Int, k1: Int, k2: Int, k3: Int, q: Point, r: Point) -> JacobianPoint {
+fn sum(k0: Int, k1: Int, k2: Int, k3: Int, q: Point, r_point: Point) -> JacobianPoint {
     if (k0 | k1 | k2 | k3) == 0 {
         return INFINITY;
     }
@@ -231,9 +241,9 @@ fn sum(k0: Int, k1: Int, k2: Int, k3: Int, q: Point, r: Point) -> JacobianPoint 
     let l1 = k1 & 3;
     let l2 = k2 & 3;
     let l3 = k3 & 3;
-    let p = double(sum(rest(k0, l0), rest(k1, l1), rest(k2, l2), rest(k3, l3), q, r));
-    let p = add_digit(p, l0, Point { x: G_X, y: G_Y });
-    let p = add_digit(p, l1, Point { x: H_X, y: H_Y });
+    let p = double(sum(rest(k0, l0), rest(k1, l1), rest(k2, l2), rest(k3, l3), q, r_point));
+    let p = add_digit(p, l0, G);
+    let p = add_digit(p, l1, H);
     let p = add_digit(p, l2, q);
-    add_digit(p, l3, r)
+    add_digit(p, l3, r_point)
 }

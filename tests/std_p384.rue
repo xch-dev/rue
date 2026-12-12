@@ -61,4 +61,9 @@ test fn refuses_scalars_out_of_range() {
     assert !verify(runtime(KEY), runtime(hash), runtime(s_plus_n), runtime(HINT));
     assert !verify(runtime(KEY), runtime(hash), runtime(r_plus_n), runtime(HINT));
     assert !verify(runtime(KEY), runtime(hash), runtime(zero), runtime(HINT));
+
+    // With the flag, the x of R would be r again, but r - N isn't a scalar.
+    let r_minus_n = Signature { r: SIGNATURE.r - N, s: SIGNATURE.s };
+    let flagged = Hint { multiplier: HINT.multiplier, y: HINT.y, x_is_r_plus_n: true };
+    assert !verify(runtime(KEY), runtime(hash), runtime(r_minus_n), runtime(flagged));
 }
