@@ -13,7 +13,10 @@ use std::{
     fs,
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{
+        LazyLock,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
 };
 
@@ -233,6 +236,11 @@ impl Key {
     }
 }
 
+/// Whether r and s are both from 1 to N - 1, as ECDSA requires.
+fn in_range(r: &BigInt, s: &BigInt) -> bool {
+    r.is_positive() && r < n() && s.is_positive() && s < n()
+}
+
 /// The point R = (e / s) G + (r / s) Q of a signature, if the signature is valid.
 fn signature_point(
     q: &(BigInt, BigInt),
@@ -240,7 +248,7 @@ fn signature_point(
     r: &BigInt,
     s: &BigInt,
 ) -> Option<(BigInt, BigInt)> {
-    if !(r.is_positive() && r < n() && s.is_positive() && s < n()) {
+    if !in_range(r, s) {
         return None;
     }
     let w = inverse(s, n());
@@ -312,7 +320,7 @@ impl Inputs {
     /// there is one, and with others.
     fn attempts(q: &(BigInt, BigInt), hash: &[u8], r: &BigInt, s: &BigInt) -> Vec<Self> {
         let mut multipliers = vec![BigInt::one(), pow2(383)];
-        if r.is_positive() && r < n() && s.is_positive() && s < n() {
+        if in_range(r, s) {
             multipliers.push(short_multiplier(r, s));
         }
         Self::attempts_with(q, hash, r, s, &multipliers)
@@ -321,7 +329,7 @@ impl Inputs {
     /// `attempts` with only the short multiplier, if there is one, and otherwise 1, which is
     /// enough for vectors that are checked by the thousand.
     fn few_attempts(q: &(BigInt, BigInt), hash: &[u8], r: &BigInt, s: &BigInt) -> Vec<Self> {
-        let multiplier = if r.is_positive() && r < n() && s.is_positive() && s < n() {
+        let multiplier = if in_range(r, s) {
             short_multiplier(r, s)
         } else {
             BigInt::one()
@@ -357,6 +365,12 @@ impl Inputs {
     }
 
     fn solution(&self, allocator: &mut Allocator) -> NodePtr {
+        let r = allocator.new_number(self.r.clone()).unwrap();
+        self.solution_with_r(allocator, r)
+    }
+
+    /// The solution, with r given as an atom, which can be one that isn't canonical.
+    fn solution_with_r(&self, allocator: &mut Allocator, r: NodePtr) -> NodePtr {
         let list = |items: &[NodePtr], allocator: &mut Allocator| {
             let mut list = allocator.nil();
             for item in items.iter().rev() {
@@ -364,16 +378,9 @@ impl Inputs {
             }
             list
         };
-        let numbers = [
-            &self.key.0,
-            &self.key.1,
-            &self.r,
-            &self.s,
-            &self.multiplier,
-            &self.y,
-        ]
-        .map(|number| allocator.new_number(number.clone()).unwrap());
-        let [key_x, key_y, r, s, multiplier, y] = numbers;
+        let numbers = [&self.key.0, &self.key.1, &self.s, &self.multiplier, &self.y]
+            .map(|number| allocator.new_number(number.clone()).unwrap());
+        let [key_x, key_y, s, multiplier, y] = numbers;
         let flag = if self.x_is_r_plus_n {
             allocator.one()
         } else {
@@ -433,9 +440,14 @@ enum Outcome {
 
 /// Runs the verifier, and returns what it said and the cost of running it.
 fn run(inputs: &Inputs) -> (Outcome, u64) {
+    run_solution(|allocator| inputs.solution(allocator))
+}
+
+/// Runs the verifier with the solution that `solution` makes.
+fn run_solution(solution: impl FnOnce(&mut Allocator) -> NodePtr) -> (Outcome, u64) {
     let mut allocator = Allocator::new();
     let program = node_from_bytes(&mut allocator, &PROGRAM).unwrap();
-    let solution = inputs.solution(&mut allocator);
+    let solution = solution(&mut allocator);
     match run_program(
         &mut allocator,
         &ChiaDialect::new(TARGET.flags()),
@@ -466,10 +478,13 @@ fn accepts(inputs: &Inputs) -> bool {
 /// others, in parallel, since each run takes a while.
 fn check_all(jobs: &[(String, Inputs, bool)]) {
     let threads = thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    let next = AtomicUsize::new(0);
     thread::scope(|scope| {
-        for chunk in jobs.chunks(jobs.len().div_ceil(threads).max(1)) {
-            scope.spawn(move || {
-                for (id, inputs, expected) in chunk {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some((id, inputs, expected)) =
+                    jobs.get(next.fetch_add(1, Ordering::Relaxed))
+                {
                     assert_eq!(accepts(inputs), *expected, "{id}");
                 }
             });
@@ -496,16 +511,29 @@ fn valid(key: &Key, label: &str) -> Inputs {
 /// The constants of `p384.rue`, by name.
 fn source_constants() -> BTreeMap<String, BigInt> {
     let source = include_str!("../../rue-compiler/src/std/p384.rue");
-    source
-        .lines()
-        .filter_map(|line| {
-            let line = line.strip_prefix("export ").unwrap_or(line);
-            let rest = line.strip_prefix("const ")?;
-            let (name, value) = rest.split_once(": Int = 0x")?;
-            let hex = value.strip_suffix(" as Int;")?;
-            Some((name.to_string(), int(hex)))
-        })
-        .collect()
+    let mut constants = BTreeMap::new();
+    // The name of the `Point` constant whose fields are being read.
+    let mut point = None;
+    for line in source.lines() {
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        if let Some(rest) = line.strip_prefix("const ") {
+            if let Some((name, value)) = rest.split_once(": Int = 0x") {
+                let hex = value.strip_suffix(" as Int;").unwrap();
+                constants.insert(name.to_string(), int(hex));
+            } else if let Some(name) = rest.strip_suffix(": Point = Point {") {
+                point = Some(name.split(':').next().unwrap().to_string());
+            }
+        } else if let Some(name) = &point {
+            if line == "};" {
+                point = None;
+            } else {
+                let (field, value) = line.trim().split_once(": 0x").unwrap();
+                let hex = value.strip_suffix(" as Int,").unwrap();
+                constants.insert(format!("{name}.{field}"), int(hex));
+            }
+        }
+    }
+    constants
 }
 
 #[test]
@@ -516,10 +544,10 @@ fn constants() {
         ("P".to_string(), p().clone()),
         ("N".to_string(), n().clone()),
         ("B".to_string(), CURVE.b.clone()),
-        ("G_X".to_string(), CURVE.g.0.clone()),
-        ("G_Y".to_string(), CURVE.g.1.clone()),
-        ("H_X".to_string(), h.0),
-        ("H_Y".to_string(), h.1),
+        ("G.x".to_string(), CURVE.g.0.clone()),
+        ("G.y".to_string(), CURVE.g.1.clone()),
+        ("H.x".to_string(), h.0),
+        ("H.y".to_string(), h.1),
         ("TWO_192".to_string(), pow2(192)),
     ]);
     assert_eq!(constants, expected);
@@ -647,14 +675,20 @@ fn scalars_are_from_1_to_n_minus_1() {
         for attempt in Inputs::attempts(&key.point, &inputs.hash, &inputs.r, bad) {
             assert!(!accepts(&attempt));
         }
-        // The same number modulo N is refused too.
-        let mut changed = inputs.clone();
-        changed.multiplier = &inputs.multiplier + n();
-        assert!(!accepts(&changed));
         let mut changed = inputs.clone();
         changed.multiplier.clone_from(bad);
         assert!(!accepts(&changed));
     }
+    // r - N is negative, though with the flag the x of R would be r, as it is.
+    let mut changed = inputs.clone();
+    changed.r = &inputs.r - n();
+    changed.x_is_r_plus_n = true;
+    assert!(!accepts(&changed));
+
+    // The same numbers modulo N are refused too.
+    let mut changed = inputs.clone();
+    changed.multiplier = &inputs.multiplier + n();
+    assert!(!accepts(&changed));
     let mut changed = inputs.clone();
     changed.r = &inputs.r + n();
     assert!(!accepts(&changed));
@@ -677,6 +711,27 @@ fn scalars_are_from_1_to_n_minus_1() {
             assert!(!accepts(&changed));
         }
     }
+}
+
+#[test]
+fn atoms_longer_than_256_bytes_raise() {
+    // A number with leading zeros is the same number, but mainnet limits the length of an operand
+    // of `*` to 256 bytes until hard fork 2, so a long one raises rather than being refused.
+    let key = test_key();
+    let inputs = valid(&key, "padded");
+    let solution = |padding: usize| {
+        let inputs = &inputs;
+        move |allocator: &mut Allocator| {
+            let mut atom = vec![0; padding];
+            let canonical = allocator.new_number(inputs.r.clone()).unwrap();
+            atom.extend(allocator.atom(canonical).as_ref());
+            let r = allocator.new_atom(&atom).unwrap();
+            inputs.solution_with_r(allocator, r)
+        }
+    };
+    assert_eq!(run_solution(solution(0)).0, Outcome::Accepted);
+    assert_eq!(run_solution(solution(10)).0, Outcome::Accepted);
+    assert_eq!(run_solution(solution(300)).0, Outcome::Raised);
 }
 
 #[test]
@@ -818,6 +873,13 @@ fn the_x_of_r_can_be_r_plus_n() {
     let mut changed = inputs.clone();
     changed.y = p() - &inputs.y;
     assert!(!accepts(&changed));
+    // r + N itself isn't a scalar, whether the flag says to add N to it or not.
+    for flag in [false, true] {
+        let mut changed = inputs.clone();
+        changed.r = &inputs.r + n();
+        changed.x_is_r_plus_n = flag;
+        assert!(!accepts(&changed));
+    }
     for attempt in Inputs::attempts(&q, &hash, &r, &(n() - 1)) {
         assert!(!accepts(&attempt));
     }
@@ -852,8 +914,9 @@ impl Mirror {
         (x, y, modulo(&(2 * y1 * z1), p))
     }
 
-    fn add(&mut self, (x1, y1, z1): &Jacobian, x2: &BigInt, y2: &BigInt) -> Jacobian {
+    fn add(&mut self, point: &Jacobian, x2: &BigInt, y2: &BigInt) -> Jacobian {
         let p = p();
+        let (x1, y1, z1) = point;
         let zz = modulo(&(z1 * z1), p);
         let h = modulo(&(x2 * &zz - x1), p);
         let z = modulo(&(z1 * &h), p);
@@ -868,7 +931,7 @@ impl Mirror {
             }
             if r.is_zero() {
                 *self.cases.entry("adding a point to itself").or_default() += 1;
-                return self.double(&(x1.clone(), y1.clone(), z1.clone()));
+                return self.double(point);
             }
             *self
                 .cases
@@ -988,6 +1051,8 @@ fn the_special_cases_of_addition() {
     }
     assert!(jobs.len() > 500);
     check_all(&jobs);
+    // Every sum adds to the point at infinity and doubles it at its first steps, so the cases to
+    // look for are the other two.
     for case in [
         "adding to the point at infinity",
         "adding a point to itself",
@@ -1047,7 +1112,7 @@ fn wycheproof(name: &str, tests: usize, valid: usize) {
     let path = test_dir().join("wycheproof").join(name);
     let vectors: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
     let der = vectors["schema"] == "ecdsa_verify_schema_v1.json";
-    let mut counts = BTreeMap::<&str, usize>::new();
+    let (mut valid_count, mut invalid_count) = (0, 0);
     // What the verifier is expected to say of each input.
     let mut jobs = Vec::<(String, Inputs, bool)>::new();
     for group in vectors["testGroups"].as_array().unwrap() {
@@ -1072,13 +1137,11 @@ fn wycheproof(name: &str, tests: usize, valid: usize) {
             let signature = hex::decode(test["sig"].as_str().unwrap()).unwrap();
             let expected = test["result"].as_str().unwrap();
             assert!(matches!(expected, "valid" | "invalid"));
-            *counts
-                .entry(if expected == "valid" {
-                    "valid"
-                } else {
-                    "invalid"
-                })
-                .or_default() += 1;
+            if expected == "valid" {
+                valid_count += 1;
+            } else {
+                invalid_count += 1;
+            }
 
             let decoded = if der {
                 parse_der(&signature)
@@ -1090,7 +1153,6 @@ fn wycheproof(name: &str, tests: usize, valid: usize) {
             let Some((r, s)) = decoded else {
                 // There's no r and s to give the verifier.
                 assert_eq!(expected, "invalid", "{id}");
-                *counts.entry("refused as an encoding").or_default() += 1;
                 continue;
             };
 
@@ -1100,7 +1162,6 @@ fn wycheproof(name: &str, tests: usize, valid: usize) {
                         .unwrap_or_else(|| panic!("{id}: the reference refuses it"));
                     jobs.push((id.to_string(), inputs, true));
                 }
-                *counts.entry("accepted").or_default() += 1;
             } else {
                 assert!(
                     signature_point(&key, &hash, &r, &s).is_none(),
@@ -1109,31 +1170,15 @@ fn wycheproof(name: &str, tests: usize, valid: usize) {
                 for attempt in Inputs::few_attempts(&key, &hash, &r, &s) {
                     jobs.push((id.to_string(), attempt, false));
                 }
-                *counts.entry("refused by the verifier").or_default() += 1;
             }
         }
     }
 
     check_all(&jobs);
 
-    assert_eq!(counts["valid"] + counts["invalid"], tests);
+    assert_eq!(valid_count + invalid_count, tests);
     assert_eq!(tests, vectors["numberOfTests"].as_u64().unwrap() as usize);
-    assert_eq!(counts["accepted"], valid);
-    assert_eq!(
-        counts.get("accepted").copied().unwrap_or_default(),
-        counts["valid"]
-    );
-    assert_eq!(
-        counts
-            .get("refused by the verifier")
-            .copied()
-            .unwrap_or_default()
-            + counts
-                .get("refused as an encoding")
-                .copied()
-                .unwrap_or_default(),
-        counts["invalid"]
-    );
+    assert_eq!(valid_count, valid);
 }
 
 #[test]
