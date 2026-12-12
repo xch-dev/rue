@@ -32,5 +32,6 @@ test fn every_std_module_is_exported() -> Int {
     assert root != tree_hash_atom("hi");
     assert length == 2;
     assert std::utils::deep_equal([1, 2], [1, 2]);
+    assert std::p384::P > std::p384::N;
     std::conditions::opcodes::CREATE_COIN
 }

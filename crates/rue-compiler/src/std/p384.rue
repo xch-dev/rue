@@ -1,0 +1,238 @@
+// ECDSA signature verification over the NIST P-384 curve (secp384r1), with integer arithmetic
+// alone, so that it runs on mainnet today: the CLVM has no operator for this curve, and `modpow`
+// is disabled until hard fork 2.
+//
+// It hasn't had a cryptographic review.
+//
+// # How it works
+//
+// ECDSA accepts a signature (r, s) of the hash e by the public key Q when the point
+//
+//     R = (e / s) G + (r / s) Q
+//
+// isn't the point at infinity, and its x coordinate is r modulo N. Dividing by s takes an inverse
+// modulo N, and a point in affine coordinates takes an inverse modulo P for each addition. Neither
+// is cheap with integer arithmetic alone, so nothing is inverted here. The spender gives a `Hint`
+// with two values that anyone can compute from the signature, the hash and the public key:
+//
+//   * The y coordinate of R, so that R is known and only has to be checked.
+//   * A multiplier t, which is any number from 1 to N - 1.
+//
+// Multiplying the equation by t * s, which isn't zero modulo N, gives
+//
+//     (t * e) G + (t * r) Q - (t * s) R = 0
+//
+// and that's what's checked, in Jacobian coordinates, where a point is (X / Z^2, Y / Z^3) and no
+// inverse is needed. The sum is the point at infinity exactly when its Z is zero.
+//
+// Any t gives the same answer, so the spender picks the one that makes the sum cheapest: with a
+// t from Euclid's algorithm, t * r and t * s are both about 192 bits long, in absolute value, which
+// is half of the 384 that they would otherwise have. t * e has no such luck, so it's split into its
+// low and high 192 bits, and its high half is a multiple of the constant H = 2^192 G. That makes
+// four scalars of about 192 bits, which are added in one pass with 192 doublings, where the
+// textbook way takes 384.
+//
+// Each scalar is read in non-adjacent form, whose digits are -1, 0 and 1 and in which no two
+// adjacent digits are nonzero, so a third of the digits are nonzero on average.
+//
+// Every product here is of numbers below 2^400, so no operand is longer than the 256 bytes that
+// mainnet allows until hard fork 2.
+
+/// The prime of the field that the coordinates are in.
+export const P: Int = 0x00fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff as Int;
+
+/// The order of the generator, which is prime, and is the order of the whole group.
+export const N: Int = 0x00ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973 as Int;
+
+/// The constant of the curve y^2 = x^3 - 3x + B.
+const B: Int = 0x00b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef as Int;
+
+/// The generator G.
+const G_X: Int = 0x00aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7 as Int;
+const G_Y: Int = 0x3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f as Int;
+
+/// H = 2^192 G, which the high half of the scalar of G is a multiple of.
+const H_X: Int = 0x00c19e0b4c800119c440f7f9e706421279b42a31af8a3e297ddb2987894d10ddeaba065458a4f52d78a628b09aaa03bd53 as Int;
+const H_Y: Int = 0x16f3fdbf0356b301e5a0191d1f5b77f6577a30eae3567af9c1c7cad135f6ebf2af68aa6de639d858822d0fc5e6c88c41 as Int;
+
+/// 2^192, where the scalar of G is split in two.
+const TWO_192: Int = 0x01000000000000000000000000000000000000000000000000 as Int;
+
+/// A point of the curve in affine coordinates, such as a public key.
+export struct Point {
+    x: Int,
+    y: Int,
+}
+
+/// An ECDSA signature.
+export struct Signature {
+    r: Int,
+    s: Int,
+}
+
+/// What the spender gives with a signature, for the verifier to check it without inverting
+/// anything. It can be computed from the signature, the hash and the public key alone, and a wrong
+/// hint makes `verify` return false, never true.
+export struct Hint {
+    /// Any number from 1 to N - 1, which the equation that's checked is multiplied by. Any of them
+    /// gives the same answer, and the cost is lowest when t * r and t * s modulo N are both about
+    /// 192 bits long, in absolute value.
+    multiplier: Int,
+    /// The y coordinate of the point R = (e / s) G + (r / s) Q.
+    y: Int,
+    /// Whether the x coordinate of R is r + N, rather than r. The x coordinate is below P, which is
+    /// larger than N, so this can happen, but only for about one signature in 2^194.
+    x_is_r_plus_n: Bool,
+}
+
+/// Whether `signature` is a valid ECDSA signature of `hash` by `public_key`.
+///
+/// `hash` is the hash of the message, as ECDSA takes it: an unsigned big endian number of at most
+/// 48 bytes. A hash that's longer, such as SHA-512, is cut to its first 48 bytes first. False is
+/// returned for a signature that isn't valid, and for a public key that isn't a point of the curve,
+/// and also when the hint is wrong, whether or not the signature is valid.
+export fn verify(public_key: Point, hash: Bytes, signature: Signature, hint: Hint) -> Bool {
+    let r_point = Point {
+        x: if hint.x_is_r_plus_n {
+            signature.r + N
+        } else {
+            signature.r
+        },
+        y: hint.y,
+    };
+
+    // Every number is checked before it's multiplied, so that none is too long for `*`. t isn't
+    // zero, or every scalar would be, and the sum would be the point at infinity for any signature.
+    hash.length <= 48
+        && is_scalar(signature.r)
+        && is_scalar(signature.s)
+        && is_scalar(hint.multiplier)
+        && is_on_curve(public_key)
+        && is_on_curve(r_point)
+        && sums_to_infinity((0x00 + hash) as Int, signature, hint.multiplier, public_key, r_point)
+}
+
+/// Whether (t * e) G + (t * r) Q - (t * s) R is the point at infinity.
+fn sums_to_infinity(e: Int, signature: Signature, t: Int, q: Point, r: Point) -> Bool {
+    // The scalars of G, Q and R, modulo N.
+    let te = t * e % N;
+    let tr = t * signature.r % N;
+    let ts = t * signature.s % N;
+    is_infinity(sum(te % TWO_192, te / TWO_192, balanced(tr), 0 - balanced(ts), q, r))
+}
+
+/// Whether `k` is from 1 to N - 1.
+inline fn is_scalar(k: Int) -> Bool {
+    k > 0 && N > k
+}
+
+/// Whether the point is on the curve, with coordinates from 0 to P - 1. The point at infinity has
+/// no affine coordinates, so it isn't. The order of the curve is prime, so every other point is in
+/// the group that G generates.
+fn is_on_curve(point: Point) -> Bool {
+    let x = point.x;
+    let y = point.y;
+    x >= 0 && P > x && y >= 0 && P > y && (y * y - (x * x - 3) * x - B) % P == 0
+}
+
+/// The number from -N / 2 to N / 2 that's equal to `k` modulo N, for a `k` from 0 to N - 1. With a
+/// good multiplier, this is about 192 bits long.
+inline fn balanced(k: Int) -> Int {
+    if k + k >= N {
+        k - N
+    } else {
+        k
+    }
+}
+
+/// A point in Jacobian coordinates: (x / z^2, y / z^3). The point at infinity has a z of zero, and
+/// each z is reduced modulo P, so that zero can be told by comparing.
+struct JacobianPoint {
+    x: Int,
+    y: Int,
+    z: Int,
+}
+
+const INFINITY: JacobianPoint = JacobianPoint { x: 0, y: 0, z: 0 };
+
+inline fn is_infinity(point: JacobianPoint) -> Bool {
+    point.z == 0
+}
+
+/// Twice a point. The curve has no point of order two, so only the point at infinity doubles to
+/// it, and its z stays zero.
+fn double(p: JacobianPoint) -> JacobianPoint {
+    let zz = p.z * p.z % P;
+    // The slope's numerator, 3x^2 + a z^4, where a = -3.
+    let m = 3 * (p.x - zz) * (p.x + zz) % P;
+    let yy = p.y * p.y % P;
+    let s = 4 * p.x * yy;
+    let x = (m * m - s - s) % P;
+    JacobianPoint { x, y: (m * (s - x) - 8 * yy * yy) % P, z: 2 * p.y * p.z % P }
+}
+
+/// The sum of `p` and the affine point `q`, which is on the curve. The formulas don't hold when `p`
+/// is the point at infinity, or when the two have the same x, and in each of those cases, and in no
+/// other, the z that they give is zero.
+fn add(p: JacobianPoint, q: Point) -> JacobianPoint {
+    let zz = p.z * p.z % P;
+    let h = (q.x * zz - p.x) % P;
+    let z = p.z * h % P;
+    let r = (q.y * p.z * zz - p.y) % P;
+    if z == 0 {
+        if is_infinity(p) {
+            return JacobianPoint { x: q.x, y: q.y, z: 1 };
+        }
+        if r == 0 {
+            // The same point.
+            return double(JacobianPoint { x: q.x, y: q.y, z: 1 });
+        }
+        // A point and its negative.
+        return INFINITY;
+    }
+    let hh = h * h % P;
+    let hhh = h * hh % P;
+    let v = p.x * hh;
+    let x = (r * r - hhh - v - v) % P;
+    JacobianPoint { x, y: (r * (v - x) - p.y * hhh) % P, z }
+}
+
+/// Adds the digit of the non-adjacent form whose scalar's two lowest bits are `low`, times `q`: `q`
+/// for a 1, its negative for a 3 (the digit -1), and nothing for an even scalar (the digit 0).
+fn add_digit(p: JacobianPoint, low: Int, q: Point) -> JacobianPoint {
+    if low == 1 {
+        add(p, q)
+    } else if low == 3 {
+        add(p, Point { x: q.x, y: 0 - q.y })
+    } else {
+        p
+    }
+}
+
+/// What's left of a scalar after its lowest digit of the non-adjacent form, whose two lowest bits
+/// are `low`, has been taken away and the rest halved. It works for a negative scalar as it is,
+/// since the bits are those of two's complement and the shift rounds down.
+inline fn rest(k: Int, low: Int) -> Int {
+    if low == 3 {
+        (k + 1) >> 1
+    } else {
+        k >> 1
+    }
+}
+
+/// k0 G + k1 H + k2 Q + k3 R. It ends when every scalar is used up, so it's exact for scalars of
+/// any length, and their lengths only set what it costs.
+fn sum(k0: Int, k1: Int, k2: Int, k3: Int, q: Point, r: Point) -> JacobianPoint {
+    if (k0 | k1 | k2 | k3) == 0 {
+        return INFINITY;
+    }
+    let l0 = k0 & 3;
+    let l1 = k1 & 3;
+    let l2 = k2 & 3;
+    let l3 = k3 & 3;
+    let p = double(sum(rest(k0, l0), rest(k1, l1), rest(k2, l2), rest(k3, l3), q, r));
+    let p = add_digit(p, l0, Point { x: G_X, y: G_Y });
+    let p = add_digit(p, l1, Point { x: H_X, y: H_Y });
+    let p = add_digit(p, l2, q);
+    add_digit(p, l3, r)
+}
