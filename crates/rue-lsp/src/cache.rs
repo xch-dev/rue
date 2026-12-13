@@ -19,6 +19,7 @@ use tower_lsp_server::ls_types::{
 };
 
 mod auto_import;
+mod auto_import_groups;
 mod hints;
 mod rename;
 mod signature;

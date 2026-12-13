@@ -52,13 +52,13 @@ fn function() {
 }
 
 #[test]
-fn existing_import_group() {
+fn group_single_import() {
     let source = "import math::ONE;\n\nfn main() -> Int { twi$0(ONE) }";
     let math = format!("{MATH}export const ONE: Int = 1;");
     let project = TestProject::new(&[("main.rue", source), ("math.rue", &math)]);
     assert_eq!(
         accept(&project, source, "twi"),
-        "import math::twice;\nimport math::ONE;\n\nfn main() -> Int { twice(ONE) }"
+        "import math::{ONE, twice};\n\nfn main() -> Int { twice(ONE) }"
     );
 }
 
@@ -255,4 +255,104 @@ fn module_in_initializer() {
         accept(&project, source, "typ"),
         format!("import lib::types;\n\n{}", source.replace("typ$0", "types"))
     );
+}
+
+#[test]
+fn extend_import_group() {
+    let math = format!("{MATH}export const first: Int = 1; export const zero: Int = 0;");
+    for (before, after) in [
+        ("{zero, first}", "{first, twice, zero}"),
+        ("{first, zero,}", "{first, twice, zero,}"),
+        (
+            "{\r\n\tzero,\r\n\tfirst,\r\n}",
+            "{\r\n\tfirst,\r\n\ttwice,\r\n\tzero,\r\n}",
+        ),
+        ("{\n    first\n}", "{\n    first,\n    twice\n}"),
+    ] {
+        let source = format!("import math::{before};\n\nfn main() -> Int {{ twi$0(first) }}");
+        let project = TestProject::new(&[("main.rue", &source), ("math.rue", &math)]);
+        assert_eq!(
+            accept(&project, &source, "twi"),
+            source.replace(before, after).replace("twi$0", "twice")
+        );
+    }
+}
+
+#[test]
+fn prefer_group_with_same_parent() {
+    let source = "import lib::other::one;\nimport lib::math::zero;\nimport lib::math::{three, two};\n\nfn main() -> Int { twi$0(one + zero + two + three) }";
+    let math = format!(
+        "{MATH}export const zero: Int = 0; export const two: Int = 2; export const three: Int = 3;"
+    );
+    let project = TestProject::new(&[
+        ("main.rue", source),
+        ("lib/math.rue", &math),
+        ("lib/other.rue", "export const one: Int = 1;"),
+    ]);
+    assert_eq!(
+        accept(&project, source, "twi"),
+        source
+            .replace("three, two", "three, twice, two")
+            .replace("twi$0", "twice")
+    );
+}
+
+#[test]
+fn group_in_enclosing_module_only() {
+    let source = "import math::ONE;\nmod nested {\n    import super::math::ONE;\n\n    fn f() -> Int { twi$0(ONE) }\n}";
+    let math = format!("{MATH}export const ONE: Int = 1;");
+    let project = TestProject::new(&[("main.rue", source), ("math.rue", &math)]);
+    assert_eq!(
+        accept(&project, source, "twi"),
+        source
+            .replace("super::math::ONE", "super::math::{ONE, twice}")
+            .replace("twi$0", "twice")
+    );
+}
+
+#[test]
+fn preserve_sensitive_imports() {
+    let math = format!(
+        "{MATH}export const ONE: Int = 1; export mod nested {{ export const TWO: Int = 2; }}"
+    );
+    for existing in [
+        "export math::ONE;",
+        "import math::{ONE, nested::TWO};",
+        "import math::{ONE, // keep\n};",
+        "#[allow(unused_import)]\nimport math::ONE;",
+        "import math::nested::TWO;",
+    ] {
+        let source = format!("{existing}\n\nfn main() -> Int {{ twi$0(1) }}");
+        let project = TestProject::new(&[("main.rue", &source), ("math.rue", &math)]);
+        assert_eq!(
+            accept(&project, &source, "twi"),
+            format!("import math::twice;\n{}", source.replace("twi$0", "twice"))
+        );
+    }
+}
+
+#[test]
+fn preserve_project_spelling() {
+    let source = "import project::math::zero;\n\nfn main() -> Int { twi$0(zero) }";
+    let math = format!("{MATH}export const zero: Int = 0;");
+    let project = TestProject::new(&[("main.rue", source), ("math.rue", &math)]);
+    assert_eq!(
+        accept(&project, source, "twi"),
+        source
+            .replace("math::zero", "math::{twice, zero}")
+            .replace("twi$0", "twice")
+    );
+}
+
+#[test]
+fn skip_private_parent() {
+    let source = "import lib::hidden::ONE;\nfn main() -> Int { twi$0(1) }";
+    let project = TestProject::new(&[
+        ("main.rue", source),
+        (
+            "lib.rue",
+            "mod hidden { export const ONE: Int = 1; export fn twice(x: Int) -> Int { x + x } }",
+        ),
+    ]);
+    assert!(paths(&project).is_empty());
 }

@@ -2,18 +2,20 @@ use std::collections::{HashSet, VecDeque};
 
 use indexmap::IndexMap;
 use rowan::TextSize;
-use rue_ast::{AstItem, AstModuleItem, AstNode, AstPathSegment};
+use rue_ast::{AstImportItem, AstItem, AstModuleItem, AstNode, AstPathSegment};
 use rue_compiler::CompletionContext;
 use rue_hir::{Item, Namespace, ScopeId, Symbol, SymbolId};
 use rue_parser::SyntaxKind;
 use tower_lsp_server::ls_types::{CompletionItem, TextEdit};
 
+use super::auto_import_groups::Groups;
 use super::rename::is_identifier;
 use super::{Cache, Scopes, fuzzy_match};
 use crate::position::source_range;
 
 struct ImportSite {
     module: SymbolId,
+    groups: Groups,
     offset: usize,
     suffix: String,
     qualifier: bool,
@@ -51,6 +53,12 @@ impl Cache {
             first = node.items().next()?;
         }
 
+        let imports = first
+            .syntax()
+            .parent()?
+            .children()
+            .filter_map(AstImportItem::cast);
+        let groups = Groups::collect(&self.source, imports);
         let text = &self.source.text;
         let mut offset = usize::from(first.syntax().text_range().start());
         let mut prev = first.syntax().first_token()?.prev_token();
@@ -88,6 +96,7 @@ impl Cache {
         };
         Some(ImportSite {
             module,
+            groups,
             offset,
             suffix,
             qualifier: segment
@@ -130,6 +139,20 @@ impl Cache {
             queue.push_back((module, path.clone(), true));
             path.push_str("::super");
             parent = self.ctx.module(module).parent;
+        }
+
+        // Start with paths already used here, even if a shorter spelling also
+        // reaches the module (e.g. project::math and math).
+        let preferred = site
+            .groups
+            .parents()
+            .filter_map(|path| {
+                let (module, members) = self.group_parent(&queue, path)?;
+                Some((module, path.to_string(), members))
+            })
+            .collect::<Vec<_>>();
+        for entry in preferred.into_iter().rev() {
+            queue.push_front(entry);
         }
 
         // Breadth first so a direct re-export wins over a longer path. Module re-exports
@@ -201,15 +224,47 @@ impl Cache {
                 let import = format!("{path}::{name}");
                 completion.label_details.as_mut().unwrap().description = Some(import.clone());
                 completion.detail = Some(format!("import {import}"));
-                completion.additional_text_edits = Some(vec![TextEdit::new(
-                    range,
-                    format!("import {import};{}", site.suffix),
-                )]);
+                let edit = site.groups.edit(&path, &name).unwrap_or_else(|| {
+                    TextEdit::new(range, format!("import {import};{}", site.suffix))
+                });
+                completion.additional_text_edits = Some(vec![edit]);
                 results.push((score, completion));
             }
         }
         results.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
         results.into_iter().map(|(_, item)| item).collect()
+    }
+
+    fn group_parent(
+        &self,
+        roots: &VecDeque<(SymbolId, String, bool)>,
+        path: &str,
+    ) -> Option<(SymbolId, bool)> {
+        // The longest matching root accounts for repeated super segments.
+        let &(mut module, ref root, mut members) = roots.iter().rev().find(|(_, root, _)| {
+            path == root
+                || path
+                    .strip_prefix(root)
+                    .is_some_and(|rest| rest.starts_with("::"))
+        })?;
+        let Some(rest) = path.strip_prefix(root)?.strip_prefix("::") else {
+            return Some((module, members));
+        };
+        for name in rest.split("::") {
+            let Symbol::Module(parent) = self.ctx.symbol(module) else {
+                return None;
+            };
+            let scope = parent.scope;
+            let (item, _) = self.ctx.module_member(scope, Namespace::Module, name)?;
+            if !self.importable(scope, item)
+                || (!members && !self.ctx.scope(scope).is_item_exported(item))
+            {
+                return None;
+            }
+            module = item.symbol()?;
+            members = false;
+        }
+        Some((module, members))
     }
 
     fn importable(&self, scope: ScopeId, item: Item) -> bool {
