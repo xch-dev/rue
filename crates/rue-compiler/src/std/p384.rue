@@ -12,8 +12,8 @@
 //
 // isn't the point at infinity, and its x coordinate is r modulo N. Dividing by s takes an inverse
 // modulo N, and a point in affine coordinates takes an inverse modulo P for each addition. Neither
-// is cheap with integer arithmetic alone, so nothing is inverted here. The spender gives a `Hint`
-// with two values that anyone can compute from the signature, the hash and the public key:
+// is cheap with integer arithmetic alone, so nothing is inverted here. The spender gives a
+// `P384Hint` with two values that anyone can compute from the signature, the hash and the public key:
 //
 //   * The y coordinate of R, so that R is known and only has to be checked.
 //   * A multiplier t, which is any number from 1 to N - 1.
@@ -51,16 +51,17 @@ const B: Int = 0x00b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f50138
 /// 2^192, where the scalar of G is split in two.
 const TWO_192: Int = 0x01000000000000000000000000000000000000000000000000 as Int;
 
-/// A point of the curve in affine coordinates, such as a public key.
-export struct Point {
+/// A P-384 public key, which is a point of the curve in affine coordinates. The names of the
+/// types here start with P384, like the built-in `K1PublicKey` and `R1PublicKey`, so that they
+/// don't shadow other types when they're imported.
+export struct P384PublicKey {
     /// The x coordinate, from 0 to P - 1.
     x: Int,
     /// The y coordinate, from 0 to P - 1.
     y: Int,
 }
 
-/// An ECDSA signature on P-384, named like `K1Signature` and `R1Signature` so that it doesn't
-/// shadow the built-in BLS `Signature`.
+/// An ECDSA signature on P-384.
 export struct P384Signature {
     /// The x coordinate of the point R modulo N, from 1 to N - 1.
     r: Int,
@@ -70,8 +71,8 @@ export struct P384Signature {
 
 /// What the spender gives with a signature, for the verifier to check it without inverting
 /// anything. It can be computed from the signature, the hash and the public key alone, and a wrong
-/// hint makes `verify` return false, never true.
-export struct Hint {
+/// hint makes `p384_verify` return false, never true.
+export struct P384Hint {
     /// Any number from 1 to N - 1, which the equation that's checked is multiplied by. Any of them
     /// gives the same answer, and the cost is lowest when t * r and t * s modulo N are both about
     /// 192 bits long, in absolute value.
@@ -81,6 +82,14 @@ export struct Hint {
     /// Whether the x coordinate of R is r + N, rather than r. The x coordinate is below P, which is
     /// larger than N, so this can happen, but only for about one signature in 2^194.
     x_is_r_plus_n: Bool,
+}
+
+/// A point of the curve in affine coordinates.
+struct Point {
+    /// The x coordinate.
+    x: Int,
+    /// The y coordinate.
+    y: Int,
 }
 
 /// The generator G.
@@ -105,7 +114,13 @@ const H: Point = Point {
 /// The numbers are checked before they're used, so one that's out of range gives false. An atom
 /// that's longer than 256 bytes, which no canonical number in range is, makes it raise instead,
 /// since the length of an operand of `*` is limited by mainnet until hard fork 2.
-export fn verify(public_key: Point, hash: Bytes, signature: P384Signature, hint: Hint) -> Bool {
+export fn p384_verify(
+    public_key: P384PublicKey,
+    hash: Bytes,
+    signature: P384Signature,
+    hint: P384Hint,
+) -> Bool {
+    let q = public_key as Point;
     let r_point = Point {
         x: if hint.x_is_r_plus_n {
             signature.r + N
@@ -121,9 +136,9 @@ export fn verify(public_key: Point, hash: Bytes, signature: P384Signature, hint:
         && is_scalar(signature.r)
         && is_scalar(signature.s)
         && is_scalar(hint.multiplier)
-        && is_on_curve(public_key)
+        && is_on_curve(q)
         && is_on_curve(r_point)
-        && sums_to_infinity((0x00 + hash) as Int, signature, hint.multiplier, public_key, r_point)
+        && sums_to_infinity((0x00 + hash) as Int, signature, hint.multiplier, q, r_point)
 }
 
 /// Whether (t * e) G + (t * r) Q - (t * s) R is the point at infinity.
