@@ -1029,7 +1029,7 @@ fn completions(cache: &mut Cache, position: Position) -> Option<CompletionRespon
     let scopes = cache.scopes(position);
     let completions = cache.completions(&scopes, position);
 
-    (!completions.is_empty()).then_some(CompletionResponse::Array(completions))
+    (!completions.items.is_empty()).then_some(CompletionResponse::List(completions))
 }
 
 /// The message of a panic's payload.

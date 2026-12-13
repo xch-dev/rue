@@ -697,7 +697,7 @@ fn main() -> Int {
 
 #[test]
 fn test_complete_in_an_inline_module() {
-    // An inline module doesn't see the items of the file it's in, only its own and the prelude
+    // The file's helper is only available with an import.
     check(
         r#"
 fn outer_helper() -> Int {
@@ -716,6 +716,7 @@ mod inner {
 "#,
         expect![[r#"
             inner_helper [Function] fn() -> Int
+            outer_helper [Function] fn() -> Int (import super::outer_helper)
         "#]],
     );
 }
