@@ -1,0 +1,174 @@
+use tower_lsp_server::ls_types::{CompletionItem, CompletionItemKind};
+
+use super::{TestProject, apply_edits};
+
+fn imports(project: &TestProject) -> Vec<CompletionItem> {
+    project
+        .completion_items()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|item| item.additional_text_edits.is_some())
+        .collect()
+}
+
+fn paths(project: &TestProject) -> Vec<String> {
+    let mut paths = imports(project)
+        .into_iter()
+        .map(|item| item.label_details.unwrap().description.unwrap())
+        .collect::<Vec<_>>();
+    paths.sort();
+    paths
+}
+
+fn accept(project: &TestProject, source: &str, prefix: &str) -> String {
+    let mut items = imports(project);
+    assert_eq!(items.len(), 1, "{items:#?}");
+    let item = items.pop().unwrap();
+    let text = source.replace(&format!("{prefix}$0"), &item.label);
+    let fixed = apply_edits(&text, item.additional_text_edits.unwrap());
+    let diagnostics = project.change("main.rue", Some(&fixed));
+    assert!(!diagnostics.contains("Error:"), "{fixed}\n{diagnostics}");
+    fixed
+}
+
+const MATH: &str = "/// Double a number.\nexport fn twice(n: Int) -> Int { n + n }\n";
+
+#[test]
+fn function() {
+    let source = "/// Entry.\r\nfn main() -> Int { twi$0(5) }\r\n";
+    let project = TestProject::new(&[("main.rue", source), ("math.rue", MATH)]);
+    let items = imports(&project);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].kind, Some(CompletionItemKind::FUNCTION));
+    assert!(items[0].documentation.is_some());
+    assert_eq!(
+        items[0].label_details.as_ref().unwrap().detail.as_deref(),
+        Some(" fn(n: Int) -> Int")
+    );
+    assert_eq!(
+        accept(&project, source, "twi"),
+        "import math::twice;\r\n/// Entry.\r\nfn main() -> Int { twice(5) }\r\n"
+    );
+}
+
+#[test]
+fn nested_inline_module() {
+    let source = "const NUMBER: Int = 1;\nmod outer {\n    mod inner {\n        #![allow(unused_function)]\n        fn f() -> Int { NUMB$0 }\n    }\n}";
+    let project = TestProject::new(&[("main.rue", source)]);
+    assert_eq!(
+        accept(&project, source, "NUMB"),
+        source
+            .replace("NUMB$0", "NUMBER")
+            .replace("fn f", "import super::super::NUMBER;\n        fn f")
+    );
+}
+
+#[test]
+fn project_type() {
+    let source = "fn main(x: Amou$0) -> Int { x }";
+    let project = TestProject::new(&[
+        ("main.rue", source),
+        (
+            "lib/types.rue",
+            "export type Amount = Int;\nexport const AmountValue: Int = 1;",
+        ),
+    ]);
+    assert_eq!(
+        accept(&project, source, "Amou"),
+        "import lib::types::Amount;\nfn main(x: Amount) -> Int { x }"
+    );
+}
+
+#[test]
+fn std_type() {
+    let project = TestProject::with_manifest(
+        Some("[compiler]\nentrypoint = \".\"\n"),
+        &[("main.rue", "fn main(x: NotarizedP$0) -> Int { 0 }")],
+    );
+    assert_eq!(paths(&project), ["std::offer::NotarizedPayment"]);
+}
+
+#[test]
+fn visibility_and_reexports() {
+    let project = TestProject::new(&[
+        ("main.rue", "fn main() -> Int { twi$0(1) }"),
+        ("a.rue", MATH),
+        ("b.rue", MATH),
+        (
+            "c.rue",
+            "export mod inner { export fn twice() -> Int { 1 } }\nexport inner::twice;",
+        ),
+        ("d.rue", "fn twice() -> Int { 2 }"),
+        ("e.rue", "export missing::twice;"),
+    ]);
+    assert_eq!(paths(&project), ["a::twice", "b::twice", "c::twice"]);
+}
+
+#[test]
+fn skip_in_scope_and_non_path_contexts() {
+    for source in [
+        "import math::twice; fn main() -> Int { twi$0(1) }",
+        "fn main(twice: Int) -> Int { twi$0 }",
+        "fn main() -> Int { math::twi$0 }",
+        "fn main() -> Int { missing::twi$0 }",
+        "fn main() -> Int { x.twi$0 }",
+        "fn main() -> Int { $0 }",
+        "fn main() -> Int { \"twi$0\" }",
+        "fn main() -> Int { 1 } // twi$0",
+        "import math::twi$0;",
+        "fn main(x: twi$0) -> Int { 1 }",
+    ] {
+        let project = TestProject::new(&[("main.rue", source), ("math.rue", MATH)]);
+        assert!(paths(&project).is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn variant_and_struct() {
+    let source = "enum Shape { Empty, Circle { radius: Int } }\nfn main() -> Shape { Emp$0 }";
+    let project = TestProject::new(&[("main.rue", source)]);
+    assert_eq!(
+        accept(&project, source, "Emp"),
+        format!("import Shape::Empty;\n{}", source.replace("Emp$0", "Empty"))
+    );
+
+    let source =
+        "import shapes::SIZE; // Keep this\nfn main() -> shapes::Point { Poi$0 { x: SIZE } }";
+    let project = TestProject::new(&[
+        ("main.rue", source),
+        (
+            "shapes.rue",
+            "export const SIZE: Int = 3; export struct Point { x: Int }",
+        ),
+    ]);
+    assert_eq!(
+        accept(&project, source, "Poi"),
+        format!(
+            "import shapes::Point;\n{}",
+            source.replace("Poi$0", "Point")
+        )
+    );
+}
+
+#[test]
+fn same_spelling_in_multiple_namespaces() {
+    let project = TestProject::new(&[
+        ("main.rue", "type Number = Int; fn main() -> Int { Numb$0 }"),
+        (
+            "other.rue",
+            "export type Number = Int; export const Number: Int = 42;",
+        ),
+    ]);
+    assert!(paths(&project).is_empty());
+}
+
+#[test]
+fn local_before_fuzzy_import() {
+    let project = TestProject::new(&[
+        ("main.rue", "fn main(tce: Int) -> Int { tce$0 }"),
+        ("math.rue", MATH),
+    ]);
+    let items = project.completion_items().unwrap();
+    assert_eq!(items.first().unwrap().label, "tce");
+    assert_eq!(paths(&project), ["math::twice"]);
+}

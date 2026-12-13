@@ -18,6 +18,7 @@ use tower_lsp_server::ls_types::{
     MarkupContent, MarkupKind, Position,
 };
 
+mod auto_import;
 mod hints;
 mod rename;
 mod signature;
@@ -751,8 +752,24 @@ impl Cache {
         // Sort by score in descending order
         scored_items.sort_by(|(a, _), (b, _)| b.cmp(a));
 
-        // Return just the completion items
-        scored_items.into_iter().map(|(_, item)| item).collect()
+        let mut items = scored_items
+            .into_iter()
+            .map(|(_, item)| item)
+            .collect::<Vec<_>>();
+        if !partial.is_empty()
+            && matches!(
+                context,
+                CompletionContext::Expression
+                    | CompletionContext::Type
+                    | CompletionContext::StructFields {
+                        specified_fields: Some(_),
+                        ..
+                    }
+            )
+        {
+            items.extend(self.auto_imports(scopes, index, &partial, &context));
+        }
+        items
     }
 
     /// The documentation of a declaration, or of the one that references to it are shown as.

@@ -1,4 +1,5 @@
 mod ambiguity;
+mod auto_import;
 mod background;
 mod completion;
 mod diagnostics;
@@ -321,7 +322,7 @@ impl TestProject {
         self.render_completions(true)
     }
 
-    fn render_completions(&self, documented: bool) -> String {
+    fn completion_items(&self) -> Option<Vec<tower_lsp_server::ls_types::CompletionItem>> {
         let (uri, position) = self.cursor();
 
         let response = self.backend().on_completion(&CompletionParams {
@@ -334,10 +335,15 @@ impl TestProject {
             context: None,
         });
 
-        let items = match response {
-            None => return "<none>\n".to_string(),
-            Some(CompletionResponse::Array(items)) => items,
-            Some(CompletionResponse::List(list)) => list.items,
+        Some(match response? {
+            CompletionResponse::Array(items) => items,
+            CompletionResponse::List(list) => list.items,
+        })
+    }
+
+    fn render_completions(&self, documented: bool) -> String {
+        let Some(items) = self.completion_items() else {
+            return "<none>\n".to_string();
         };
 
         let mut output = String::new();
@@ -347,12 +353,18 @@ impl TestProject {
                 .kind
                 .map_or_else(|| "?".to_string(), |kind| format!("{kind:?}"));
 
+            let import = item
+                .label_details
+                .as_ref()
+                .and_then(|details| details.description.as_ref())
+                .map(|path| format!(" (import {path})"))
+                .unwrap_or_default();
             let detail = item
                 .label_details
                 .and_then(|details| details.detail)
                 .unwrap_or_default();
 
-            writeln!(output, "{} [{kind}]{detail}", item.label).unwrap();
+            writeln!(output, "{} [{kind}]{detail}{import}", item.label).unwrap();
 
             if documented && let Some(documentation) = item.documentation {
                 write_documentation(&mut output, "    ", &documentation_text(documentation));
