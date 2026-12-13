@@ -1,4 +1,4 @@
-//! Tests of `std::p384::verify`, the ECDSA verifier for P-384 in the standard library.
+//! Tests of `std::p384::p384_verify`, the ECDSA verifier for P-384 in the standard library.
 //!
 //! The verifier is compiled with `operand_limits` and run with the flags of mainnet's mempool
 //! today, against an independent implementation of the curve here, signatures made here, the
@@ -280,7 +280,7 @@ fn short_multiplier(r: &BigInt, s: &BigInt) -> BigInt {
 
 // The verifier's inputs.
 
-/// The arguments of `verify`, which can be anything, to test what it does with bad ones.
+/// The arguments of `p384_verify`, which can be anything, to test what it does with bad ones.
 #[derive(Clone)]
 struct Inputs {
     key: (BigInt, BigInt),
