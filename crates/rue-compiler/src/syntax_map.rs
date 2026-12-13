@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use rowan::TextRange;
 use rue_diagnostic::SourceKind;
 use rue_hir::{Declaration, ScopeId, SymbolId};
@@ -106,7 +104,9 @@ pub enum CompletionContext {
     Expression,
     StructFields {
         ty: TypeId,
-        specified_fields: Option<HashSet<String>>,
+        /// The names of the fields that are written, once for each time. The one that the cursor
+        /// is in is still being written, so it's left out by the language server.
+        specified_fields: Option<Vec<String>>,
     },
     ModuleExports {
         module: SymbolId,

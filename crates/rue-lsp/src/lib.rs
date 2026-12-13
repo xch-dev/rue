@@ -230,11 +230,9 @@ impl LanguageServer for Backend {
                 document_formatting_provider: Some(OneOf::Left(true)),
                 code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
                 completion_provider: Some(CompletionOptions {
-                    trigger_characters: Some(vec![
-                        ".".to_string(),
-                        ",".to_string(),
-                        ":".to_string(),
-                    ]),
+                    // A `,` isn't a trigger, since it's usually followed by a new line, and the
+                    // `Enter` that makes it would accept the first completion instead
+                    trigger_characters: Some(vec![".".to_string(), ":".to_string()]),
                     all_commit_characters: Some(vec![
                         ";".to_string(),
                         "(".to_string(),

@@ -426,7 +426,7 @@ async fn test_protocol_session() {
     assert_eq!(capabilities["textDocumentSync"], json!(1));
     assert_eq!(
         capabilities["completionProvider"]["triggerCharacters"],
-        json!([".", ",", ":"])
+        json!([".", ":"])
     );
 
     client.notify("initialized", json!({})).await;
