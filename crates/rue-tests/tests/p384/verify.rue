@@ -1,6 +1,6 @@
 // The program that `tests/p384.rs` runs: `std::p384::verify` with its arguments in the solution.
-import std::p384::{Hint, Point, Signature, verify};
+import std::p384::{Hint, P384Signature, Point, verify};
 
-fn main(public_key: Point, hash: Bytes, signature: Signature, hint: Hint) -> Bool {
+fn main(public_key: Point, hash: Bytes, signature: P384Signature, hint: Hint) -> Bool {
     verify(public_key, hash, signature, hint)
 }

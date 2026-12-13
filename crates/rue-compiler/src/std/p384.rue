@@ -59,8 +59,9 @@ export struct Point {
     y: Int,
 }
 
-/// An ECDSA signature.
-export struct Signature {
+/// An ECDSA signature on P-384, named like `K1Signature` and `R1Signature` so that it doesn't
+/// shadow the built-in BLS `Signature`.
+export struct P384Signature {
     /// The x coordinate of the point R modulo N, from 1 to N - 1.
     r: Int,
     /// From 1 to N - 1.
@@ -104,7 +105,7 @@ const H: Point = Point {
 /// The numbers are checked before they're used, so one that's out of range gives false. An atom
 /// that's longer than 256 bytes, which no canonical number in range is, makes it raise instead,
 /// since the length of an operand of `*` is limited by mainnet until hard fork 2.
-export fn verify(public_key: Point, hash: Bytes, signature: Signature, hint: Hint) -> Bool {
+export fn verify(public_key: Point, hash: Bytes, signature: P384Signature, hint: Hint) -> Bool {
     let r_point = Point {
         x: if hint.x_is_r_plus_n {
             signature.r + N
@@ -126,7 +127,7 @@ export fn verify(public_key: Point, hash: Bytes, signature: Signature, hint: Hin
 }
 
 /// Whether (t * e) G + (t * r) Q - (t * s) R is the point at infinity.
-fn sums_to_infinity(e: Int, signature: Signature, t: Int, q: Point, r_point: Point) -> Bool {
+fn sums_to_infinity(e: Int, signature: P384Signature, t: Int, q: Point, r_point: Point) -> Bool {
     // The scalars of G, Q and R, modulo N.
     let te = t * e % N;
     let tr = t * signature.r % N;

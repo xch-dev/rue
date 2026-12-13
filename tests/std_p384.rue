@@ -1,9 +1,9 @@
 // `std::p384::verify`, which `crates/rue-tests/tests/p384.rs` tests in depth. The main program is
 // the verifier alone, and its solution is the valid signature below, so that the snapshot records
 // what a verification costs.
-import std::p384::{Hint, N, P, Point, Signature, verify};
+import std::p384::{Hint, N, P, P384Signature, Point, verify};
 
-fn main(public_key: Point, hash: Bytes, signature: Signature, hint: Hint) -> Bool {
+fn main(public_key: Point, hash: Bytes, signature: P384Signature, hint: Hint) -> Bool {
     verify(public_key, hash, signature, hint)
 }
 
@@ -19,7 +19,7 @@ const KEY: Point = Point {
     y: 0x1949884df3f7b2cf4f72994afbbc7b45efd5f1acedaebd11b64006a84baba5d809ec135c4427cff71c3eaf30bdccc0c9 as Int,
 };
 
-const SIGNATURE: Signature = Signature {
+const SIGNATURE: P384Signature = P384Signature {
     r: 0x4b8d1696c6115334cd644f863ad3587530bb68add15f2de7228af9b39debbe88d96c5de31c83d86e0d2e55fb674f7f6a as Int,
     s: 0x00f004a512ef79153510e7b79303915c0227ac7f2bdf374718bc7c70ec78d0869c42396fd6d77b174f86c3cc86cca2c2dc as Int,
 };
@@ -55,15 +55,15 @@ test fn refuses_a_wrong_hint() {
 
 test fn refuses_scalars_out_of_range() {
     let hash = sha256("hello rue");
-    let s_plus_n = Signature { r: SIGNATURE.r, s: SIGNATURE.s + N };
-    let r_plus_n = Signature { r: SIGNATURE.r + N, s: SIGNATURE.s };
-    let zero = Signature { r: 0, s: SIGNATURE.s };
+    let s_plus_n = P384Signature { r: SIGNATURE.r, s: SIGNATURE.s + N };
+    let r_plus_n = P384Signature { r: SIGNATURE.r + N, s: SIGNATURE.s };
+    let zero = P384Signature { r: 0, s: SIGNATURE.s };
     assert !verify(runtime(KEY), runtime(hash), runtime(s_plus_n), runtime(HINT));
     assert !verify(runtime(KEY), runtime(hash), runtime(r_plus_n), runtime(HINT));
     assert !verify(runtime(KEY), runtime(hash), runtime(zero), runtime(HINT));
 
     // With the flag, the x of R would be r again, but r - N isn't a scalar.
-    let r_minus_n = Signature { r: SIGNATURE.r - N, s: SIGNATURE.s };
+    let r_minus_n = P384Signature { r: SIGNATURE.r - N, s: SIGNATURE.s };
     let flagged = Hint { multiplier: HINT.multiplier, y: HINT.y, x_is_r_plus_n: true };
     assert !verify(runtime(KEY), runtime(hash), runtime(r_minus_n), runtime(flagged));
 }
