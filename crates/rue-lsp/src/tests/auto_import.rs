@@ -47,7 +47,28 @@ fn function() {
     );
     assert_eq!(
         accept(&project, source, "twi"),
-        "import math::twice;\r\n/// Entry.\r\nfn main() -> Int { twice(5) }\r\n"
+        "import math::twice;\r\n\r\n/// Entry.\r\nfn main() -> Int { twice(5) }\r\n"
+    );
+}
+
+#[test]
+fn existing_import_group() {
+    let source = "import math::ONE;\n\nfn main() -> Int { twi$0(ONE) }";
+    let math = format!("{MATH}export const ONE: Int = 1;");
+    let project = TestProject::new(&[("main.rue", source), ("math.rue", &math)]);
+    assert_eq!(
+        accept(&project, source, "twi"),
+        "import math::twice;\nimport math::ONE;\n\nfn main() -> Int { twice(ONE) }"
+    );
+}
+
+#[test]
+fn compact_inline_module() {
+    let source = "const NUMBER: Int = 1;\nmod inner { fn f() -> Int { NUMB$0 } }";
+    let project = TestProject::new(&[("main.rue", source)]);
+    assert_eq!(
+        accept(&project, source, "NUMB"),
+        "const NUMBER: Int = 1;\nmod inner { import super::NUMBER;\n\n    fn f() -> Int { NUMBER } }"
     );
 }
 
@@ -59,7 +80,7 @@ fn nested_inline_module() {
         accept(&project, source, "NUMB"),
         source
             .replace("NUMB$0", "NUMBER")
-            .replace("fn f", "import super::super::NUMBER;\n        fn f")
+            .replace("fn f", "import super::super::NUMBER;\n\n        fn f")
     );
 }
 
@@ -78,7 +99,7 @@ fn project_type() {
     );
     assert_eq!(
         accept(&project, source, "Amou"),
-        "import lib::types::Amount;\nfn main(x: Amount) -> Int { x }"
+        "import lib::types::Amount;\n\nfn main(x: Amount) -> Int { x }"
     );
 }
 
@@ -132,7 +153,10 @@ fn variant_and_struct() {
     let project = TestProject::new(&[("main.rue", source)]);
     assert_eq!(
         accept(&project, source, "Emp"),
-        format!("import Shape::Empty;\n{}", source.replace("Emp$0", "Empty"))
+        format!(
+            "import Shape::Empty;\n\n{}",
+            source.replace("Emp$0", "Empty")
+        )
     );
 
     let source =
@@ -216,7 +240,7 @@ fn module_import() {
     ]);
     assert_eq!(
         accept(&project, source, "typ"),
-        "import lib::types;\nfn main(x: types::Amount) -> Int { x }"
+        "import lib::types;\n\nfn main(x: types::Amount) -> Int { x }"
     );
 }
 
@@ -229,6 +253,6 @@ fn module_in_initializer() {
     ]);
     assert_eq!(
         accept(&project, source, "typ"),
-        format!("import lib::types;\n{}", source.replace("typ$0", "types"))
+        format!("import lib::types;\n\n{}", source.replace("typ$0", "types"))
     );
 }

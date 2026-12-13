@@ -2,7 +2,7 @@ use std::collections::{HashSet, VecDeque};
 
 use indexmap::IndexMap;
 use rowan::TextSize;
-use rue_ast::{AstModuleItem, AstNode, AstPathSegment};
+use rue_ast::{AstItem, AstModuleItem, AstNode, AstPathSegment};
 use rue_compiler::CompletionContext;
 use rue_hir::{Item, Namespace, ScopeId, Symbol, SymbolId};
 use rue_parser::SyntaxKind;
@@ -62,18 +62,29 @@ impl Cache {
             }
             prev = t.prev_token();
         }
-        let indent = text[..offset].rsplit(['\r', '\n']).next()?;
-        let suffix = if indent.trim().is_empty() {
-            let newline = if text.contains("\r\n") {
-                "\r\n"
-            } else if text.contains('\r') {
-                "\r"
-            } else {
-                "\n"
-            };
-            format!("{newline}{indent}")
+        let line = text[..offset].rsplit(['\r', '\n']).next()?;
+        let newline = if text.contains("\r\n") {
+            "\r\n"
+        } else if text.contains('\r') {
+            "\r"
         } else {
-            " ".to_string()
+            "\n"
+        };
+        // Keep adjacent imports together and separate the group from the first declaration.
+        let suffix = if matches!(first, AstItem::ImportItem(_)) {
+            if line.trim().is_empty() {
+                format!("{newline}{line}")
+            } else {
+                " ".to_string()
+            }
+        } else {
+            let indent = &line[..line.len() - line.trim_start().len()];
+            let extra = if !modules.is_empty() && !line.trim().is_empty() {
+                "    "
+            } else {
+                ""
+            };
+            format!("{newline}{newline}{indent}{extra}")
         };
         Some(ImportSite {
             module,
