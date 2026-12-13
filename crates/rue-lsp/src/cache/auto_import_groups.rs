@@ -4,7 +4,7 @@
 use indexmap::IndexMap;
 use rue_ast::{AstImportItem, AstNode};
 use rue_diagnostic::Source;
-use rue_parser::T;
+use rue_parser::{SyntaxKind, T};
 use tower_lsp_server::ls_types::{Range, TextEdit};
 
 use super::rename::is_identifier;
@@ -35,6 +35,8 @@ impl Groups {
                 groups.0.insert(parent, group);
             }
         }
+        // Two spellings can resolve to the same module. Visit groups before singletons.
+        groups.0.sort_by_key(|_, group| group.separator.is_none());
         groups
     }
 
@@ -45,11 +47,8 @@ impl Groups {
     pub(super) fn edit(&self, parent: &str, name: &str) -> Option<TextEdit> {
         let group = self.0.get(parent)?;
         let mut names = group.names.iter().map(String::as_str).collect::<Vec<_>>();
-        if names.contains(&name) {
-            return None;
-        }
-        names.push(name);
-        names.sort_unstable();
+        let index = names.binary_search(&name).err()?;
+        names.insert(index, name);
         let replacement = match &group.separator {
             Some(separator) => names.join(separator),
             None => format!("{{{}}}", names.join(", ")),
@@ -62,6 +61,14 @@ fn parse(source: &Source, import: &AstImportItem) -> Option<(String, Group)> {
     let node = import.syntax();
     // Never widen the scope of a re-export or of an attribute on an import.
     if node.first_token()?.kind() != T![import] || node.last_token()?.kind() != T![;] {
+        return None;
+    }
+    if node.descendants_with_tokens().any(|element| {
+        matches!(
+            element.kind(),
+            SyntaxKind::LineComment | SyntaxKind::BlockComment
+        )
+    }) {
         return None;
     }
     let text = &source.text;
@@ -103,7 +110,7 @@ fn parse(source: &Source, import: &AstImportItem) -> Option<(String, Group)> {
         .strip_suffix(',')
         .unwrap_or(names_text)
         .trim_end();
-    let names = names_text.split(',').map(str::trim).collect::<Vec<_>>();
+    let mut names = names_text.split(',').map(str::trim).collect::<Vec<_>>();
     if !names.iter().all(|name| is_identifier(name)) {
         return None;
     }
@@ -116,6 +123,7 @@ fn parse(source: &Source, import: &AstImportItem) -> Option<(String, Group)> {
     if names_text.contains(['\r', '\n']) && names.join(&separator) != names_text {
         return None;
     }
+    names.sort_unstable();
     let start = start + 1 + leading.len();
     Some((
         parent,

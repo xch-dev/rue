@@ -313,10 +313,12 @@ fn group_in_enclosing_module_only() {
 #[test]
 fn preserve_sensitive_imports() {
     let math = format!(
-        "{MATH}export const ONE: Int = 1; export mod nested {{ export const TWO: Int = 2; }}"
+        "{MATH}export const ONE: Int = 1; export const TWO: Int = 2; export mod nested {{ export const TWO: Int = 2; }}"
     );
     for existing in [
         "export math::ONE;",
+        "import /* ONE only */ math::ONE;",
+        "import math::{ONE,\n    TWO};",
         "import math::{ONE, nested::TWO};",
         "import math::{ONE, // keep\n};",
         "#[allow(unused_import)]\nimport math::ONE;",
@@ -355,4 +357,19 @@ fn skip_private_parent() {
         ),
     ]);
     assert!(paths(&project).is_empty());
+}
+
+#[test]
+fn prefer_group_across_equivalent_paths() {
+    let source = "import math::one;\nimport project::math::{three, two};\n\nfn main() -> Int { twi$0(one + two + three) }";
+    let math = format!(
+        "{MATH}export const one: Int = 1; export const two: Int = 2; export const three: Int = 3;"
+    );
+    let project = TestProject::new(&[("main.rue", source), ("math.rue", &math)]);
+    assert_eq!(
+        accept(&project, source, "twi"),
+        source
+            .replace("three, two", "three, twice, two")
+            .replace("twi$0", "twice")
+    );
 }

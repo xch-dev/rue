@@ -120,40 +120,38 @@ impl Cache {
             return vec![];
         };
         let range = source_range(&self.source, site.offset, site.offset);
-        let mut queue = VecDeque::new();
-        let mut roots = HashSet::new();
+        // Keep shadowing even if the nearest binding is unusable.
+        let mut roots = IndexMap::new();
         for &scope in &scopes.0 {
             for (name, item) in self.ctx.scope(scope).items(Namespace::Module) {
-                if roots.insert(name.clone())
-                    && self.importable(scope, item)
-                    && is_identifier(&name)
-                {
-                    queue.push_back((item.symbol().unwrap(), name, false));
-                }
+                let root = (self.importable(scope, item) && is_identifier(&name))
+                    .then(|| (item.symbol().unwrap(), false));
+                roots.entry(name).or_insert(root);
             }
         }
-        queue.push_back((self.tree.module(), "project".to_string(), true));
+        roots.insert("project".to_string(), Some((self.tree.module(), true)));
         let mut parent = self.ctx.module(site.module).parent;
         let mut path = "super".to_string();
         while let Some(module) = parent {
-            queue.push_back((module, path.clone(), true));
+            roots.insert(path.clone(), Some((module, true)));
             path.push_str("::super");
             parent = self.ctx.module(module).parent;
         }
 
         // Start with paths already used here, even if a shorter spelling also
         // reaches the module (e.g. project::math and math).
-        let preferred = site
+        let mut queue = site
             .groups
             .parents()
             .filter_map(|path| {
-                let (module, members) = self.group_parent(&queue, path)?;
+                let (module, members) = self.group_parent(&roots, path)?;
                 Some((module, path.to_string(), members))
             })
-            .collect::<Vec<_>>();
-        for entry in preferred.into_iter().rev() {
-            queue.push_front(entry);
-        }
+            .collect::<VecDeque<_>>();
+        queue.extend(roots.into_iter().filter_map(|(name, root)| {
+            let (module, members) = root?;
+            Some((module, name, members))
+        }));
 
         // Breadth first so a direct re-export wins over a longer path. Module re-exports
         // can form cycles. Members through super/project can also include private names.
@@ -237,20 +235,18 @@ impl Cache {
 
     fn group_parent(
         &self,
-        roots: &VecDeque<(SymbolId, String, bool)>,
+        roots: &IndexMap<String, Option<(SymbolId, bool)>>,
         path: &str,
     ) -> Option<(SymbolId, bool)> {
         // The longest matching root accounts for repeated super segments.
-        let &(mut module, ref root, mut members) = roots.iter().rev().find(|(_, root, _)| {
-            path == root
-                || path
-                    .strip_prefix(root)
-                    .is_some_and(|rest| rest.starts_with("::"))
-        })?;
-        let Some(rest) = path.strip_prefix(root)?.strip_prefix("::") else {
-            return Some((module, members));
+        let mut root = path;
+        let (mut module, mut members) = loop {
+            if let Some(binding) = roots.get(root) {
+                break (*binding)?;
+            }
+            root = root.rsplit_once("::")?.0;
         };
-        for name in rest.split("::") {
+        for name in path[root.len()..].split("::").skip(1) {
             let Symbol::Module(parent) = self.ctx.symbol(module) else {
                 return None;
             };
