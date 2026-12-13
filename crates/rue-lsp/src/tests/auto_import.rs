@@ -73,6 +73,9 @@ fn project_type() {
             "export type Amount = Int;\nexport const AmountValue: Int = 1;",
         ),
     ]);
+    assert!(
+        matches!(project.completion_response(), Some(CompletionResponse::List(list)) if !list.is_incomplete)
+    );
     assert_eq!(
         accept(&project, source, "Amou"),
         "import lib::types::Amount;\nfn main(x: Amount) -> Int { x }"
@@ -170,15 +173,21 @@ fn local_before_fuzzy_import() {
     ]);
     let items = project.completion_items().unwrap();
     assert_eq!(items.first().unwrap().label, "my_twice");
+    let local = items.first().unwrap().sort_text.as_ref().unwrap();
+    let import = items.iter().find(|item| item.label == "twice").unwrap();
+    assert!(local < import.sort_text.as_ref().unwrap());
     assert_eq!(paths(&project), ["math::twice"]);
 }
 
 #[test]
 fn refresh_after_empty_prefix() {
-    let project = TestProject::new(&[("main.rue", "fn main() -> Int { $0 }"), ("math.rue", MATH)]);
-    assert!(
-        matches!(project.completion_response(), Some(CompletionResponse::List(list)) if list.is_incomplete)
-    );
+    for source in ["fn main() -> Int { $0 }", "fn main(x: $0) -> Int { 0 }"] {
+        let project = TestProject::new(&[("main.rue", source), ("math.rue", MATH)]);
+        assert!(
+            matches!(project.completion_response(), Some(CompletionResponse::List(list)) if list.is_incomplete),
+            "{source}"
+        );
+    }
 }
 
 #[test]
@@ -208,5 +217,18 @@ fn module_import() {
     assert_eq!(
         accept(&project, source, "typ"),
         "import lib::types;\nfn main(x: types::Amount) -> Int { x }"
+    );
+}
+
+#[test]
+fn module_in_initializer() {
+    let source = "fn main() -> lib::types::Point { typ$0::Point { x: 1 } }";
+    let project = TestProject::new(&[
+        ("main.rue", source),
+        ("lib/types.rue", "export struct Point { x: Int }"),
+    ]);
+    assert_eq!(
+        accept(&project, source, "typ"),
+        format!("import lib::types;\n{}", source.replace("typ$0", "types"))
     );
 }

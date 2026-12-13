@@ -16,6 +16,7 @@ struct ImportSite {
     module: SymbolId,
     offset: usize,
     suffix: String,
+    qualifier: bool,
 }
 
 impl Cache {
@@ -78,6 +79,10 @@ impl Cache {
             module,
             offset,
             suffix,
+            qualifier: segment
+                .syntax()
+                .next_sibling()
+                .is_some_and(|node| node.kind() == SyntaxKind::PathSegment),
         })
     }
 
@@ -130,7 +135,7 @@ impl Cache {
             };
             let scope = module.scope;
             // A named import brings in every exported namespace with this spelling.
-            let mut names = IndexMap::<String, Vec<Item>>::new();
+            let mut names = IndexMap::<String, (u32, Vec<Item>)>::new();
             for ns in Namespace::ALL {
                 let items = if members {
                     self.ctx.module_members(scope, ns)
@@ -144,13 +149,13 @@ impl Cache {
                     {
                         queue.push_back((child, format!("{path}::{name}"), false));
                     }
-                    names.entry(name).or_default().push(item);
+                    if let Some(score) = fuzzy_match(partial, &name) {
+                        let (_, items) = names.entry(name).or_insert_with(|| (score, Vec::new()));
+                        items.push(item);
+                    }
                 }
             }
-            for (name, items) in names {
-                let Some(score) = fuzzy_match(partial, &name) else {
-                    continue;
-                };
+            for (name, (score, items)) in names {
                 if !is_identifier(&name)
                     || items.iter().any(|&item| {
                         !self.importable(scope, item)
@@ -164,6 +169,7 @@ impl Cache {
                     continue;
                 }
                 let Some(item) = items.into_iter().find(|&item| match item {
+                    _ if site.qualifier => matches!(item, Item::Module(_)),
                     Item::Value(symbol) => self.completes_symbol(context, symbol, false),
                     Item::Module(symbol) => self.completes_symbol(context, symbol, true),
                     Item::Type(ty) => {

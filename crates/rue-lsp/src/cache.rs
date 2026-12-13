@@ -761,7 +761,14 @@ impl Cache {
                     }
             )
         {
-            items.extend(self.auto_imports(scopes, index, &partial, &context));
+            let imports = self.auto_imports(scopes, index, &partial, &context);
+            if !imports.is_empty() {
+                items.extend(imports);
+                // Preserve local priority in clients that otherwise sort by label.
+                for (rank, item) in items.iter_mut().enumerate() {
+                    item.sort_text = Some(format!("{rank:010}"));
+                }
+            }
         }
         // Clients filtering a complete list locally would never request the imports
         // that become available on the first keystroke.
