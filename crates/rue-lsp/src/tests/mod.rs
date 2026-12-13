@@ -322,10 +322,10 @@ impl TestProject {
         self.render_completions(true)
     }
 
-    fn completion_items(&self) -> Option<Vec<tower_lsp_server::ls_types::CompletionItem>> {
+    fn completion_response(&self) -> Option<CompletionResponse> {
         let (uri, position) = self.cursor();
 
-        let response = self.backend().on_completion(&CompletionParams {
+        self.backend().on_completion(&CompletionParams {
             text_document_position: TextDocumentPositionParams::new(
                 TextDocumentIdentifier::new(uri),
                 position,
@@ -333,9 +333,11 @@ impl TestProject {
             work_done_progress_params: WorkDoneProgressParams::default(),
             partial_result_params: PartialResultParams::default(),
             context: None,
-        });
+        })
+    }
 
-        Some(match response? {
+    fn completion_items(&self) -> Option<Vec<tower_lsp_server::ls_types::CompletionItem>> {
+        Some(match self.completion_response()? {
             CompletionResponse::Array(items) => items,
             CompletionResponse::List(list) => list.items,
         })

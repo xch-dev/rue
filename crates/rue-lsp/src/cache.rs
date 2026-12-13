@@ -14,8 +14,8 @@ use rue_lexer::{Lexer, TokenKind};
 use rue_parser::{SyntaxKind, SyntaxToken, T};
 use rue_types::{DISCRIMINANT_FIELD, Type, TypeId, Union};
 use tower_lsp_server::ls_types::{
-    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, Documentation, Location,
-    MarkupContent, MarkupKind, Position,
+    CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionList, Documentation,
+    Location, MarkupContent, MarkupKind, Position,
 };
 
 mod auto_import;
@@ -476,9 +476,9 @@ impl Cache {
         Some(ident)
     }
 
-    pub fn completions(&mut self, scopes: &Scopes, index: usize) -> Vec<CompletionItem> {
+    pub fn completions(&mut self, scopes: &Scopes, index: usize) -> CompletionList {
         if self.in_string_or_comment(index) {
-            return vec![];
+            return CompletionList::default();
         }
 
         let (context, subcontext) = self.completion_context(index);
@@ -489,7 +489,7 @@ impl Cache {
             && (!before.ends_with("::")
                 || !matches!(context, CompletionContext::ModuleExports { .. }))
         {
-            return vec![];
+            return CompletionList::default();
         }
 
         // A `.` is followed by a field, unless it's the end of a spread or of the `..` of a
@@ -499,7 +499,7 @@ impl Cache {
             && !matches!(context, CompletionContext::StructFields { .. })
             && !self.after_range(index)
         {
-            return vec![];
+            return CompletionList::default();
         }
 
         let partial = self.partial_identifier(index).unwrap_or_default();
@@ -641,15 +641,12 @@ impl Cache {
                 if let Some(score) = fuzzy_match(&partial, &name)
                     && self.completes_symbol(&subcontext, symbol, is_module)
                 {
-                    // A module has no type to show
-                    let detail = (!is_module).then(|| {
-                        let ty = self.ctx.symbol_type_in(scope, symbol);
-                        self.symbol_detail(scopes, symbol, ty)
-                    });
-                    let kind = self.symbol_kind(symbol);
-                    let documentation = self.documentation(Declaration::Symbol(symbol));
-                    let item =
-                        documented(create_completion_item(name, kind, detail), documentation);
+                    let item = if is_module {
+                        Item::Module(symbol)
+                    } else {
+                        Item::Value(symbol)
+                    };
+                    let item = self.module_completion(scopes, scope, name, item);
                     scored_items.push((score, item));
                 }
             }
@@ -664,11 +661,8 @@ impl Cache {
                 }
 
                 if let Some(score) = fuzzy_match(&partial, &name) {
-                    let type_name = self.inner_type(ty).map(|ty| self.type_name(scopes, ty));
-                    let kind = self.type_kind(ty);
-                    let documentation = self.documentation(Declaration::Type(ty));
-                    let item = create_completion_item(name, Some(kind), type_name);
-                    scored_items.push((score, documented(item, documentation)));
+                    let item = self.module_completion(scopes, scope, name, Item::Type(ty));
+                    scored_items.push((score, item));
                 }
             }
         }
@@ -769,7 +763,44 @@ impl Cache {
         {
             items.extend(self.auto_imports(scopes, index, &partial, &context));
         }
-        items
+        // Clients filtering a complete list locally would never request the imports
+        // that become available on the first keystroke.
+        let is_incomplete = partial.is_empty()
+            && matches!(
+                context,
+                CompletionContext::Expression | CompletionContext::Type
+            );
+        CompletionList {
+            is_incomplete,
+            items,
+        }
+    }
+
+    fn module_completion(
+        &mut self,
+        scopes: &Scopes,
+        scope: ScopeId,
+        name: String,
+        item: Item,
+    ) -> CompletionItem {
+        let (kind, detail) = match item {
+            Item::Type(ty) => (
+                Some(self.type_kind(ty)),
+                self.inner_type(ty).map(|ty| self.type_name(scopes, ty)),
+            ),
+            Item::Module(symbol) => (self.symbol_kind(symbol), None),
+            Item::Value(symbol) => {
+                let ty = self.ctx.symbol_type_in(scope, symbol);
+                (
+                    self.symbol_kind(symbol),
+                    Some(self.symbol_detail(scopes, symbol, ty)),
+                )
+            }
+        };
+        documented(
+            create_completion_item(name, kind, detail),
+            self.documentation(item.into()),
+        )
     }
 
     /// The documentation of a declaration, or of the one that references to it are shown as.

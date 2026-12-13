@@ -1,4 +1,4 @@
-use tower_lsp_server::ls_types::{CompletionItem, CompletionItemKind};
+use tower_lsp_server::ls_types::{CompletionItem, CompletionItemKind, CompletionResponse};
 
 use super::{TestProject, apply_edits};
 
@@ -165,10 +165,48 @@ fn same_spelling_in_multiple_namespaces() {
 #[test]
 fn local_before_fuzzy_import() {
     let project = TestProject::new(&[
-        ("main.rue", "fn main(tce: Int) -> Int { tce$0 }"),
+        ("main.rue", "fn main(my_twice: Int) -> Int { twi$0 }"),
         ("math.rue", MATH),
     ]);
     let items = project.completion_items().unwrap();
-    assert_eq!(items.first().unwrap().label, "tce");
+    assert_eq!(items.first().unwrap().label, "my_twice");
     assert_eq!(paths(&project), ["math::twice"]);
+}
+
+#[test]
+fn refresh_after_empty_prefix() {
+    let project = TestProject::new(&[("main.rue", "fn main() -> Int { $0 }"), ("math.rue", MATH)]);
+    assert!(
+        matches!(project.completion_response(), Some(CompletionResponse::List(list)) if list.is_incomplete)
+    );
+}
+
+#[test]
+fn ambiguous_glob_reexports() {
+    let project = TestProject::new(&[(
+        "main.rue",
+        r"
+mod both {
+    mod a { export const VALUE: Int = 1; export mod nested { export const VALUE_A: Int = 1; } }
+    mod b { export const VALUE: Int = 2; export mod nested { export const VALUE_B: Int = 2; } }
+    export a::*;
+    export b::*;
+}
+fn main() -> Int { VAL$0 }
+",
+    )]);
+    assert!(paths(&project).is_empty());
+}
+
+#[test]
+fn module_import() {
+    let source = "fn main(x: typ$0::Amount) -> Int { x }";
+    let project = TestProject::new(&[
+        ("main.rue", source),
+        ("lib/types.rue", "export type Amount = Int;"),
+    ]);
+    assert_eq!(
+        accept(&project, source, "typ"),
+        "import lib::types;\nfn main(x: types::Amount) -> Int { x }"
+    );
 }

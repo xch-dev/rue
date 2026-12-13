@@ -4,12 +4,12 @@ use indexmap::IndexMap;
 use rowan::TextSize;
 use rue_ast::{AstModuleItem, AstNode, AstPathSegment};
 use rue_compiler::CompletionContext;
-use rue_hir::{Declaration, Item, Namespace, ScopeId, Symbol, SymbolId};
+use rue_hir::{Item, Namespace, ScopeId, Symbol, SymbolId};
 use rue_parser::SyntaxKind;
 use tower_lsp_server::ls_types::{CompletionItem, TextEdit};
 
 use super::rename::is_identifier;
-use super::{Cache, Scopes, create_completion_item, documented, fuzzy_match};
+use super::{Cache, Scopes, fuzzy_match};
 use crate::position::source_range;
 
 struct ImportSite {
@@ -100,7 +100,7 @@ impl Cache {
         for &scope in &scopes.0 {
             for (name, item) in self.ctx.scope(scope).items(Namespace::Module) {
                 if roots.insert(name.clone())
-                    && !self.ctx.is_error_item(item)
+                    && self.importable(scope, item)
                     && is_identifier(&name)
                 {
                     queue.push_back((item.symbol().unwrap(), name, false));
@@ -139,7 +139,7 @@ impl Cache {
                 };
                 for (name, item) in items {
                     if let Item::Module(child) = item
-                        && !self.ctx.is_error_item(item)
+                        && self.importable(scope, item)
                         && is_identifier(&name)
                     {
                         queue.push_back((child, format!("{path}::{name}"), false));
@@ -153,7 +153,7 @@ impl Cache {
                 };
                 if !is_identifier(&name)
                     || items.iter().any(|&item| {
-                        self.ctx.is_error_item(item)
+                        !self.importable(scope, item)
                             || item == Item::Module(site.module)
                             || self
                                 .ctx
@@ -163,15 +163,24 @@ impl Cache {
                 {
                     continue;
                 }
-                let Some((item, mut completion)) = items.into_iter().find_map(|item| {
-                    self.import_completion(scopes, context, scope, &name, item)
-                        .map(|c| (item, c))
+                let Some(item) = items.into_iter().find(|&item| match item {
+                    Item::Value(symbol) => self.completes_symbol(context, symbol, false),
+                    Item::Module(symbol) => self.completes_symbol(context, symbol, true),
+                    Item::Type(ty) => {
+                        let context = if matches!(context, CompletionContext::StructFields { .. }) {
+                            &CompletionContext::Expression
+                        } else {
+                            context
+                        };
+                        self.completes_type(context, ty, &name, &HashSet::new())
+                    }
                 }) else {
                     continue;
                 };
                 if !offered.insert((name.clone(), item)) {
                     continue;
                 }
+                let mut completion = self.module_completion(scopes, scope, name.clone(), item);
                 let import = format!("{path}::{name}");
                 completion.label_details.as_mut().unwrap().description = Some(import.clone());
                 completion.detail = Some(format!("import {import}"));
@@ -186,46 +195,8 @@ impl Cache {
         results.into_iter().map(|(_, item)| item).collect()
     }
 
-    fn import_completion(
-        &mut self,
-        scopes: &Scopes,
-        context: &CompletionContext,
-        scope: ScopeId,
-        name: &str,
-        item: Item,
-    ) -> Option<CompletionItem> {
-        let (kind, detail) = match item {
-            Item::Type(ty)
-                if self.completes_type(
-                    if matches!(context, CompletionContext::StructFields { .. }) {
-                        &CompletionContext::Expression
-                    } else {
-                        context
-                    },
-                    ty,
-                    name,
-                    &HashSet::new(),
-                ) =>
-            {
-                (
-                    Some(self.type_kind(ty)),
-                    self.inner_type(ty).map(|ty| self.type_name(scopes, ty)),
-                )
-            }
-            Item::Module(symbol) | Item::Value(symbol)
-                if self.completes_symbol(context, symbol, matches!(item, Item::Module(_))) =>
-            {
-                let detail = matches!(item, Item::Value(_)).then(|| {
-                    let ty = self.ctx.symbol_type_in(scope, symbol);
-                    self.symbol_detail(scopes, symbol, ty)
-                });
-                (self.symbol_kind(symbol), detail)
-            }
-            _ => return None,
-        };
-        Some(documented(
-            create_completion_item(name.to_string(), kind, detail),
-            self.documentation(Declaration::from(item)),
-        ))
+    fn importable(&self, scope: ScopeId, item: Item) -> bool {
+        let via = self.ctx.scope(scope).item_import(item);
+        !self.ctx.is_error_item(item) && !self.ctx.is_ambiguous_import(via, item.into())
     }
 }
