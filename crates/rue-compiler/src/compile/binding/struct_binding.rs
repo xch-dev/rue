@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use log::debug;
 use rue_ast::{AstNode, AstStructBinding};
 use rue_diagnostic::{DiagnosticKind, SpreadTarget};
@@ -20,7 +18,7 @@ pub fn create_struct_binding(
         .with_reference(SymbolPath::new(symbol, vec![]));
 
     let container = field_container(ctx, ty);
-    let mut specified_fields = HashSet::new();
+    let mut specified_fields = Vec::new();
 
     let len = struct_binding.fields().count();
 
@@ -51,7 +49,7 @@ pub fn create_struct_binding(
             continue;
         }
 
-        specified_fields.insert(name.text().to_string());
+        specified_fields.push(name.text().to_string());
 
         let value = match compile_field(ctx, reference.clone(), &Field::Named(name.text())) {
             FieldResult::Value(value) => value,

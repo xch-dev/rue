@@ -1730,3 +1730,87 @@ fn test_complete_nothing_for_for_binding_names() {
         assert_eq!(project.completions(), "<none>\n", "{source}");
     }
 }
+
+#[test]
+fn test_complete_struct_initializer_field_being_written() {
+    check(
+        r#"
+struct Coin {
+    parent: Int,
+    amount: Int,
+    parent_amount: Int,
+}
+
+fn main() -> Coin {
+    Coin { parent$0 }
+}
+"#,
+        expect![[r#"
+            parent [Field] Int
+            parent_amount [Field] Int
+        "#]],
+    );
+}
+
+#[test]
+fn test_complete_struct_initializer_field_cursor_inside_name() {
+    check(
+        r#"
+struct Coin {
+    parent: Int,
+    amount: Int,
+    parent_amount: Int,
+}
+
+fn main() -> Coin {
+    Coin { amount: 1, par$0ent }
+}
+"#,
+        expect![[r#"
+            parent [Field] Int
+            parent_amount [Field] Int
+        "#]],
+    );
+}
+
+#[test]
+fn test_complete_struct_initializer_field_written_twice() {
+    check(
+        r#"
+struct Coin {
+    parent: Int,
+    amount: Int,
+    parent_amount: Int,
+}
+
+fn main() -> Coin {
+    Coin { parent: 1, parent$0 }
+}
+"#,
+        expect![[r#"
+            parent_amount [Field] Int
+        "#]],
+    );
+}
+
+#[test]
+fn test_complete_let_binding_field_being_written() {
+    check(
+        r#"
+struct Coin {
+    parent: Int,
+    amount: Int,
+    parent_amount: Int,
+}
+
+fn main(coin: Coin) -> Int {
+    let { amount$0 } = coin;
+    0
+}
+"#,
+        expect![[r#"
+            amount [Field] Int
+            parent_amount [Field] Int
+        "#]],
+    );
+}

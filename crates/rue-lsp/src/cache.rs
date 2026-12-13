@@ -456,6 +456,15 @@ impl Cache {
         })
     }
 
+    /// The identifier that the cursor is in or at the end of.
+    fn identifier_at(&self, index: usize) -> Option<String> {
+        let offset = TextSize::from(index as u32);
+
+        self.tokens_at(offset)
+            .find(|token| token.kind() == SyntaxKind::Ident)
+            .map(|token| token.text().to_string())
+    }
+
     fn partial_identifier(&self, index: usize) -> Option<String> {
         let mut source = self.source.text[..index].to_string();
         let mut ident = String::new();
@@ -511,9 +520,20 @@ impl Cache {
 
         if let CompletionContext::StructFields {
             ty,
-            specified_fields,
+            mut specified_fields,
         } = context.clone()
         {
+            // The field that the cursor is in is still being written, so it's still completed,
+            // rather than only the other fields that match its name, which would replace it when
+            // the completion is accepted. Only one of its names is removed, so a field that's
+            // also written somewhere else is still left out.
+            if let Some(fields) = &mut specified_fields
+                && let Some(name) = self.identifier_at(index)
+                && let Some(position) = fields.iter().position(|field| *field == name)
+            {
+                fields.swap_remove(position);
+            }
+
             let semantic = rue_types::unwrap_semantic(self.ctx.types_mut(), ty, true);
 
             let mut fields = IndexMap::new();
