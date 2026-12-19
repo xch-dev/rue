@@ -30,8 +30,8 @@ pub struct ExplainArgs {
     debug_metadata: Option<PathBuf>,
     /// Read the program with the operators of mainnet after hard fork 2, where opcodes 64 and 65
     /// are `secp256k1_verify` and `secp256r1_verify`. This is on if `hard_fork_2 = true` in the
-    /// `Rue.toml` of the project it's run inside of (found from the current directory or its
-    /// parents)
+    /// `Rue.toml` of the project that the program file is in, or for a program that isn't a file,
+    /// that it's run inside of (found from the directory or its parents)
     #[clap(long)]
     hard_fork_2: bool,
 }
@@ -41,15 +41,23 @@ pub fn explain(args: &ExplainArgs) -> Result<String> {
 }
 
 /// Explains the program like [`explain`], with the operators of hard fork 2 if that's asked for,
-/// or the project the directory is in is compiled for it.
+/// or the project that the program file is in (or for a program that isn't a file, the directory
+/// is in) is compiled for it.
 pub fn explain_in(args: &ExplainArgs, dir: &Path) -> Result<String> {
-    let hard_fork_2 = args.hard_fork_2
-        || find_project(dir, true)?.is_some_and(|project| project.options.hard_fork_2);
+    let file = dir.join(&args.program);
+    let is_file = file.is_file();
 
-    let (text, hex, sidecar_path) = if Path::new(&args.program).is_file() {
-        let text = fs::read_to_string(&args.program)
-            .with_context(|| format!("Couldn't read {}", args.program))?;
-        let default_sidecar = debug_metadata_path(&args.program);
+    let project_dir = match file.parent() {
+        Some(parent) if is_file => parent,
+        _ => dir,
+    };
+    let hard_fork_2 = args.hard_fork_2
+        || find_project(project_dir, true)?.is_some_and(|project| project.options.hard_fork_2);
+
+    let (text, hex, sidecar_path) = if is_file {
+        let text =
+            fs::read_to_string(&file).with_context(|| format!("Couldn't read {}", args.program))?;
+        let default_sidecar = debug_metadata_path(&file.to_string_lossy());
         let sidecar = args.debug_metadata.clone().or_else(|| {
             let default_sidecar = PathBuf::from(default_sidecar);
             default_sidecar.is_file().then_some(default_sidecar)

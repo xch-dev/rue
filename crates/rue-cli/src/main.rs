@@ -1911,6 +1911,15 @@ mod tests {
             after
         );
 
+        // A program file is read as the project it's in is compiled, wherever it's explained from
+        let file = project.path.join("program.clvm");
+        fs::write(&file, "(64 2 5 11)\n").unwrap();
+        let elsewhere = TempProject::new("explain-elsewhere", "fn main() -> Int {\n    1\n}\n");
+        assert_eq!(
+            crate::explain_in(&parse(&[file.to_str().unwrap()]), &elsewhere.path).unwrap(),
+            after
+        );
+
         // Explaining doesn't run the program, so other parts of the target don't matter, and
         // don't conflict with the flag
         fs::write(
