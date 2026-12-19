@@ -1890,6 +1890,10 @@ mod tests {
         let raw = run_explain(&["(0x13d61f00 2 5 . 11)", "--hard-fork-2"]).unwrap();
         assert!(raw.contains("clvm!((332799744 2 5 . 11))"), "{raw}");
 
+        // CLVM text is read with the keywords of the target too
+        let raw = run_explain(&["(secp256k1_verify 2 5 . 11)", "--hard-fork-2"]).unwrap();
+        assert!(raw.contains("clvm!((secp256k1_verify 2 5 . 11))"), "{raw}");
+
         // `sha256tree` and `keccak256` only run after hard fork 2, and are unknown operators
         // before it
         for (program, name) in [("(63 1)", "sha256tree"), ("(62 1)", "keccak256")] {

@@ -391,6 +391,18 @@ fn deeply_nested_expressions() {
 }
 
 #[test]
+fn wide_expressions_are_shown_in_full() {
+    // Only how deeply expressions are nested is limited, not how many there are
+    let operands = "(* 2 5) ".repeat(200);
+    let mut allocator = Allocator::new();
+    let ptr = assemble(&mut allocator, &format!("(+ {operands})")).unwrap();
+    let bytes = node_to_bytes(&allocator, ptr).unwrap();
+    let rendered = Explanation::new(&bytes, None).unwrap().render();
+    assert!(!rendered.contains("nested too deeply"), "{rendered}");
+    assert_eq!(rendered.matches("solution@2 * solution@5").count(), 200);
+}
+
+#[test]
 fn function_passed_as_different_hidden_values() {
     // `apply` is passed `add` once and `mul` once, so there's a version of it for each, and the
     // `add` it runs with 99 isn't the `add` that's called directly with 10
@@ -1645,9 +1657,31 @@ fn deeply_nested_parameter_trees() {
 fn code_in_bodies_nested_too_deeply_is_named_as_it_is() {
     // `g` runs the `add` it's passed with 20, deep inside of `if`s that aren't shown, so the
     // comment that names `add` is for the version that knows nothing, not for the one for 10
+    code_nested_too_deeply_is_named_as_it_is(
+        70,
+        |g| format!("(a (i 5 (q . {g}) (q . 5)) 1)"),
+        "... // nested too deeply to show",
+    );
+}
+
+#[test]
+fn code_in_expressions_nested_too_deeply_is_named_as_it_is() {
+    // The same, deep inside of an expression in a line
+    code_nested_too_deeply_is_named_as_it_is(
+        140,
+        |g| format!("(+ 5 {g})"),
+        "/* nested too deeply to show */",
+    );
+}
+
+fn code_nested_too_deeply_is_named_as_it_is(
+    depth: usize,
+    nest: impl Fn(&str) -> String,
+    marker: &str,
+) {
     let mut g = "(a 2 (c (q . 20) (c 5 ())))".to_string();
-    for _ in 0..70 {
-        g = format!("(a (i 5 (q . {g}) (q . 5)) 1)");
+    for _ in 0..depth {
+        g = nest(&g);
     }
 
     let mut allocator = Allocator::new();
@@ -1672,10 +1706,7 @@ fn code_in_bodies_nested_too_deeply_is_named_as_it_is() {
     let explanation = Explanation::new(&bytes, Some(&metadata)).unwrap();
     let rendered = explanation.render();
 
-    assert!(
-        rendered.contains("... // nested too deeply to show"),
-        "{rendered}"
-    );
+    assert!(rendered.contains(marker), "{rendered}");
     assert!(
         rendered.contains("fn add(x) {\n    env@2 + x\n}"),
         "{rendered}"
