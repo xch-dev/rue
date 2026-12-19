@@ -54,6 +54,7 @@ use rue_hir::{
 use rue_lir::ClvmOp;
 use rue_types::{Check, Type};
 
+use super::hard_fork::{TreeHashFunction, tree_hash_function};
 use crate::{LintContext, LintInput};
 
 pub(crate) const LINTS: &[Lint] = &[Lint::UncheckedInput];
@@ -951,9 +952,50 @@ impl<'c, 'a, 'i> Analysis<'c, 'a, 'i> {
             | Hir::Bool(_)
             | Hir::InfinityG1
             | Hir::InfinityG2 => Flow::default(),
-            // Everything else computes a new value from its operands, without checking a length
-            Hir::Unary(..)
-            | Hir::Binary(..)
+            // Everything else computes a new value from its operands, without checking a length.
+            // The operators are listed, so that a new one has to be sorted into a check, a hash or
+            // this. Only the list builtins make a `ClvmOp`, whose checks are above.
+            Hir::Unary(
+                UnaryOp::Listp
+                | UnaryOp::Strlen
+                | UnaryOp::Not
+                | UnaryOp::Plus
+                | UnaryOp::Neg
+                | UnaryOp::BitwiseNot
+                | UnaryOp::Sha256
+                | UnaryOp::Sha256Inline
+                | UnaryOp::Keccak256
+                | UnaryOp::Keccak256Inline
+                | UnaryOp::PubkeyForExp,
+                _,
+            )
+            | Hir::Binary(
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Mod
+                | BinaryOp::Divmod
+                | BinaryOp::Gt
+                | BinaryOp::Lt
+                | BinaryOp::Gte
+                | BinaryOp::Lte
+                | BinaryOp::GtBytes
+                | BinaryOp::LtBytes
+                | BinaryOp::GteBytes
+                | BinaryOp::LteBytes
+                | BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::All
+                | BinaryOp::Any
+                | BinaryOp::BitwiseAnd
+                | BinaryOp::BitwiseOr
+                | BinaryOp::BitwiseXor
+                | BinaryOp::LeftArithmeticShift
+                | BinaryOp::RightArithmeticShift
+                | BinaryOp::RightLogicalShift,
+                ..,
+            )
             | Hir::Substr(..)
             | Hir::G1Map(..)
             | Hir::G2Map(..)
@@ -1302,12 +1344,7 @@ impl<'c, 'a, 'i> Analysis<'c, 'a, 'i> {
         };
 
         // The standard library's `tree_hash` is where conditions are hashed instead of output
-        if is_std(function.name.as_ref())
-            && function
-                .name
-                .as_ref()
-                .is_some_and(|name| name.text() == "tree_hash")
-        {
+        if tree_hash_function(&function) == Some(TreeHashFunction::TreeHash) {
             if let Some(arg) = args.first() {
                 self.hash(hir, arg);
             }
