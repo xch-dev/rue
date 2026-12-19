@@ -26,9 +26,9 @@ impl fmt::Display for SpreadTarget {
 
 #[derive(Debug, Clone, Error)]
 pub enum DiagnosticKind {
-    // NOTE: append new variants at the END of this enum. Every kind has a stable code (see
-    // `code` below) assigned in declaration order and pinned by a test, so inserting a variant
-    // in the middle would renumber the codes of every later kind.
+    // NOTE: append new variants at the END of this enum, and never delete one or reuse its code.
+    // Every kind has a stable code (see `code` below) assigned in declaration order and pinned
+    // by a test.
     /// A diagnostic reported by a lint, whose severity depends on the lint's configured level.
     #[error("{message}")]
     Lint { lint: Lint, message: String },
@@ -1198,5 +1198,68 @@ mod tests {
             DiagnosticKind::ALL.len(),
             "a variant isn't in `ALL`"
         );
+
+        // Lint names are codes too, so pin them: a lint's name is what its diagnostics report as
+        // their `code`
+        let lint_names: &[&str] = &[
+            "unused_function",
+            "unused_constant",
+            "unused_binding",
+            "unused_parameter",
+            "unused_struct",
+            "unused_type_alias",
+            "unused_enum",
+            "unused_generic_type",
+            "unused_import",
+            "unused_value",
+            "unused_struct_field",
+            "unused_struct_spread",
+            "unused_export",
+            "empty_generics",
+            "unnecessary_cast",
+            "unnecessary_guard",
+            "indistinguishable_guard",
+            "unnecessary_plus",
+            "unnecessary_return",
+            "constant_condition",
+            "double_negation",
+            "unreachable_code",
+            "inline_if_may_raise",
+            "inline_match_may_raise",
+            "bool_operator_may_raise",
+            "inline_value_may_fail",
+            "self_comparison",
+            "identical_branches",
+            "duplicate_condition",
+            "unreachable_match_arm",
+            "indistinguishable_match_arm",
+            "redundant_union_member",
+            "indistinguishable_union_member",
+            "imprecise_narrowing",
+            "bool_comparison",
+            "needless_bool",
+            "negated_condition",
+            "collapsible_if",
+            "manual_assert",
+            "needless_let_return",
+            "redundant_field_names",
+            "redundant_match_arm_as",
+            "unnecessary_parens",
+            "naming_convention",
+            "shadowed_binding",
+            "prelude_over_enclosing_item",
+            "debug_statement",
+            "missing_docs",
+            "unconditional_recursion",
+            "needless_keccak256_verify",
+            "manual_sha256tree",
+            "bracketed_for",
+            "bytes_int_confusion",
+            "unknown_lint",
+            "unfulfilled_lint_expectation",
+        ];
+
+        let all_names: Vec<&str> = Lint::ALL.iter().map(|lint| lint.name()).collect();
+        assert_eq!(all_names, lint_names, "a lint's name changed");
     }
 }

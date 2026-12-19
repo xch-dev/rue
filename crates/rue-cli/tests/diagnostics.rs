@@ -438,6 +438,24 @@ fn debug_records_appear_while_the_test_runs() {
         "fn main() -> Int {\n    1\n}\n\nfn spin(n: Int) -> Int {\n    if n == 0 { 0 } else { spin(n + 1) }\n}\n\ntest fn slow() {\n    debug 42;\n    assert spin(1) == 0;\n}\n",
     );
 
+    // Run the binary once before measuring, so process startup (which can dominate a freshly
+    // linked binary) isn't counted against the record's arrival time
+    Command::new(RUE)
+        .arg("lints")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+
+    // Run the binary once before measuring, so process startup (which can dominate a freshly
+    // linked binary) isn't counted against the record's arrival time
+    Command::new(RUE)
+        .arg("lints")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+
     let start = Instant::now();
     let mut child = Command::new(RUE)
         .args(["test", "--format", "json", "--max-cost", "1000000000"])
@@ -459,4 +477,67 @@ fn debug_records_appear_while_the_test_runs() {
     // The failing test runs twice (once more for its trace), so a record that's held back until
     // the first run ends appears about halfway through
     assert!(first < total / 4, "{first:?} of {total:?}");
+}
+
+#[test]
+fn unreachable_code_regressions_are_covered() {
+    // Code before a diverging statement is reachable and must not be reported, and no suggestion
+    // may have an inverted range (which panicked `apply_edits`)
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), "fn main() -> Int {\n    1\n    return 2;\n}\n");
+    let output = run(dir.path(), &["build", "--format", "json"]);
+    let diagnostics = json_lines(&output);
+    assert!(
+        diagnostics.iter().all(|d| d["code"] != "unreachable_code"),
+        "stderr: {}",
+        stderr(&output)
+    );
+
+    // Genuine unreachable code is still reported, with a note that has a location and a
+    // suggestion whose range is ordered
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), "fn main() -> Int {\n    return 2;\n    1\n}\n");
+    let output = run(dir.path(), &["build", "--format", "json"]);
+    let diagnostics = json_lines(&output);
+    let unreachable = diagnostics
+        .iter()
+        .find(|d| d["code"] == "unreachable_code")
+        .expect("unreachable_code record");
+    let note = &unreachable["notes"][0];
+    assert!(
+        note["location"]["file"].is_string(),
+        "note has a location: {unreachable}"
+    );
+    assert!(note["location"]["range"]["start"].is_array());
+    for suggestion in unreachable["suggestions"].as_array().unwrap() {
+        for edit in suggestion["edits"].as_array().unwrap() {
+            let range = &edit["range"];
+            // A range is ordered if (start line, start col) <= (end line, end col)
+            let to_pair = |v: &serde_json::Value| (v[0].as_u64().unwrap(), v[1].as_u64().unwrap());
+            assert!(
+                to_pair(&range["start"]) <= to_pair(&range["end"]),
+                "inverted edit range: {edit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn lowering_too_deep_is_a_json_diagnostic() {
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), OK_SOURCE);
+    let stress = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/stress/lowering_too_deep.rue"
+    );
+    let output = run(dir.path(), &["build", "--format", "json", stress]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let diagnostics = json_lines(&output);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d["code"] == "E0112" && d["type"] == "diagnostic"),
+        "stderr: {}",
+        stderr(&output)
+    );
 }

@@ -110,8 +110,8 @@ pub enum OutputFormat {
     /// Colored text for people.
     #[default]
     Human,
-    /// One JSON object per diagnostic, for agents and other tools (see
-    /// [`rue_diagnostic::JsonDiagnostic`]).
+    /// One JSON object per line on stderr, for agents and other tools: `diagnostic`,
+    /// `test_failure`, `debug` and `error` records, each with a `type` field.
     Json,
 }
 
