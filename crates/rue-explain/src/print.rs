@@ -1,7 +1,7 @@
 //! Renders the [IR](crate::ir) as Rue-like pseudocode, with the source location of each line.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
@@ -28,6 +28,10 @@ const MAX_WIDTH: usize = 100;
 /// How deeply blocks are nested at most before the rest isn't shown, which keeps a pathological
 /// program from producing output that's quadratic (or worse) in its size.
 const MAX_NESTING: usize = 64;
+
+/// How deeply expressions are nested in a line at most before the rest isn't shown, which keeps
+/// printing a pathological program from taking time quadratic in its size.
+const MAX_EXPR_DEPTH: usize = 128;
 
 /// How many times a line is wrapped inside of itself at most, which keeps wrapping a deeply nested
 /// line from taking quadratic time.
@@ -190,6 +194,7 @@ fn printer<'a>(
         record,
         in_comment: false,
         depth: 0,
+        expr_depth: Cell::new(0),
         lines,
     }
 }
@@ -359,6 +364,8 @@ struct Printer<'a> {
     in_comment: bool,
     /// How deeply the lines are nested in blocks inside of expressions.
     depth: usize,
+    /// How deeply the expression that's being rendered is nested in the line it's on.
+    expr_depth: Cell<usize>,
     lines: &'a mut Vec<Line>,
 }
 
@@ -440,18 +447,7 @@ impl Printer<'_> {
     /// The statements of the block, then its value, each on lines of its own.
     fn block(&mut self, indent: usize, block: &Block) {
         if self.depth + indent > MAX_NESTING {
-            // Code that isn't shown could use the code in the known values in any way, so their
-            // comments name it as it is
-            if let Some(record) = self.record {
-                let mut record = record.borrow_mut();
-                for known in &self.function.known {
-                    if let Some(&id) = self.explanation.function_of.get(&known.value) {
-                        record
-                            .functions
-                            .push(self.explanation.functions[id].generic);
-                    }
-                }
-            }
+            self.hide();
             self.line(indent, "... // nested too deeply to show", None);
             return;
         }
@@ -486,6 +482,21 @@ impl Printer<'_> {
         }
 
         self.tail(indent, &block.value);
+    }
+
+    /// Records that some of the function's code isn't shown. That code could use the code in the
+    /// known values in any way, so their comments name it as it is.
+    fn hide(&self) {
+        if let Some(record) = self.record {
+            let mut record = record.borrow_mut();
+            for known in &self.function.known {
+                if let Some(&id) = self.explanation.function_of.get(&known.value) {
+                    record
+                        .functions
+                        .push(self.explanation.functions[id].generic);
+                }
+            }
+        }
     }
 
     fn tail(&mut self, indent: usize, value: &Expr) {
@@ -536,7 +547,14 @@ impl Printer<'_> {
     /// An expression as text, which can span several lines (for a block inside of it). It's in
     /// parentheses if it binds more loosely than `min`.
     fn expr(&self, expr: &Expr, min: u8) -> String {
+        let depth = self.expr_depth.get();
+        if depth >= MAX_EXPR_DEPTH {
+            self.hide();
+            return "...".to_string();
+        }
+        self.expr_depth.set(depth + 1);
         let (text, prec) = grow_stack(|| self.expr_prec(expr));
+        self.expr_depth.set(depth);
         if prec < min {
             format!("({text})")
         } else {
@@ -586,6 +604,7 @@ impl Printer<'_> {
             record: self.record,
             in_comment: self.in_comment,
             depth: self.depth + 1,
+            expr_depth: Cell::new(self.expr_depth.get()),
             lines: &mut lines,
         };
 

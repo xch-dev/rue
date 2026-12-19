@@ -352,6 +352,37 @@ fn deeply_nested_programs() {
 }
 
 #[test]
+fn deeply_nested_expressions() {
+    // `(i 2 (i 2 ... 1) (q . 1))` and `(+ 2 (+ 2 ... 1))`, which are expressions nested in a line
+    // rather than blocks. Showing all of them would take time quadratic in the depth, so the rest
+    // is cut off
+    let depth = 20_000;
+    let selects = format!(
+        "{}01{}",
+        "ff03ff02ff".repeat(depth),
+        "ffff0101ff0180".repeat(depth)
+    );
+    let adds = format!("{}01{}", "ff10ff02ff".repeat(depth), "80".repeat(depth));
+
+    for (hex, operator) in [(selects, "select("), (adds, "+ ")] {
+        let mut allocator = Allocator::new();
+        let bytes = hex::decode(hex).unwrap();
+        let ptr = clvmr::serde::node_from_bytes(&mut allocator, &bytes).unwrap();
+        let explanation = Explanation::new(&bytes, None).unwrap();
+        assert_eq!(explanation.uncovered(), 0);
+        verify(&mut allocator, &explanation, ptr, NodePtr::NIL).unwrap();
+
+        let rendered = explanation.render();
+        assert!(rendered.contains("..."), "{rendered}");
+        let shown = rendered.matches(operator).count();
+        assert!(
+            (1..=200).contains(&shown),
+            "{operator} is shown {shown} times"
+        );
+    }
+}
+
+#[test]
 fn function_passed_as_different_hidden_values() {
     // `apply` is passed `add` once and `mul` once, so there's a version of it for each, and the
     // `add` it runs with 99 isn't the `add` that's called directly with 10
