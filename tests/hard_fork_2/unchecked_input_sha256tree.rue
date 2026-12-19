@@ -1,0 +1,16 @@
+// Compiled with `hard_fork_2`, where the `sha256tree` operator hashes conditions instead of
+// outputting them, like the standard library's `tree_hash` (see
+// `tests/warnings/unchecked_input_deferred.rue`)
+
+fn main(new_owner: Bytes32, checked_owner: Bytes, output_owner: Bytes32) -> List<Condition> {
+    assert checked_owner is Bytes32;
+
+    let payout = sha256tree((1, [CreateCoin { puzzle_hash: new_owner, amount: 1 }]));
+    let checked = sha256tree((1, [CreateCoin { puzzle_hash: checked_owner, amount: 1 }]));
+
+    [
+        CreateCoin { puzzle_hash: payout, amount: 1 },
+        CreateCoin { puzzle_hash: checked, amount: 1 },
+        CreateCoin { puzzle_hash: output_owner, amount: 1 },
+    ]
+}
