@@ -52,6 +52,11 @@ pub(crate) struct Node {
     pub function: Option<usize>,
 }
 
+/// The opcodes that have keywords before hard fork 2 but that clvmr only runs after it
+/// (`keccak256` and `sha256tree`). Before it, they're unknown operators, which fail in the mempool
+/// and give nil in blocks.
+const HARD_FORK_2_ONLY: &[&[u8]] = &[&[0x3e], &[0x3f]];
+
 /// A program, along with the tables of its debug metadata (which are empty without it).
 #[derive(Debug)]
 pub(crate) struct Program {
@@ -188,9 +193,17 @@ impl Program {
         })
     }
 
-    /// The keyword of the atom, if it's an operator of the program's ruleset.
+    /// The keyword of the atom, if it's an operator that clvmr runs in the program's ruleset.
     pub(crate) fn operator_name(&self, atom: &[u8]) -> Option<&'static str> {
-        operator_name_for(atom, self.hard_fork_2)
+        if self.hard_fork_2 {
+            // The four byte secp opcodes still run after hard fork 2, though their keywords stand
+            // for the one byte opcodes then
+            operator_name_for(atom, true).or_else(|| operator_name_for(atom, false))
+        } else if HARD_FORK_2_ONLY.contains(&atom) {
+            None
+        } else {
+            operator_name_for(atom, false)
+        }
     }
 
     pub(crate) fn kind(&self, node: NodeId) -> &NodeKind {

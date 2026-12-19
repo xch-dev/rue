@@ -1870,8 +1870,8 @@ mod tests {
         };
         let verify = "secp256k1_verify(solution@2, solution@5, solution@11)";
 
-        // Opcode 64 is only `secp256k1_verify` after hard fork 2, and the keyword stands for it
-        // then, so the four byte opcode is shown as a number
+        // Opcode 64 is only `secp256k1_verify` after hard fork 2. The four byte opcode still runs
+        // then too, but the keyword stands for opcode 64, so it's written as a number in CLVM
         let before = run_explain(&["(64 2 5 11)"]).unwrap();
         assert!(before.contains("clvm!((64 2 5 11))"), "{before}");
         let after = run_explain(&["(64 2 5 11)", "--hard-fork-2"]).unwrap();
@@ -1880,16 +1880,24 @@ mod tests {
             run_explain(&["(secp256k1_verify 2 5 11)", "--hard-fork-2"]),
             Ok(after.clone())
         );
-        let four_bytes = run_explain(&["(0x13d61f00 2 5 11)", "--hard-fork-2"]).unwrap();
-        assert!(
-            four_bytes.contains("clvm!((332799744 2 5 11))"),
-            "{four_bytes}"
-        );
-        assert!(
-            run_explain(&["(0x13d61f00 2 5 11)"])
-                .unwrap()
-                .contains(verify)
-        );
+        for args in [
+            &["(0x13d61f00 2 5 11)"][..],
+            &["(0x13d61f00 2 5 11)", "--hard-fork-2"],
+        ] {
+            let four_bytes = run_explain(args).unwrap();
+            assert!(four_bytes.contains(verify), "{four_bytes}");
+        }
+        let raw = run_explain(&["(0x13d61f00 2 5 . 11)", "--hard-fork-2"]).unwrap();
+        assert!(raw.contains("clvm!((332799744 2 5 . 11))"), "{raw}");
+
+        // `sha256tree` and `keccak256` only run after hard fork 2, and are unknown operators
+        // before it
+        for (program, name) in [("(63 1)", "sha256tree"), ("(62 1)", "keccak256")] {
+            let before = run_explain(&[program]).unwrap();
+            assert!(before.contains("clvm!(("), "{before}");
+            let after = run_explain(&[program, "--hard-fork-2"]).unwrap();
+            assert!(after.contains(&format!("{name}(solution)")), "{after}");
+        }
 
         // A project with `hard_fork_2` on is explained with it
         let project = TempProject::new("explain-hard-fork-2", "fn main() -> Int {\n    1\n}\n");
