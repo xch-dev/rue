@@ -143,7 +143,7 @@ pub struct PrintMessage {
 }
 
 /// A callback that `debug` output is sent to as each `debug` statement runs.
-type Printer = Arc<dyn Fn(&PrintMessage)>;
+type Printer = Arc<dyn Fn(&PrintMessage) + Send + Sync>;
 
 pub struct DebugDialect {
     flags: ClvmFlags,
@@ -188,7 +188,7 @@ impl DebugDialect {
     /// Sets a custom printer for `debug` output, called as each `debug` statement runs, so the
     /// output appears live. When set, `stdout` is ignored.
     #[must_use]
-    pub fn with_printer(mut self, printer: impl Fn(&PrintMessage) + 'static) -> Self {
+    pub fn with_printer(mut self, printer: impl Fn(&PrintMessage) + Send + Sync + 'static) -> Self {
         self.printer = Some(Arc::new(printer));
         self
     }

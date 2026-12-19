@@ -386,3 +386,77 @@ fn lint_config_is_reported_before_early_exits_and_has_openable_paths() {
     assert!(err.contains("Warning[unknown_lint]"), "stderr: {err}");
     assert!(err.contains("doesn't exist"), "stderr: {err}");
 }
+
+#[test]
+fn manifest_path_opens_from_a_subdirectory() {
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), OK_SOURCE);
+    fs::write(
+        dir.path().join("Rue.toml"),
+        "[compiler]\nentrypoint = \"src\"\n\n[lints]\nnot_a_lint = \"warn\"\n",
+    )
+    .unwrap();
+
+    let cwd = dir.path().join("src");
+    let output = run(&cwd, &["build", "--format", "json"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let diagnostics = json_lines(&output);
+    let file = diagnostics[0]["file"].as_str().unwrap();
+    assert!(cwd.join(file).exists(), "can't open `{file}` from src/");
+}
+
+#[test]
+fn duplicate_export_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), OK_SOURCE);
+    fs::write(
+        dir.path().join("Rue.toml"),
+        "[compiler]\nentrypoint = \"src\"\ndist_dir = \"dist\"\n",
+    )
+    .unwrap();
+    for name in ["a", "b"] {
+        fs::create_dir(dir.path().join("src").join(name)).unwrap();
+        fs::write(dir.path().join("src").join(name).join("x.rue"), OK_SOURCE).unwrap();
+    }
+
+    let output = run(dir.path(), &["build", "--all", "--format", "json"]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    assert_eq!(json_lines(&output)[0]["type"], "error");
+}
+
+#[test]
+fn debug_records_appear_while_the_test_runs() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+        time::Instant,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    write_project(
+        dir.path(),
+        "fn main() -> Int {\n    1\n}\n\nfn spin(n: Int) -> Int {\n    if n == 0 { 0 } else { spin(n + 1) }\n}\n\ntest fn slow() {\n    debug 42;\n    assert spin(1) == 0;\n}\n",
+    );
+
+    let start = Instant::now();
+    let mut child = Command::new(RUE)
+        .args(["test", "--format", "json", "--max-cost", "1000000000"])
+        .current_dir(dir.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    let mut reader = BufReader::new(child.stderr.take().unwrap());
+    reader.read_line(&mut line).unwrap();
+    let first = start.elapsed();
+    std::io::copy(&mut reader, &mut std::io::sink()).unwrap();
+    child.wait().unwrap();
+    let total = start.elapsed();
+
+    let record: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(record["type"], "debug");
+    // The failing test runs twice (once more for its trace), so a record that's held back until
+    // the first run ends appears about halfway through
+    assert!(first < total / 4, "{first:?} of {total:?}");
+}
