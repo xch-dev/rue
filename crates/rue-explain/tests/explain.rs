@@ -11,7 +11,7 @@ use std::{
 
 use clvmr::{Allocator, run_program, serde::node_to_bytes};
 use expect_test::expect_file;
-use rue_clvm::assemble;
+use rue_clvm::assemble_for;
 use rue_compiler::{Compiler, FileTree, clvm_target, normalize_path};
 use rue_explain::Explanation;
 use rue_lir::DebugDialect;
@@ -22,6 +22,14 @@ const MAX_COST: u64 = 11_000_000_000;
 /// The programs that fail with every solution: by design, or (for `cat_v2`, whose paths
 /// rue-tests checks through its tests) because a solution that succeeds is hard to write.
 const ALWAYS_FAIL: &[&str] = &["recursion", "recursion_tabs", "const_main_value", "cat_v2"];
+
+/// The programs that are compiled for after hard fork 2, and explained with its operators.
+const HARD_FORK_2: &[&str] = &["hard_fork_2"];
+
+fn is_hard_fork_2(path: &Path) -> bool {
+    path.file_stem()
+        .is_some_and(|stem| HARD_FORK_2.iter().any(|name| stem == *name))
+}
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -67,7 +75,8 @@ fn explain(path: &Path, options: CompilerOptions) -> (Allocator, clvmr::NodePtr,
         .unwrap()
         .unwrap();
     let bytes = node_to_bytes(&allocator, program).unwrap();
-    let explanation = Explanation::new(&bytes, Some(&metadata)).unwrap();
+    let explanation =
+        Explanation::new_for(&bytes, Some(&metadata), clvm_target(&options).hard_fork_2).unwrap();
     (allocator, program, explanation)
 }
 
@@ -121,7 +130,7 @@ fn check_solutions(
         .filter_map(|line| line.trim().strip_prefix("// solution: "))
         .chain(extra_solutions(path).iter().copied())
     {
-        let env = assemble(allocator, solution).unwrap();
+        let env = assemble_for(allocator, solution, clvm_target(&options).hard_fork_2).unwrap();
         let expected = run_program(allocator, &dialect, program, env, MAX_COST);
         if let Err(error) = explanation.check(allocator, &dialect, &expected, env, MAX_COST) {
             panic!("{} with {solution}: {error}", path.display());
@@ -154,10 +163,12 @@ fn explanations() {
     for path in cases() {
         let mut snapshot = String::new();
 
-        for (build, options) in [
+        for (build, mut options) in [
             ("release", CompilerOptions::default()),
             ("debug", CompilerOptions::debug()),
         ] {
+            options.hard_fork_2 = is_hard_fork_2(&path);
+
             let (mut allocator, program, explanation) = explain(&path, options);
 
             assert_eq!(
