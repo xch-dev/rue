@@ -10,11 +10,10 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use clvmr::{Allocator, serde::node_to_bytes};
 use rue_clvm::assemble_for;
-use rue_compiler::clvm_target;
 use rue_explain::Explanation;
-use rue_options::{CompilerOptions, find_project};
+use rue_options::find_project;
 
-use crate::{TargetArgs, debug_metadata_path};
+use crate::debug_metadata_path;
 
 #[derive(Debug, Parser)]
 pub struct ExplainArgs {
@@ -29,23 +28,23 @@ pub struct ExplainArgs {
     /// nothing is named
     #[clap(long, value_name = "PATH")]
     debug_metadata: Option<PathBuf>,
-    /// The program is read with the operators of the target, which is also set by the `Rue.toml`
-    /// of the project it's run inside of (found from the current directory or its parents)
-    #[clap(flatten)]
-    target: TargetArgs,
+    /// Read the program with the operators of mainnet after hard fork 2, where opcodes 64 and 65
+    /// are `secp256k1_verify` and `secp256r1_verify`. This is on if `hard_fork_2 = true` in the
+    /// `Rue.toml` of the project it's run inside of (found from the current directory or its
+    /// parents)
+    #[clap(long)]
+    hard_fork_2: bool,
 }
 
 pub fn explain(args: &ExplainArgs) -> Result<String> {
     explain_in(args, &env::current_dir()?)
 }
 
-/// Explains the program like [`explain`], with the operators of the target that's asked for, or
-/// that the project the directory is in is compiled for.
+/// Explains the program like [`explain`], with the operators of hard fork 2 if that's asked for,
+/// or the project the directory is in is compiled for it.
 pub fn explain_in(args: &ExplainArgs, dir: &Path) -> Result<String> {
-    let mut options =
-        find_project(dir, true)?.map_or_else(CompilerOptions::debug, |project| project.options);
-    args.target.apply(&mut options)?;
-    let hard_fork_2 = clvm_target(&options).hard_fork_2;
+    let hard_fork_2 = args.hard_fork_2
+        || find_project(dir, true)?.is_some_and(|project| project.options.hard_fork_2);
 
     let (text, hex, sidecar_path) = if Path::new(&args.program).is_file() {
         let text = fs::read_to_string(&args.program)

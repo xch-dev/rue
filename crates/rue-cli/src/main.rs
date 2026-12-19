@@ -1902,6 +1902,23 @@ mod tests {
             crate::explain_in(&parse(&["(64 2 5 11)"]), &project.path).unwrap(),
             after
         );
+
+        // Explaining doesn't run the program, so other parts of the target don't matter, and
+        // don't conflict with the flag
+        fs::write(
+            project.path.join("Rue.toml"),
+            "[compiler]\noperand_limits = true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::explain_in(&parse(&["(64 2 5 11)"]), &project.path).unwrap(),
+            before
+        );
+        assert_eq!(
+            crate::explain_in(&parse(&["(64 2 5 11)", "--hard-fork-2"]), &project.path).unwrap(),
+            after
+        );
+        assert!(Command::try_parse_from(["rue", "explain", "()", "--operand-limits"]).is_err());
     }
 
     #[test]
