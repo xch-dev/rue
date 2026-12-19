@@ -15,7 +15,7 @@
 //!    id.
 //! 2. **Deferred conditions.** A value is put in a field of a condition that consensus checks the
 //!    length of (such as the puzzle hash of `CreateCoin`), but the condition is hashed with
-//!    `tree_hash` rather than output, as in a puzzle that a later spend runs. Consensus only checks
+//!    `tree_hash` or `sha256tree` rather than output, as in a puzzle that a later spend runs. Consensus only checks
 //!    the field once that spend outputs the condition, and then that spend fails instead of this
 //!    one.
 //!
@@ -869,6 +869,13 @@ impl<'c, 'a, 'i> Analysis<'c, 'a, 'i> {
             Hir::Binary(BinaryOp::G1Multiply | BinaryOp::G2Multiply, point, scalar) => {
                 self.checked_operands(&[point], always);
                 self.flow(scalar, always);
+                Flow::default()
+            }
+            // Like the standard library's `tree_hash`, the `sha256tree` operator hashes conditions
+            // instead of outputting them
+            Hir::Unary(UnaryOp::Sha256Tree, value) => {
+                let value = self.flow(value, always);
+                self.hash(hir, &value);
                 Flow::default()
             }
             Hir::Unary(UnaryOp::G1Negate | UnaryOp::G2Negate, point) => {
