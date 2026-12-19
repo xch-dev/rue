@@ -36,7 +36,7 @@ use trace::{Sidecars, run_with_trace};
 
 #[derive(Debug, Parser)]
 pub enum Command {
-    /// Create a new project, with a `Rue.toml` and a `main.rue`
+    /// Create a new project, with a `Rue.toml`, a `main.rue` and an `AGENTS.md`
     Init(InitArgs),
     /// Compile a file, or the project
     Build(BuildArgs),
@@ -48,11 +48,19 @@ pub enum Command {
     Fmt(FmtArgs),
     /// List every lint and lint group, along with each lint's default level
     Lints,
+    /// Print the cause and fix for an error code (such as `E0066`) or a lint name
+    Explain(ExplainArgs),
 }
 
 #[derive(Debug, Parser)]
 pub struct InitArgs {
     path: Option<String>,
+}
+
+#[derive(Debug, Parser)]
+pub struct ExplainArgs {
+    /// The error code, such as `E0066`, or a lint name
+    code: String,
 }
 
 #[derive(Debug, Parser)]
@@ -490,7 +498,83 @@ fn run(args: Command) -> Result<()> {
             lints();
             Ok(())
         }
+        Command::Explain(ref args) => explain(args),
     }
+}
+
+/// Prints the cause and fix for one error code or lint name, from the same source as
+/// `skills/rue/references/errors.md`.
+fn explain(args: &ExplainArgs) -> Result<()> {
+    let code = args.code.trim();
+
+    if let Some(lint) = Lint::ALL.iter().find(|lint| lint.name() == code) {
+        println!(
+            "{code} (lint, default level {}): {}",
+            lint.default_level(),
+            lint.description()
+        );
+
+        if let Some((bad, fixed)) = rue_diagnostic::lint_example(*lint) {
+            println!("Bad:   {bad}");
+            println!("Fixed: {fixed}");
+        }
+
+        return Ok(());
+    }
+
+    if let Some(group) = LintGroup::from_name(code) {
+        let lints = group
+            .lints()
+            .iter()
+            .map(|lint| format!("`{}`", lint.name()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "{code} (lint group): {}\nLints: {lints}",
+            group.description()
+        );
+        return Ok(());
+    }
+
+    for (_, kind) in DiagnosticKind::ALL {
+        if kind.code() == code {
+            println!("{code}: {}", rue_diagnostic::message_template(kind));
+
+            if let Some((cause, write)) = rue_diagnostic::explain(kind) {
+                println!("Cause: {cause}");
+                println!("Write: {write}");
+            } else {
+                println!(
+                    "(no further explanation; see skills/rue/references/errors.md in the rue repo)"
+                );
+            }
+
+            return Ok(());
+        }
+    }
+
+    // Suggest the closest codes, like the diagnostics themselves do
+    let codes: Vec<String> = DiagnosticKind::ALL
+        .iter()
+        .map(|(_, kind)| kind.code().to_string())
+        .chain(Lint::ALL.iter().map(|lint| lint.name().to_string()))
+        .chain(LintGroup::ALL.iter().map(|group| group.name().to_string()))
+        .collect();
+    let suggestions = rue_diagnostic::closest_matches(code, codes, 3);
+    let hint = if suggestions.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ", did you mean {}?",
+            suggestions
+                .iter()
+                .map(|s| format!("`{s}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+
+    Err(wrong_call(format!("Unknown code `{code}`{hint}")))
 }
 
 fn lints() {
@@ -716,6 +800,18 @@ fn init(args: InitArgs) -> Result<()> {
         main_path,
         "fn main() -> String {\n    \"Hello, world!\"\n}\n",
     )?;
+
+    // Point agents at the Rue skill, which ships in the rue repository
+    let agents_path = path.join("AGENTS.md");
+
+    if agents_path.try_exists()? {
+        eprintln!("{}", "Kept the existing AGENTS.md".yellow());
+    } else {
+        fs::write(
+            agents_path,
+            "# AGENTS.md\n\nThis project is written in Rue. An agent skill for Rue lives in the rue\nrepository: `skills/rue/SKILL.md` (https://github.com/xch-dev/rue/tree/main/skills/rue).\nLoad it for the working loop (`rue build`, `rue test`, read diagnostics), a minimal\nproject, and \"Rue is not Rust\" (lists are walked, not indexed; every byte and operator\ncosts; declared types on solution values are not checked at run time).\n\n| To write / do X | Read Y |\n| --- | --- |\n| An error message | `rue explain <code>` in the project, or `skills/rue/references/errors.md` in the rue repo |\n| A lint | `rue lints`, or `skills/rue/references/lints.md` |\n| A puzzle pattern | `skills/rue/references/puzzles.md` |\n",
+        )?;
+    }
 
     Ok(())
 }

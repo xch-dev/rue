@@ -605,3 +605,55 @@ fn json_format_lists_candidates_for_symbols_types_and_imports() {
     // The undeclared type through a module is suggested what the module exports
     assert_eq!(candidates("E0033"), serde_json::json!(["Config"]));
 }
+
+/// `rue init` also writes an `AGENTS.md` pointing agents at the Rue skill, and `rue explain`
+/// prints the cause and fix for a code or lint name, from the same source as the skill's
+/// reference tables.
+#[test]
+fn init_writes_agents_md_and_explain_prints_the_table_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run(dir.path(), &["init"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+
+    let agents = fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+    assert!(
+        agents.contains("skills/rue/SKILL.md"),
+        "AGENTS.md: {agents}"
+    );
+    assert!(agents.contains("Rue is not Rust"), "AGENTS.md: {agents}");
+
+    // The project init creates builds and tests
+    assert_eq!(code(&run(dir.path(), &["test"])), 0);
+
+    let output = run(dir.path(), &["explain", "E0066"]);
+    assert_eq!(code(&output), 0);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("E0066: Unknown field"), "stdout: {stdout}");
+    assert!(stdout.contains("Cause:"), "stdout: {stdout}");
+
+    let output = run(dir.path(), &["explain", "unused_binding"]);
+    assert_eq!(code(&output), 0);
+    assert!(String::from_utf8_lossy(&output.stdout).contains("unused_binding (lint"));
+
+    // An unknown code is a wrong call
+    assert_eq!(code(&run(dir.path(), &["explain", "E9999"])), 2);
+}
+
+/// `rue init` keeps an existing `AGENTS.md` instead of overwriting it.
+#[test]
+fn init_keeps_an_existing_agents_md() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("AGENTS.md"), "# my own notes\n").unwrap();
+
+    let output = run(dir.path(), &["init"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert!(
+        stderr(&output).contains("Kept the existing AGENTS.md"),
+        "stderr: {}",
+        stderr(&output)
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+        "# my own notes\n"
+    );
+}

@@ -1,5 +1,6 @@
 mod candidates;
 mod diagnostic;
+mod docs;
 mod json;
 mod kind;
 mod line_col;
@@ -12,6 +13,7 @@ mod suggestion;
 
 pub use candidates::*;
 pub use diagnostic::*;
+pub use docs::*;
 pub use json::*;
 pub use kind::*;
 pub use line_col::*;
