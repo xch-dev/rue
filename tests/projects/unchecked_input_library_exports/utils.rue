@@ -2,3 +2,8 @@
 export fn leaf(prefix: Bytes32, value: Bytes32) -> Bytes32 {
     sha256(prefix + value)
 }
+
+// Re-exported by `main.rue`, which doesn't make it a program of its own there
+export fn reexported(left: Bytes32, right: Bytes32) -> Bytes32 {
+    sha256(left + right)
+}
