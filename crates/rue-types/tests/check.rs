@@ -596,8 +596,17 @@ fn test_check_size_limit() {
             tuple(&mut t, &[value; 16])
         })
         .collect();
-    let wide = t.union(lists);
+    let wide = t.union(lists.clone());
     assert_eq!(t.check(any, wide), Err(CheckError::TooLarge));
+
+    // With nothing repeated, the size that's limited is the size of the check that's generated,
+    // so sharing its parts doesn't make a check that fits too large
+    let fits = t.union(lists[..lists.len() / 4].to_vec());
+    let check = t.check(any, fits).unwrap();
+    let plan = check.plan();
+    assert!(plan.helpers.is_empty());
+    assert!(check.size() > CHECK_SIZE_LIMIT / 3, "{}", check.size());
+    assert_eq!(check.size(), plan.check.size());
 
     // A part that's too large doesn't matter if another pair accepts every pair
     let any_pair = t.pair(any, any);

@@ -24,7 +24,7 @@
 //! The optimizer then turns the operands into the arguments of an `all` or `any` wherever the
 //! result is the same (see `opt_if` in `rue_lir`).
 
-use rue_types::{Check, CheckPlan};
+use rue_types::Check;
 
 use crate::{
     BinaryOp, FieldAccess, FieldKind, Hir, HirId, Symbol, SymbolId, TypePath, UnaryOp,
@@ -228,7 +228,7 @@ impl Lowerer<'_, '_, '_> {
                 let plan = guard.runtime_check();
 
                 check_value_uses(&plan) == 0
-                    || (!checks_fields(&plan) && self.reads(guard.value, reads))
+                    || (!checks_fields(&plan.check) && self.reads(guard.value, reads))
             }
             // A field of a value that isn't read from the environment, such as of a struct
             // that's built in place, isn't followed
@@ -347,16 +347,12 @@ impl Lowerer<'_, '_, '_> {
     }
 }
 
-/// Whether the check looks at the parts of a pair. Parts are only shared between the checks of
-/// pairs, so a check with helpers always does.
-fn checks_fields(plan: &CheckPlan) -> bool {
-    check_tree_fields(&plan.check)
-}
-
-fn check_tree_fields(check: &Check) -> bool {
+/// Whether the check looks at the parts of a pair.
+fn checks_fields(check: &Check) -> bool {
     match check {
+        // Parts are only shared between the checks of pairs, so a helper always looks at them
         Check::Pair(..) | Check::Helper(_) => true,
-        Check::And(_) | Check::Or(_) => check.children().any(check_tree_fields),
+        Check::And(_) | Check::Or(_) => check.children().any(checks_fields),
         Check::None
         | Check::Impossible
         | Check::IsAtom { .. }

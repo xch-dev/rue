@@ -1021,6 +1021,8 @@ impl<'d, 'a, 'g> Lowerer<'d, 'a, 'g> {
         plan: CheckPlan,
         value: HirId,
     ) -> LirId {
+        // The symbols are only used to find paths in the environment, so they all take the
+        // guarded type, though only the value has it
         let parameter = |db: &mut Database| {
             db.alloc_symbol(Symbol::Parameter(ParameterSymbol { name: None, ty }))
         };

@@ -126,15 +126,17 @@ impl Check {
     }
 
     fn size_impl(&self, seen: &mut FxHashSet<*const Check>) -> usize {
-        let inner = match self {
+        match self {
+            // The wrapper isn't generated, so the first use counts only the check inside it, and
+            // each later use counts as one node, a call
             Check::Shared(shared) if seen.insert(shared.key()) => shared.check().size_impl(seen),
-            check => check
-                .children()
-                .map(|check| check.size_impl(seen))
-                .sum::<usize>(),
-        };
-
-        1 + inner
+            check => {
+                1 + check
+                    .children()
+                    .map(|check| check.size_impl(seen))
+                    .sum::<usize>()
+            }
+        }
     }
 
     /// The checks directly inside of this one, in order. A shared check isn't included, since
