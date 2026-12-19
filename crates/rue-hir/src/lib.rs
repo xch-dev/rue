@@ -20,7 +20,7 @@ mod types;
 mod unresolved;
 mod value;
 
-pub use analysis::FailureAnalysis;
+pub use analysis::{FailureAnalysis, resolve_function};
 pub use builtin_docs::*;
 pub use builtins::*;
 pub use database::*;
