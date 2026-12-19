@@ -15,7 +15,6 @@ use clvmr::{
     Allocator, NodePtr, SExp, cost::Cost, dialect::Dialect, error::EvalErr, reduction::Response,
     run_program::run_program,
 };
-use rue_clvm::operator_name;
 
 use crate::Explanation;
 use crate::ir::{Block, Expr, ExprKind, FunctionId, Root, Statement, Value};
@@ -373,7 +372,10 @@ impl<D: Dialect> Evaluator<'_, D> {
         };
 
         let (known, quote, apply) = (
-            operator_name(op_atom.as_ref()).is_some(),
+            self.explanation
+                .program
+                .operator_name(op_atom.as_ref())
+                .is_some(),
             op_atom.as_ref() == QUOTE,
             op_atom.as_ref() == APPLY,
         );

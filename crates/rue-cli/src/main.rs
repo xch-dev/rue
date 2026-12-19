@@ -1859,6 +1859,52 @@ mod tests {
     }
 
     #[test]
+    fn explain_reads_the_operators_of_the_target() {
+        let parse = |args: &[&str]| {
+            let Ok(Command::Explain(args)) =
+                Command::try_parse_from(["rue", "explain"].iter().chain(args))
+            else {
+                panic!("expected explain command");
+            };
+            args
+        };
+        let verify = "secp256k1_verify(solution@2, solution@5, solution@11)";
+
+        // Opcode 64 is only `secp256k1_verify` after hard fork 2, and the keyword stands for it
+        // then, so the four byte opcode is shown as a number
+        let before = run_explain(&["(64 2 5 11)"]).unwrap();
+        assert!(before.contains("clvm!((64 2 5 11))"), "{before}");
+        let after = run_explain(&["(64 2 5 11)", "--hard-fork-2"]).unwrap();
+        assert!(after.contains(verify), "{after}");
+        assert_eq!(
+            run_explain(&["(secp256k1_verify 2 5 11)", "--hard-fork-2"]),
+            Ok(after.clone())
+        );
+        let four_bytes = run_explain(&["(0x13d61f00 2 5 11)", "--hard-fork-2"]).unwrap();
+        assert!(
+            four_bytes.contains("clvm!((332799744 2 5 11))"),
+            "{four_bytes}"
+        );
+        assert!(
+            run_explain(&["(0x13d61f00 2 5 11)"])
+                .unwrap()
+                .contains(verify)
+        );
+
+        // A project with `hard_fork_2` on is explained with it
+        let project = TempProject::new("explain-hard-fork-2", "fn main() -> Int {\n    1\n}\n");
+        fs::write(
+            project.path.join("Rue.toml"),
+            "[compiler]\nhard_fork_2 = true\n",
+        )
+        .unwrap();
+        assert_eq!(
+            crate::explain_in(&parse(&["(64 2 5 11)"]), &project.path).unwrap(),
+            after
+        );
+    }
+
+    #[test]
     fn debug_shows_where_a_program_failed() {
         let project = TempProject::new("trace-debug", FAILING_SOURCE);
         let path = project.path.join("main.rue");

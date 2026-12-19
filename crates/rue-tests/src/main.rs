@@ -872,18 +872,23 @@ fn test_sidecars(
 fn check_explanation<D: clvmr::dialect::Dialect>(
     allocator: &mut Allocator,
     dialect: &D,
+    hard_fork_2: bool,
     program: NodePtr,
     sidecar: &[u8],
     env: NodePtr,
     expected: &Result<clvmr::reduction::Reduction, EvalErr>,
 ) -> Result<()> {
-    let explanation = Explanation::new(&node_to_bytes(allocator, program)?, Some(sidecar))?;
+    let explanation = Explanation::new_for(
+        &node_to_bytes(allocator, program)?,
+        Some(sidecar),
+        hard_fork_2,
+    )?;
 
     let uncovered = explanation.uncovered();
     anyhow::ensure!(
         uncovered == 0,
         "the explanation of {} leaves out {uncovered} of its nodes",
-        disassemble_program(allocator, program),
+        disassemble_program_for(allocator, program, hard_fork_2),
     );
 
     explanation
@@ -891,7 +896,7 @@ fn check_explanation<D: clvmr::dialect::Dialect>(
         .map_err(|error| {
             anyhow::anyhow!(
                 "{error}, for {}:\n{}",
-                disassemble_program(allocator, program),
+                disassemble_program_for(allocator, program, hard_fork_2),
                 explanation.render()
             )
         })
@@ -1110,12 +1115,21 @@ fn handle_test_case(
     let print_messages = debug_dialect.log();
 
     if let Some(sidecar) = sidecars[0] {
-        check_explanation(allocator, &release_dialect, ptr, sidecar, env, &response)?;
+        check_explanation(
+            allocator,
+            &release_dialect,
+            target.hard_fork_2,
+            ptr,
+            sidecar,
+            env,
+            &response,
+        )?;
     }
     if let Some(sidecar) = sidecars[1] {
         check_explanation(
             allocator,
             &debug_dialect,
+            target.hard_fork_2,
             debug_ptr,
             sidecar,
             env,

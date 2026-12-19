@@ -14,8 +14,6 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::mem;
 
-use rue_clvm::operator_name;
-
 use crate::ir::{
     Block, Expr, ExprKind, Function, FunctionId, FunctionKind, KnownSlot, Root, Statement, Value,
     VarId,
@@ -418,7 +416,7 @@ impl Builder<'_> {
                 Self::value_expr(frame, value, code)
             }
             (APPLY, _) => self.raw(frame, scope, code),
-            _ if operator_name(op_atom).is_some() => {
+            _ if program.operator_name(op_atom).is_some() => {
                 self.cover(code);
                 self.cover(op);
                 self.cover_list(args);

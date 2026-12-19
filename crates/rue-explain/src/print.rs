@@ -6,7 +6,6 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use chialisp::compiler::debug_metadata::ParameterConstraint;
-use rue_clvm::operator_name;
 
 use crate::Explanation;
 use crate::ir::{
@@ -625,7 +624,7 @@ impl Printer<'_> {
         let program = &self.explanation.program;
         let name = program
             .atom(op)
-            .and_then(operator_name)
+            .and_then(|atom| program.operator_name(atom))
             .expect("an operator has a name");
 
         let infix = |symbol: &str, prec: u8, associative: bool| {

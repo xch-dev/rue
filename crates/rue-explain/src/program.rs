@@ -6,6 +6,7 @@ use chialisp::compiler::debug_metadata::{
 };
 use clvmr::{Allocator, NodePtr, SExp, serde::node_from_bytes};
 use num_bigint::BigUint;
+use rue_clvm::operator_name_for;
 use sha2::{Digest, Sha256};
 
 use crate::ExplainError;
@@ -70,12 +71,18 @@ pub(crate) struct Program {
     /// The program, for disassembling parts of it.
     pub allocator: Allocator,
     pub ptrs: Vec<NodePtr>,
+    /// Whether the program is for after hard fork 2, which decides which atoms are operators.
+    pub hard_fork_2: bool,
 }
 
 impl Program {
     /// Reads a serialized program, along with its debug metadata sidecar if there is one, which
     /// must be for exactly this program.
-    pub(crate) fn new(program: &[u8], sidecar: Option<&[u8]>) -> Result<Self, ExplainError> {
+    pub(crate) fn new(
+        program: &[u8],
+        sidecar: Option<&[u8]>,
+        hard_fork_2: bool,
+    ) -> Result<Self, ExplainError> {
         // The sidecar is decoded (and dropped) recursively, as deeply as the program or its
         // parameter trees are nested, which is at most a level for each of its bytes
         let needed = sidecar
@@ -85,13 +92,17 @@ impl Program {
         if sidecar.is_none()
             || stacker::remaining_stack().is_some_and(|remaining| remaining > needed)
         {
-            Self::read(program, sidecar)
+            Self::read(program, sidecar, hard_fork_2)
         } else {
-            stacker::grow(needed, || Self::read(program, sidecar))
+            stacker::grow(needed, || Self::read(program, sidecar, hard_fork_2))
         }
     }
 
-    fn read(program: &[u8], sidecar: Option<&[u8]>) -> Result<Self, ExplainError> {
+    fn read(
+        program: &[u8],
+        sidecar: Option<&[u8]>,
+        hard_fork_2: bool,
+    ) -> Result<Self, ExplainError> {
         let mut allocator = Allocator::new();
         let root = node_from_bytes(&mut allocator, program)
             .map_err(|error| ExplainError::Program(error.to_string()))?;
@@ -173,7 +184,13 @@ impl Program {
             sizes,
             allocator,
             ptrs,
+            hard_fork_2,
         })
+    }
+
+    /// The keyword of the atom, if it's an operator of the program's ruleset.
+    pub(crate) fn operator_name(&self, atom: &[u8]) -> Option<&'static str> {
+        operator_name_for(atom, self.hard_fork_2)
     }
 
     pub(crate) fn kind(&self, node: NodeId) -> &NodeKind {
@@ -245,7 +262,7 @@ impl Program {
     }
 
     pub(crate) fn disassemble(&self, node: NodeId) -> String {
-        rue_clvm::disassemble_program(&self.allocator, self.ptrs[node])
+        rue_clvm::disassemble_program_for(&self.allocator, self.ptrs[node], self.hard_fork_2)
     }
 
     pub(crate) fn disassemble_value(&self, node: NodeId) -> String {

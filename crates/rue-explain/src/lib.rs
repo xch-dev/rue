@@ -55,10 +55,21 @@ pub enum ExplainError {
 }
 
 impl Explanation {
-    /// Decompiles the serialized program, with its debug metadata sidecar if there is one (which
-    /// must be for exactly this program).
+    /// Decompiles the serialized program from before hard fork 2, with its debug metadata sidecar
+    /// if there is one (which must be for exactly this program).
     pub fn new(program: &[u8], sidecar: Option<&[u8]>) -> Result<Self, ExplainError> {
-        let program = Program::new(program, sidecar)?;
+        Self::new_for(program, sidecar, false)
+    }
+
+    /// Decompiles the serialized program, like [`Explanation::new`], with the operators of
+    /// programs from after hard fork 2 if `hard_fork_2` is set (see
+    /// [`rue_clvm::HARD_FORK_2_OPERATORS`]).
+    pub fn new_for(
+        program: &[u8],
+        sidecar: Option<&[u8]>,
+        hard_fork_2: bool,
+    ) -> Result<Self, ExplainError> {
+        let program = Program::new(program, sidecar, hard_fork_2)?;
         let built = build::build(&program);
 
         Ok(Self {
