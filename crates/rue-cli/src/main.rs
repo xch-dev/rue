@@ -1867,8 +1867,32 @@ mod tests {
             let error = run_explain(&[path]).unwrap_err();
             assert!(error.contains("isn't a program file"), "{error}");
         }
-        let divide = run_explain(&["(/ 2 5)"]).unwrap();
-        assert!(divide.contains("solution@2 / solution@5"), "{divide}");
+        for divide in ["(/ 2 5)", " (/ 2 5)"] {
+            let divide = run_explain(&[divide]).unwrap();
+            assert!(divide.contains("solution@2 / solution@5"), "{divide}");
+        }
+        fs::create_dir(project.path.join("dir")).unwrap();
+        let parse = |args: &[&str]| {
+            let Ok(Command::Explain(args)) =
+                Command::try_parse_from(["rue", "explain"].iter().chain(args))
+            else {
+                panic!("expected explain command");
+            };
+            args
+        };
+        let error = crate::explain_in(&parse(&["dir"]), &project.path)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("isn't a program file"), "{error}");
+
+        // A link to a program file is explained with the sidecar next to the file it's a link to
+        #[cfg(unix)]
+        {
+            let elsewhere = TempProject::new("explain-link", "fn main() -> Int {\n    1\n}\n");
+            let link = elsewhere.path.join("link.hex");
+            std::os::unix::fs::symlink(program, &link).unwrap();
+            assert_eq!(run_explain(&[link.to_str().unwrap()]), Ok(named.clone()));
+        }
         assert!(run_explain(&["1"]).is_ok());
     }
 

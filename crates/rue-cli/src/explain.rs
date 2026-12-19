@@ -58,24 +58,23 @@ pub fn explain_in(args: &ExplainArgs, dir: &Path) -> Result<String> {
         bail!("{} isn't a program file", args.program);
     }
 
-    // The project is found from where the file really is, rather than through any `..` in its path
-    let project_dir = if is_file {
-        fs::canonicalize(&file)?
-            .parent()
-            .map_or_else(|| dir.to_path_buf(), Path::to_path_buf)
-    } else {
-        dir.to_path_buf()
-    };
+    // Where the file really is, rather than through any `..` or symlink in its path
+    let canonical = is_file.then(|| fs::canonicalize(&file)).transpose()?;
+
+    let project_dir = canonical.as_deref().and_then(Path::parent).unwrap_or(dir);
     let hard_fork_2 = args.hard_fork_2
-        || find_project(&project_dir, true)?.is_some_and(|project| project.options.hard_fork_2);
+        || find_project(project_dir, true)?.is_some_and(|project| project.options.hard_fork_2);
 
     let (text, hex, sidecar_path) = if is_file {
         let text =
             fs::read_to_string(&file).with_context(|| format!("Couldn't read {}", args.program))?;
-        let default_sidecar = debug_metadata_path(&file.to_string_lossy());
+        // The sidecar next to the file, or to the file that it's a link to
         let sidecar = args.debug_metadata.clone().or_else(|| {
-            let default_sidecar = PathBuf::from(default_sidecar);
-            default_sidecar.is_file().then_some(default_sidecar)
+            [Some(&file), canonical.as_ref()]
+                .into_iter()
+                .flatten()
+                .map(|path| PathBuf::from(debug_metadata_path(&path.to_string_lossy())))
+                .find(|sidecar| sidecar.is_file())
         });
         (
             text.trim().to_string(),
