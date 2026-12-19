@@ -67,7 +67,7 @@ pub fn extract_pairs(arena: &mut Arena<Type>, id: TypeId, strict: bool) -> Vec<P
 }
 
 /// The parts as one type: the part itself if there's only one, and otherwise a union of them.
-pub(crate) fn union_of_parts(arena: &mut Arena<Type>, parts: Vec<TypeId>) -> TypeId {
+pub fn union_of_parts(arena: &mut Arena<Type>, parts: Vec<TypeId>) -> TypeId {
     if parts.len() == 1 {
         parts[0]
     } else {

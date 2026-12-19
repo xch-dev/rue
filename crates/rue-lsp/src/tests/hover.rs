@@ -658,17 +658,43 @@ fn test_hover_tree_struct() {
         r#"
 tree struct Po$0int {
     x: Int,
-    y: Int,
+    label: Bytes,
+    visible: Bool,
 }
 
 fn main(point: Point) -> Int {
-    point.x + point.y
+    point.x
 }
 "#,
         expect![[r#"
             tree struct Point {
                 x: Int,
-                y: Int,
+                label: Bytes,
+                visible: Bool,
+            }
+        "#]],
+    );
+}
+
+// A `tree enum` without fields has no tree, so its values are the same as a plain enum's, and its
+// hover shows it as one
+#[test]
+fn test_hover_fieldless_tree_enum() {
+    check(
+        r#"
+tree enum Mo$0de {
+    Off,
+    On,
+}
+
+fn main(mode: Mode) -> Mode {
+    mode
+}
+"#,
+        expect![[r#"
+            enum Mode {
+                Off = 0,
+                On = 1,
             }
         "#]],
     );

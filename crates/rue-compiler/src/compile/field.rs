@@ -46,10 +46,7 @@ pub(crate) fn type_at_path(ctx: &mut Compiler, ty: TypeId, path: &[TypePath]) ->
         let mut parts: Vec<TypeId> = Vec::new();
 
         for pair in pairs {
-            let part = match step {
-                TypePath::First => pair.first,
-                TypePath::Rest => pair.rest,
-            };
+            let part = pair.part(*step);
 
             if !parts.contains(&part) {
                 parts.push(part);
@@ -257,19 +254,10 @@ fn compile_struct_field(
             return FieldResult::Error;
         }
 
-        let mut parts: Vec<TypeId> = pairs
-            .into_iter()
-            .map(|pair| match step {
-                TypePath::First => pair.first,
-                TypePath::Rest => pair.rest,
-            })
-            .collect();
-
-        field_type = if parts.len() == 1 {
-            parts.remove(0)
-        } else {
-            ctx.alloc_type(Type::Union(Union::new(parts)))
-        };
+        field_type = rue_types::union_of_parts(
+            ctx.types_mut(),
+            pairs.into_iter().map(|pair| pair.part(step)).collect(),
+        );
 
         if let Some(reference) = reference.as_mut() {
             reference.path.push(step);
@@ -362,10 +350,7 @@ fn wrapped_at(ctx: &Compiler, ty: TypeId, path: &[TypePath]) -> Option<TypeId> {
             return None;
         };
 
-        ty = match step {
-            TypePath::First => pair.first,
-            TypePath::Rest => pair.rest,
-        };
+        ty = pair.part(*step);
     }
 
     keeps_reference(ctx, ty).then_some(ty)
@@ -378,10 +363,7 @@ fn wrapped_union_at(ctx: &mut Compiler, ty: TypeId, step: TypePath) -> Option<Ty
     let parts = raw_members(ctx, ty)?
         .into_iter()
         .map(|member| match ctx.ty(member) {
-            Type::Pair(pair) => Some(match step {
-                TypePath::First => pair.first,
-                TypePath::Rest => pair.rest,
-            }),
+            Type::Pair(pair) => Some(pair.part(step)),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;

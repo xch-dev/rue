@@ -192,3 +192,28 @@ test fn tree_as_name() {
     let tree = tree { tree: 1 };
     assert tree.tree == 1;
 }
+
+mod shapes {
+    export tree struct Pair<T> {
+        left: T,
+        right: T,
+    }
+
+    export tree enum Either<T> {
+        Left { value: T, weight: Int = 7 },
+        Right { value: T },
+    }
+}
+
+// Exported and generic tree structs and enums, and a default in a tree enum variant
+test fn exported() {
+    let pair = shapes::Pair::<Int> { left: 1, right: 2 };
+    assert tree_hash(pair) == tree_hash((1, 2));
+
+    let left = shapes::Either::Left::<Bytes> { value: "x" };
+    assert tree_hash(left) == tree_hash((0, ("x", 7)));
+    assert left.weight == 7;
+
+    let right = shapes::Either::Right::<Bytes> { value: "y" };
+    assert tree_hash(right) == tree_hash((1, "y"));
+}
