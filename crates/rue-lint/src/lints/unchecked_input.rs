@@ -1480,16 +1480,16 @@ impl<'c, 'a, 'i> Analysis<'c, 'a, 'i> {
     }
 
     /// Whether a cast from the value to the cast's type reads its fields through another struct or
-    /// pair, whose fields can have the same names in other places. A cast to an alias, or to another
-    /// instance of the same generic struct, has the same layout, so it keeps the fields.
+    /// pair, whose fields can have the same names in other places, down to the deepest path that's
+    /// followed. A cast to an alias, or to another instance of a generic struct whose fields are
+    /// laid out the same way, keeps the fields.
     fn changes_layout(&mut self, value: HirId, cast: HirId) -> bool {
         let (Some(from), Some(to)) = (self.cx.db().hir_type(value), self.cx.db().hir_type(cast))
         else {
             return false;
         };
 
-        (self.cx.has_pairs(from) || self.cx.has_pairs(to))
-            && self.cx.field_layout(from) != self.cx.field_layout(to)
+        !self.cx.same_layout(from, to, MAX_PATH + 1)
     }
 
     /// The type of the struct, if it's one of the standard library's conditions.
