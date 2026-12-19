@@ -76,6 +76,8 @@ struct Record {
     functions: Vec<FunctionId>,
     /// The functions whose code is named in comments.
     comments: HashSet<FunctionId>,
+    /// The functions that have code that isn't shown.
+    hidden: HashSet<FunctionId>,
     /// The large constants, in the order they're first used, with how many times each is.
     constants: Vec<([u8; 32], NodeId)>,
     counts: HashMap<[u8; 32], usize>,
@@ -367,7 +369,8 @@ struct Printer<'a> {
     in_comment: bool,
     /// How deeply the lines are nested in blocks inside of expressions.
     depth: usize,
-    /// How deeply the expression or value that's being rendered is nested in the line it's on.
+    /// How deeply the expression or value that's being rendered is nested, counting from the
+    /// outermost line it's part of (through blocks inside of expressions).
     expr_depth: Cell<usize>,
     lines: &'a mut Vec<Line>,
 }
@@ -492,6 +495,10 @@ impl Printer<'_> {
     fn hide(&self) {
         if let Some(record) = self.record {
             let mut record = record.borrow_mut();
+            // The same for any of its code, so it's only recorded once
+            if !record.hidden.insert(self.id) {
+                return;
+            }
             for known in &self.function.known {
                 if let Some(&id) = self.explanation.function_of.get(&known.value) {
                     record
