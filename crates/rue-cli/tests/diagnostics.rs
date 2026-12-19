@@ -73,14 +73,14 @@ fn json_format_pins_the_diagnostic_shape() {
           {
             "code": "unused_function",
             "severity": "warning",
-            "file": "main.rue",
+            "file": "src/main.rue",
             "range": { "start": [1, 4], "end": [1, 10] },
             "message": "Unused function `unused`"
           },
           {
             "code": "E0101",
             "severity": "error",
-            "file": "main.rue",
+            "file": "src/main.rue",
             "range": { "start": [6, 9], "end": [6, 12] },
             "message": "`sum` takes the list itself, so its arguments can't be spread",
             "suggestions": [
@@ -88,7 +88,7 @@ fn json_format_pins_the_diagnostic_shape() {
                 "message": "Remove the `...`",
                 "applicability": "machine_applicable",
                 "edits": [
-                  { "range": { "start": [6, 9], "end": [6, 12] }, "text": "" }
+                  { "file": "src/main.rue", "range": { "start": [6, 9], "end": [6, 12] }, "text": "" }
                 ]
               }
             ]
@@ -165,4 +165,84 @@ fn exit_codes_distinguish_accepted_refused_wrong_call_and_budget() {
         3
     );
     assert_eq!(code(&run(dir.path(), &["debug", "(q . 1)"])), 0);
+
+    // A real test failure decides the exit code even when another test ran out of budget
+    let dir = tempfile::tempdir().unwrap();
+    write_project(
+        dir.path(),
+        "fn count(n: Int) -> Int {\n    if n == 0 { 0 } else { count(n - 1) }\n}\n\ntest fn heavy() {\n    assert count(5000) == 0;\n}\n\ntest fn bad() {\n    assert 1 == 2;\n}\n",
+    );
+    let output = run(dir.path(), &["test", "--max-cost", "100000"]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+
+    // A missing entrypoint and a broken `Rue.toml` are a wrong call
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Rue.toml"),
+        "[compiler]\nentrypoint = \"src\"\n",
+    )
+    .unwrap();
+    assert_eq!(code(&run(dir.path(), &["build"])), 2);
+
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), OK_SOURCE);
+    fs::write(dir.path().join("Rue.toml"), "[compiler\n").unwrap();
+    assert_eq!(code(&run(dir.path(), &["build"])), 2);
+    assert_eq!(code(&run(dir.path(), &["debug", "(q . 1)"])), 2);
+
+    // `rue fmt` with a missing path is a wrong call too
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(code(&run(dir.path(), &["fmt", "nope.rue"])), 2);
+}
+
+#[test]
+fn json_mode_reports_lint_config_and_test_failures_as_json() {
+    // An unknown lint in `Rue.toml` is a JSON diagnostic with the lint's name as its code
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), OK_SOURCE);
+    fs::write(
+        dir.path().join("Rue.toml"),
+        "[compiler]\nentrypoint = \"src\"\n\n[lints]\nnot_a_lint = \"warn\"\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["build", "--format", "json"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let diagnostics = json_lines(&output);
+    assert_eq!(diagnostics.len(), 1, "stderr: {}", stderr(&output));
+    assert_eq!(diagnostics[0]["code"], "unknown_lint");
+    assert_eq!(diagnostics[0]["severity"], "warning");
+    assert_eq!(diagnostics[0]["file"], "Rue.toml");
+
+    // A failing test is a JSON record on stderr, and the run is refused
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), FAILING_TEST_SOURCE);
+    let output = run(dir.path(), &["test", "--format", "json"]);
+    assert_eq!(code(&output), 1);
+    let failures: Vec<serde_json::Value> = stderr(&output)
+        .lines()
+        .filter(|line| line.contains("test_failure"))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(failures.len(), 1, "stderr: {}", stderr(&output));
+    assert_eq!(failures[0]["type"], "test_failure");
+    assert_eq!(failures[0]["test"], "fails");
+    assert_eq!(failures[0]["cost_exceeded"], false);
+    assert!(
+        failures[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("assertion failed")
+    );
+
+    // A test that runs out of budget says so in the record, and exits 3 when nothing else failed
+    let output = run(dir.path(), &["test", "--format", "json", "--max-cost", "1"]);
+    assert_eq!(code(&output), 3);
+    let failures: Vec<serde_json::Value> = stderr(&output)
+        .lines()
+        .filter(|line| line.contains("test_failure"))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(failures.len(), 1, "stderr: {}", stderr(&output));
+    assert_eq!(failures[0]["cost_exceeded"], true);
 }

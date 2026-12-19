@@ -749,7 +749,7 @@ fn main_programs(
     for (program, result) in programs.iter_mut().zip([main, debug_main]) {
         match result.transpose() {
             Ok(ptr) => *program = ptr.flatten(),
-            Err(Error::LoweringTooDeep(message)) => {
+            Err(Error::LoweringTooDeep { message, .. }) => {
                 too_deep = true;
 
                 if !diagnostics.contains(&message) {

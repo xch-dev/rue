@@ -5,7 +5,9 @@ use std::{
     process,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
+
+use crate::wrong_call;
 use clap::Parser;
 use colored::Colorize;
 use glob::glob;
@@ -22,15 +24,18 @@ pub struct FmtArgs {
 }
 
 pub fn format(args: &FmtArgs) -> Result<()> {
-    let current_dir = env::current_dir()?.canonicalize()?;
+    let current_dir = env::current_dir()
+        .map_err(|error| wrong_call(format!("{error}")))?
+        .canonicalize()
+        .map_err(|error| wrong_call(format!("{error}")))?;
     let targets = resolve_targets(&args.paths, &current_dir)?;
     let mut pending = Vec::new();
 
     for path in targets {
         let source = fs::read_to_string(&path)
-            .with_context(|| format!("Failed to read {}", path.display()))?;
+            .map_err(|error| wrong_call(format!("Failed to read {}: {error}", path.display())))?;
         let options = find_project(&path, false)
-            .with_context(|| format!("Failed to resolve project for {}", path.display()))?
+            .map_err(|error| wrong_call(format!("{error}")))?
             .map_or_else(FormatOptions::default, |project| project.format_options);
         let formatted = match format_source(&source, &options) {
             Ok(formatted) => formatted,
@@ -90,17 +95,19 @@ fn resolve_targets(inputs: &[String], current_dir: &Path) -> Result<Vec<PathBuf>
     let mut targets = BTreeSet::new();
 
     if inputs.is_empty() {
-        let project = find_project(current_dir, false)?;
+        let project =
+            find_project(current_dir, false).map_err(|error| wrong_call(format!("{error}")))?;
         let Some(project) = project else {
-            bail!("No project found");
+            return Err(wrong_call("No project found"));
         };
-        collect_path(&project.entrypoint, &mut targets)?;
+        collect_path(&project.entrypoint, &mut targets)
+            .map_err(|error| wrong_call(format!("{error}")))?;
     } else {
         for input in inputs {
             let path = current_dir.join(input);
             if path.exists() {
                 if !collect_path(&path, &mut targets)? {
-                    bail!("No Rue files found for `{input}`");
+                    return Err(wrong_call(format!("No Rue files found for `{input}`")));
                 }
                 continue;
             }
@@ -121,16 +128,18 @@ fn resolve_targets(inputs: &[String], current_dir: &Path) -> Result<Vec<PathBuf>
                 found_rue |= collect_path(&path, &mut targets)?;
             }
             if !matched {
-                bail!("Path or glob `{input}` did not match any paths");
+                return Err(wrong_call(format!(
+                    "Path or glob `{input}` did not match any paths"
+                )));
             }
             if !found_rue {
-                bail!("No Rue files found for `{input}`");
+                return Err(wrong_call(format!("No Rue files found for `{input}`")));
             }
         }
     }
 
     if targets.is_empty() {
-        bail!("No Rue files found");
+        return Err(wrong_call("No Rue files found"));
     }
 
     Ok(targets.into_iter().collect())
@@ -139,14 +148,23 @@ fn resolve_targets(inputs: &[String], current_dir: &Path) -> Result<Vec<PathBuf>
 fn collect_path(path: &Path, targets: &mut BTreeSet<PathBuf>) -> Result<bool> {
     if path.is_file() {
         if !is_rue_file(path) {
-            bail!("Expected a Rue source file, found {}", path.display());
+            return Err(wrong_call(format!(
+                "Expected a Rue source file, found {}",
+                path.display()
+            )));
         }
-        targets.insert(path.canonicalize()?);
+        targets.insert(
+            path.canonicalize()
+                .map_err(|error| wrong_call(format!("{error}")))?,
+        );
         return Ok(true);
     }
 
     if !path.is_dir() {
-        bail!("Path does not exist: {}", path.display());
+        return Err(wrong_call(format!(
+            "Path does not exist: {}",
+            path.display()
+        )));
     }
 
     let mut found_rue = false;

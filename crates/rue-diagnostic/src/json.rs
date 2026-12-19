@@ -72,9 +72,41 @@ pub struct JsonSuggestion {
 /// A replacement of the text at a range.
 #[derive(Debug, Clone, Serialize)]
 pub struct JsonEdit {
+    /// The file the edit is in, shown like `file` on diagnostics.
+    pub file: String,
     pub range: JsonRange,
     /// The text to replace the range with.
     pub text: String,
+}
+
+/// A test failure, as a JSON object that `rue test --format json` prints on stderr for each
+/// failed test.
+#[derive(Debug, Clone, Serialize)]
+pub struct JsonTestFailure {
+    /// Always `"test_failure"`, so a consumer can tell records apart.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// The name of the test function.
+    pub test: String,
+    /// Why it failed, such as `raise: "assertion failed at main.rue:6:5"`.
+    pub message: String,
+    /// Whether it failed because it ran out of cost, rather than getting an answer.
+    pub cost_exceeded: bool,
+    /// Where it failed in the source, if it raised and a trace could be built.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trace: Option<String>,
+}
+
+impl JsonTestFailure {
+    pub fn new(test: impl Into<String>, message: impl Into<String>, cost_exceeded: bool) -> Self {
+        Self {
+            kind: "test_failure",
+            test: test.into(),
+            message: message.into(),
+            cost_exceeded,
+            trace: None,
+        }
+    }
 }
 
 impl DiagnosticSeverity {
@@ -126,6 +158,7 @@ impl Diagnostic {
                         .edits
                         .iter()
                         .map(|edit| JsonEdit {
+                            file: edit.srcloc.source.kind.display(relative_to),
                             range: range(&edit.srcloc),
                             text: edit.replacement.clone(),
                         })
