@@ -71,6 +71,7 @@ fn json_format_pins_the_diagnostic_shape() {
     let expected: Vec<serde_json::Value> = serde_json::from_str(
         r#"[
           {
+            "type": "diagnostic",
             "code": "unused_function",
             "severity": "warning",
             "file": "src/main.rue",
@@ -78,6 +79,7 @@ fn json_format_pins_the_diagnostic_shape() {
             "message": "Unused function `unused`"
           },
           {
+            "type": "diagnostic",
             "code": "E0101",
             "severity": "error",
             "file": "src/main.rue",
@@ -227,6 +229,7 @@ fn json_mode_reports_lint_config_and_test_failures_as_json() {
     assert_eq!(failures.len(), 1, "stderr: {}", stderr(&output));
     assert_eq!(failures[0]["type"], "test_failure");
     assert_eq!(failures[0]["test"], "fails");
+    assert_eq!(failures[0]["file"], "src/main.rue");
     assert_eq!(failures[0]["cost_exceeded"], false);
     assert!(
         failures[0]["message"]

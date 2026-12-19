@@ -5,18 +5,25 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::{Diagnostic, DiagnosticSeverity, LineCol, SrcLoc};
+use crate::{Diagnostic, DiagnosticKind, DiagnosticSeverity, LineCol, SrcLoc};
 
 /// A diagnostic as a JSON object. Line and column numbers are from 1, and columns count characters,
 /// the same as the human format prints them.
 #[derive(Debug, Clone, Serialize)]
 pub struct JsonDiagnostic {
+    /// Always `"diagnostic"`, so a consumer can tell records apart from `test_failure` and
+    /// `debug` records and CLI errors.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
     /// The stable code of the diagnostic: an `E` code for errors, the lint's name for lints.
     pub code: &'static str,
     pub severity: &'static str,
-    /// The file the diagnostic is in, shown relative to the base path like the human format.
-    pub file: String,
-    pub range: JsonRange,
+    /// The file the diagnostic is in, shown relative to the base path. Absent for CLI-level
+    /// messages that have no source location, such as a rejected lint flag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range: Option<JsonRange>,
     /// The message, without the location that `file` and `range` give.
     pub message: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -88,6 +95,8 @@ pub struct JsonTestFailure {
     pub kind: &'static str,
     /// The name of the test function.
     pub test: String,
+    /// The file the test is in, shown like `file` on diagnostics.
+    pub file: String,
     /// Why it failed, such as `raise: "assertion failed at main.rue:6:5"`.
     pub message: String,
     /// Whether it failed because it ran out of cost, rather than getting an answer.
@@ -98,13 +107,61 @@ pub struct JsonTestFailure {
 }
 
 impl JsonTestFailure {
-    pub fn new(test: impl Into<String>, message: impl Into<String>, cost_exceeded: bool) -> Self {
+    pub fn new(
+        test: impl Into<String>,
+        file: impl Into<String>,
+        message: impl Into<String>,
+        cost_exceeded: bool,
+    ) -> Self {
         Self {
             kind: "test_failure",
             test: test.into(),
+            file: file.into(),
             message: message.into(),
             cost_exceeded,
             trace: None,
+        }
+    }
+}
+
+/// A `debug` statement's output, as a JSON object that `rue test --format json` prints on stderr
+/// instead of the human text.
+#[derive(Debug, Clone, Serialize)]
+pub struct JsonDebug {
+    /// Always `"debug"`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// Where in the source the `debug` statement is, such as `main.rue:5:5`.
+    pub location: String,
+    /// The value that was printed.
+    pub value: String,
+}
+
+impl JsonDebug {
+    pub fn new(location: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            kind: "debug",
+            location: location.into(),
+            value: value.into(),
+        }
+    }
+}
+
+/// A CLI-level error, as a JSON object that `--format json` prints on stderr for errors that
+/// aren't diagnostics (bad flags, no project, IO errors).
+#[derive(Debug, Clone, Serialize)]
+pub struct JsonCliError {
+    /// Always `"error"`.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub message: String,
+}
+
+impl JsonCliError {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            kind: "error",
+            message: message.into(),
         }
     }
 }
@@ -128,13 +185,21 @@ impl Diagnostic {
     /// This diagnostic as a JSON object, with paths shown relative to `relative_to` like the human
     /// format shows them.
     pub fn to_json(&self, relative_to: &Path) -> JsonDiagnostic {
-        JsonDiagnostic {
-            code: self.code(),
-            severity: self.severity.name(),
-            file: self.srcloc.source.kind.display(relative_to),
-            range: range(&self.srcloc),
-            message: self.kind.to_string(),
-            notes: self
+        JsonDiagnostic::from_diagnostic(self, relative_to)
+    }
+}
+
+impl JsonDiagnostic {
+    /// A diagnostic as a JSON object, with paths shown relative to `relative_to`.
+    pub fn from_diagnostic(diagnostic: &Diagnostic, relative_to: &Path) -> Self {
+        Self {
+            kind: "diagnostic",
+            code: diagnostic.code(),
+            severity: diagnostic.severity.name(),
+            file: Some(diagnostic.srcloc.source.kind.display(relative_to)),
+            range: Some(range(&diagnostic.srcloc)),
+            message: diagnostic.kind.to_string(),
+            notes: diagnostic
                 .notes
                 .iter()
                 .map(|note| JsonNote {
@@ -145,7 +210,7 @@ impl Diagnostic {
                     }),
                 })
                 .collect(),
-            suggestions: self
+            suggestions: diagnostic
                 .suggestions
                 .iter()
                 .map(|suggestion| JsonSuggestion {
@@ -165,6 +230,25 @@ impl Diagnostic {
                         .collect(),
                 })
                 .collect(),
+        }
+    }
+
+    /// A CLI-level message as a JSON object, with an optional location.
+    pub fn message(
+        kind: &DiagnosticKind,
+        severity: DiagnosticSeverity,
+        srcloc: Option<&SrcLoc>,
+        relative_to: &Path,
+    ) -> Self {
+        Self {
+            kind: "diagnostic",
+            code: kind.code(),
+            severity: severity.name(),
+            file: srcloc.map(|srcloc| srcloc.source.kind.display(relative_to)),
+            range: srcloc.map(range),
+            message: kind.to_string(),
+            notes: Vec::new(),
+            suggestions: Vec::new(),
         }
     }
 }

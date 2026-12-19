@@ -119,11 +119,13 @@ fn resolve_targets(inputs: &[String], current_dir: &Path) -> Result<Vec<PathBuf>
             };
             let mut matched = false;
             let mut found_rue = false;
-            for entry in
-                glob(&pattern).with_context(|| format!("Invalid glob pattern `{input}`"))?
-            {
-                let path =
-                    entry.with_context(|| format!("Failed to expand glob pattern `{input}`"))?;
+            let entries = glob(&pattern)
+                .map_err(|error| wrong_call(format!("Invalid glob pattern `{input}`: {error}")))?;
+
+            for entry in entries {
+                let path = entry.map_err(|error| {
+                    wrong_call(format!("Failed to expand glob pattern `{input}`: {error}"))
+                })?;
                 matched = true;
                 found_rue |= collect_path(&path, &mut targets)?;
             }

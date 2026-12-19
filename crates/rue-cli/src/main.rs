@@ -20,8 +20,9 @@ use colored::Colorize;
 use rue_clvm::{assemble_for, disassemble_program_for, disassemble_value};
 use rue_compiler::{CompiledExport, CompiledTest, Compiler, FileTree, clvm_target, normalize_path};
 use rue_diagnostic::{
-    Diagnostic, DiagnosticKind, DiagnosticSeverity, ForbiddenBy, JsonTestFailure, Lint, LintGroup,
-    LintLevel, LintLevels, LintName, Source, SourceKind, SrcLoc,
+    Diagnostic, DiagnosticKind, DiagnosticSeverity, ForbiddenBy, JsonCliError, JsonDebug,
+    JsonDiagnostic, JsonTestFailure, Lint, LintGroup, LintLevel, LintLevels, LintName, Source,
+    SourceKind, SrcLoc,
 };
 use rue_lir::{ClvmTarget, DebugDialect};
 use rue_options::{CompilerOptions, Manifest, Project, find_project};
@@ -159,6 +160,14 @@ impl std::error::Error for ExitError {}
 pub(crate) fn wrong_call(message: impl Into<String>) -> anyhow::Error {
     anyhow::anyhow!(ExitError {
         code: WRONG_CALL,
+        message: message.into(),
+    })
+}
+
+/// An error for a run that was refused, which exits with [`REFUSED`].
+fn refused(message: impl Into<String>) -> anyhow::Error {
+    anyhow::anyhow!(ExitError {
+        code: REFUSED,
         message: message.into(),
     })
 }
@@ -417,14 +426,17 @@ pub struct DebugArgs {
 }
 
 fn main() -> ExitCode {
-    match run() {
+    let args = Command::parse();
+    let format = args.output_format();
+
+    match run(args) {
         Ok(()) => ExitCode::from(ACCEPTED),
         Err(error) => {
             // A diagnostic that came out as an error (such as one found while generating code)
             // is reported like any other diagnostic, in the requested format
             if let Some(diagnostic) = error.downcast_ref::<DiagnosticError>() {
                 report_diagnostics(
-                    vec![diagnostic.diagnostic.clone()],
+                    vec![Report::Diagnostic(diagnostic.diagnostic.clone())],
                     &diagnostic.base_path,
                     diagnostic.format,
                     &diagnostic.json_relative_to,
@@ -432,7 +444,16 @@ fn main() -> ExitCode {
                 return ExitCode::from(REFUSED);
             }
 
-            eprintln!("Error: {error:?}");
+            if format == OutputFormat::Json {
+                // Serializing these plain data types can't fail
+                let json = JsonCliError::new(format!("{error:#}"));
+                eprintln!(
+                    "{}",
+                    serde_json::to_string(&json).expect("an error serializes to JSON")
+                );
+            } else {
+                eprintln!("Error: {error:?}");
+            }
 
             let code = error
                 .downcast_ref::<ExitError>()
@@ -443,9 +464,18 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<()> {
-    let args = Command::parse();
+impl Command {
+    /// The format the command prints diagnostics in, for reporting errors from `main`.
+    fn output_format(&self) -> OutputFormat {
+        match self {
+            Command::Build(args) => args.format.format,
+            Command::Test(args) => args.format.format,
+            _ => OutputFormat::Human,
+        }
+    }
+}
 
+fn run(args: Command) -> Result<()> {
     match args {
         Command::Init(args) => init(args),
         Command::Build(args) => build(args),
@@ -501,41 +531,52 @@ fn lints() {
 /// Applies the CLI lint overrides to the project, and returns the diagnostics for problems with
 /// the lints in `Rue.toml` and the flags (unknown names, forbidden lints, rejected overrides),
 /// along with whether any of them should fail the run.
-fn configure_lints(project: &mut Project, args: &LintArgs) -> (Vec<Diagnostic>, bool) {
+fn configure_lints(project: &mut Project, args: &LintArgs) -> (Vec<Report>, bool) {
     let manifest = project
         .manifest_path
         .as_deref()
         .and_then(|path| fs::read_to_string(path).ok())
         .unwrap_or_default();
-    // Shown as `Rue.toml` in diagnostics, like the messages before; `<flags>` when there's no
-    // manifest and the problem is with a command line flag
-    let source_name = if project.manifest_path.is_some() {
-        "Rue.toml"
-    } else {
-        "<flags>"
-    };
+    // The real manifest path, so JSON consumers can open it; the human format shows it relative
+    // to the manifest's directory, which is `Rue.toml`
     let source = Source::new(
         Arc::from(manifest.as_str()),
-        SourceKind::File(source_name.to_string()),
+        SourceKind::File(project.manifest_path.as_deref().map_or_else(
+            || "<flags>".to_string(),
+            |path| path.to_string_lossy().to_string(),
+        )),
     );
     let at = |span: Range<usize>| SrcLoc::new(source.clone(), span);
 
-    let mut diagnostics = Vec::new();
+    let mut reports = Vec::new();
 
     for lint in &project.forbidden_lints {
-        diagnostics.push(Diagnostic::new(
+        reports.push(Report::Diagnostic(Diagnostic::new(
             at(lint.span.clone()),
             lint.kind(),
             DiagnosticSeverity::Error,
-        ));
+        )));
     }
 
     let rejected = args.apply(&mut project.options.lints);
 
     for &(name, lint, level, forbidden_by) in &rejected {
         let kind = name.forbidden_override(lint, level, forbidden_by);
-        // A rejected flag has no location of its own; point at the start of the manifest
-        diagnostics.push(Diagnostic::new(at(0..0), kind, DiagnosticSeverity::Error));
+        // A flag that was rejected has no location in the manifest; one forbidden by the
+        // manifest points at the entry that forbids it
+        let srcloc = match forbidden_by {
+            ForbiddenBy::Manifest => project
+                .forbidden_lints
+                .iter()
+                .find(|forbidden| forbidden.lint == lint)
+                .map(|forbidden| at(forbidden.span.clone())),
+            ForbiddenBy::Project | ForbiddenBy::Flag | ForbiddenBy::Attribute { .. } => None,
+        };
+        reports.push(Report::Message {
+            kind,
+            severity: DiagnosticSeverity::Error,
+            srcloc,
+        });
     }
 
     // Unknown names are reported by the `unknown_lint` lint, at the level set by `Rue.toml` and the
@@ -548,7 +589,11 @@ fn configure_lints(project: &mut Project, args: &LintArgs) -> (Vec<Diagnostic>, 
                 lint: Lint::UnknownLint,
                 message: format!("Unknown lint `{}`", lint.name),
             };
-            diagnostics.push(Diagnostic::new(at(lint.span.clone()), kind, severity));
+            reports.push(Report::Diagnostic(Diagnostic::new(
+                at(lint.span.clone()),
+                kind,
+                severity,
+            )));
         }
     }
 
@@ -557,44 +602,98 @@ fn configure_lints(project: &mut Project, args: &LintArgs) -> (Vec<Diagnostic>, 
 
     let fails = !rejected.is_empty() || !project.forbidden_lints.is_empty() || denied_unknown;
 
-    (diagnostics, fails)
+    (reports, fails)
 }
 
-/// Prints the diagnostics in the given format, and returns whether any of them are errors. The
-/// human format shows paths relative to `base_path`; the JSON format shows them relative to
+/// Something to report on stderr: a compiler diagnostic, or a CLI-level message that may have no
+/// source location, such as a rejected lint flag.
+enum Report {
+    Diagnostic(Diagnostic),
+    Message {
+        kind: DiagnosticKind,
+        severity: DiagnosticSeverity,
+        srcloc: Option<SrcLoc>,
+    },
+}
+
+/// Prints the reports in the given format, and returns whether any of them are errors. The human
+/// format shows paths relative to `base_path`; the JSON format shows them relative to
 /// `json_relative_to`, so the `file` it prints can be opened from where the command runs.
 fn report_diagnostics(
-    diagnostics: Vec<Diagnostic>,
+    reports: Vec<Report>,
     base_path: &Path,
     format: OutputFormat,
     json_relative_to: &Path,
 ) -> bool {
     let mut has_errors = false;
 
-    for diagnostic in diagnostics {
-        if format == OutputFormat::Json {
-            let json = diagnostic.to_json(json_relative_to);
-            // Serializing these plain data types can't fail
-            eprintln!(
-                "{}",
-                serde_json::to_string(&json).expect("a diagnostic serializes to JSON")
-            );
-        } else {
-            let message = diagnostic.full_message(base_path);
-            let lint = diagnostic
-                .lint()
-                .map(|lint| format!("[{lint}]"))
-                .unwrap_or_default();
+    for report in reports {
+        match report {
+            Report::Diagnostic(diagnostic) => {
+                if format == OutputFormat::Json {
+                    let json = diagnostic.to_json(json_relative_to);
+                    // Serializing these plain data types can't fail
+                    eprintln!(
+                        "{}",
+                        serde_json::to_string(&json).expect("a diagnostic serializes to JSON")
+                    );
+                } else {
+                    let message = diagnostic.full_message(base_path);
+                    let lint = diagnostic
+                        .lint()
+                        .map(|lint| format!("[{lint}]"))
+                        .unwrap_or_default();
 
-            if diagnostic.severity == DiagnosticSeverity::Error {
-                eprintln!("{}", format!("Error{lint}: {message}").red().bold());
-            } else {
-                eprintln!("{}", format!("Warning{lint}: {message}").yellow().bold());
+                    if diagnostic.severity == DiagnosticSeverity::Error {
+                        eprintln!("{}", format!("Error{lint}: {message}").red().bold());
+                    } else {
+                        eprintln!("{}", format!("Warning{lint}: {message}").yellow().bold());
+                    }
+                }
+
+                if diagnostic.severity == DiagnosticSeverity::Error {
+                    has_errors = true;
+                }
             }
-        }
+            Report::Message {
+                kind,
+                severity,
+                srcloc,
+            } => {
+                let lint = kind
+                    .lint()
+                    .map(|lint| format!("[{lint}]"))
+                    .unwrap_or_default();
 
-        if diagnostic.severity == DiagnosticSeverity::Error {
-            has_errors = true;
+                if format == OutputFormat::Json {
+                    let json =
+                        JsonDiagnostic::message(&kind, severity, srcloc.as_ref(), json_relative_to);
+                    // Serializing these plain data types can't fail
+                    eprintln!(
+                        "{}",
+                        serde_json::to_string(&json).expect("a message serializes to JSON")
+                    );
+                } else {
+                    let message = match &srcloc {
+                        Some(srcloc) => format!(
+                            "{kind} at {}:{}",
+                            srcloc.source.kind.display(base_path),
+                            srcloc.start()
+                        ),
+                        None => kind.to_string(),
+                    };
+
+                    if severity == DiagnosticSeverity::Error {
+                        eprintln!("{}", format!("Error{lint}: {message}").red().bold());
+                    } else {
+                        eprintln!("{}", format!("Warning{lint}: {message}").yellow().bold());
+                    }
+                }
+
+                if severity == DiagnosticSeverity::Error {
+                    has_errors = true;
+                }
+            }
         }
     }
 
@@ -655,8 +754,7 @@ fn load_project(
         find_project(search_path, debug).map_err(|error| wrong_call(format!("{error}")))?;
 
     let Some(mut project) = project else {
-        eprintln!("{}", "No project found".red().bold());
-        process::exit(i32::from(WRONG_CALL));
+        return Err(wrong_call("No project found"));
     };
 
     if !project.entrypoint.try_exists().unwrap_or(false) {
@@ -666,10 +764,28 @@ fn load_project(
         )));
     }
 
-    let (config_diagnostics, lint_errors) = configure_lints(&mut project, lints);
-    target
-        .apply(&mut project.options)
-        .map_err(|error| wrong_call(error.to_string()))?;
+    let (config_reports, lint_errors) = configure_lints(&mut project, lints);
+
+    let base_path = if project.entrypoint.is_file() {
+        project.entrypoint.parent().unwrap().canonicalize()?
+    } else {
+        project.entrypoint.canonicalize()?
+    };
+
+    // Paths in the JSON format are shown relative to where the command runs, so the `file` they
+    // print can be opened; the human format is relative to the project's sources, except for
+    // lint configuration problems, which are relative to the manifest's directory (`Rue.toml`)
+    let json_relative_to = env::current_dir().unwrap_or_else(|_| base_path.clone());
+    let manifest_dir = project
+        .manifest_path
+        .as_deref()
+        .and_then(Path::parent)
+        .map_or_else(|| base_path.clone(), Path::to_path_buf);
+
+    // Problems with the lint configuration are reported before anything that can exit early
+    // (the version check, target flags, compiling), but don't stop them, so that every error is
+    // reported at once
+    report_diagnostics(config_reports, &manifest_dir, format, &json_relative_to);
 
     if project.manifest.as_ref().is_some_and(|manifest| {
         manifest
@@ -678,29 +794,22 @@ fn load_project(
             .as_ref()
             .is_some_and(|version| version != env!("CARGO_PKG_VERSION"))
     }) {
-        eprintln!("{}", "Project version mismatch".red().bold());
-        process::exit(i32::from(WRONG_CALL));
+        return Err(wrong_call("Project version mismatch"));
     }
+
+    target
+        .apply(&mut project.options)
+        .map_err(|error| wrong_call(error.to_string()))?;
 
     let mut ctx = Compiler::new(project.options);
 
     let tree = FileTree::compile_path(&mut ctx, &project.entrypoint, &mut HashMap::new())?;
-    let base_path = if project.entrypoint.is_file() {
-        project.entrypoint.parent().unwrap().canonicalize()?
-    } else {
-        project.entrypoint.canonicalize()?
-    };
-
-    // Paths in the JSON format are shown relative to where the command runs, so the `file` they
-    // print can be opened; the human format is relative to the project's sources
-    let json_relative_to = env::current_dir().unwrap_or_else(|_| base_path.clone());
-
-    // Problems with the lint configuration are reported before compiling, but don't stop it, so
-    // that every error is reported at once
-    report_diagnostics(config_diagnostics, &base_path, format, &json_relative_to);
 
     if report_diagnostics(
-        ctx.take_diagnostics(),
+        ctx.take_diagnostics()
+            .into_iter()
+            .map(Report::Diagnostic)
+            .collect(),
         &base_path,
         format,
         &json_relative_to,
@@ -874,13 +983,9 @@ fn build(args: BuildArgs) -> Result<()> {
 
             for (name, ptr, metadata) in exports {
                 if dist_dir.is_some() && !file_names.insert(name.clone()) {
-                    eprintln!(
-                        "{}",
-                        format!("Duplicate export with name `{name}`, aborting")
-                            .red()
-                            .bold()
-                    );
-                    process::exit(i32::from(REFUSED));
+                    return Err(refused(format!(
+                        "Duplicate export with name `{name}`, aborting"
+                    )));
                 }
 
                 let output = hex_output(&allocator, ptr, args.split)?;
@@ -922,8 +1027,7 @@ fn build(args: BuildArgs) -> Result<()> {
             )?;
 
             let Some(program) = exports.into_iter().next() else {
-                eprintln!("{}", format!("Export `{export}` not found").red().bold());
-                process::exit(i32::from(WRONG_CALL));
+                return Err(wrong_call(format!("Export `{export}` not found")));
             };
 
             (program.ptr, program.debug_metadata)
@@ -942,13 +1046,9 @@ fn build(args: BuildArgs) -> Result<()> {
         {
             program
         } else {
-            eprintln!(
-                "{}",
-                "No `main` function found (you can specify an entrypoint with `--export`)"
-                    .red()
-                    .bold()
-            );
-            process::exit(i32::from(WRONG_CALL));
+            return Err(wrong_call(
+                "No `main` function found (you can specify an entrypoint with `--export`)",
+            ));
         };
 
         print!(
@@ -1158,6 +1258,8 @@ fn test(args: TestArgs) -> Result<()> {
         .tests(&mut ctx, &mut allocator, None, None, &base_path, false)
         .map_err(|error| diagnostic_error(error, &base_path, args.format.format))?;
 
+    let json_relative_to = env::current_dir().unwrap_or_else(|_| base_path.clone());
+
     let len = tests.len();
 
     let mut failed = false;
@@ -1175,12 +1277,21 @@ fn test(args: TestArgs) -> Result<()> {
                 .bold()
         );
 
-        if let Err((failure, trace)) =
-            run_and_trace_test(&mut ctx, &mut allocator, test, &base_path, args.cost)
-        {
+        if let Err((failure, trace)) = run_and_trace_test(
+            &mut ctx,
+            &mut allocator,
+            test,
+            &base_path,
+            args.cost,
+            args.format.format,
+        ) {
             if args.format.format == OutputFormat::Json {
-                let mut record =
-                    JsonTestFailure::new(name, &failure.message, failure.cost_exceeded);
+                let mut record = JsonTestFailure::new(
+                    name,
+                    test.path.display(&json_relative_to),
+                    &failure.message,
+                    failure.cost_exceeded,
+                );
 
                 if let Some(Ok(trace)) = &trace {
                     record.trace = Some(trace.clone());
@@ -1249,14 +1360,25 @@ fn run_test(
     program: NodePtr,
     target: ClvmTarget,
     cost: CostArgs,
+    format: OutputFormat,
 ) -> Result<(), TestFailure> {
-    match run_program(
-        allocator,
-        &DebugDialect::new(target.flags(), true),
-        program,
-        NodePtr::NIL,
-        cost.max_cost,
-    ) {
+    let dialect = DebugDialect::new(target.flags(), format == OutputFormat::Human);
+
+    let result = run_program(allocator, &dialect, program, NodePtr::NIL, cost.max_cost);
+
+    // In JSON mode, `debug` statements print as JSON records instead of human text
+    if format == OutputFormat::Json {
+        for message in dialect.log() {
+            let json = JsonDebug::new(message.srcloc, message.message);
+            // Serializing these plain data types can't fail
+            eprintln!(
+                "{}",
+                serde_json::to_string(&json).expect("a debug message serializes to JSON")
+            );
+        }
+    }
+
+    match result {
         Ok(output) => {
             if let SExp::Atom = allocator.sexp(output.1)
                 && allocator.atom(output.1).is_empty()
@@ -1295,10 +1417,11 @@ fn run_and_trace_test(
     test: &CompiledTest,
     base_path: &Path,
     cost: CostArgs,
+    format: OutputFormat,
 ) -> Result<(), (TestFailure, Option<Result<String, String>>)> {
     let checkpoint = allocator.checkpoint();
 
-    let failure = match run_test(allocator, test.ptr, ctx.target(), cost) {
+    let failure = match run_test(allocator, test.ptr, ctx.target(), cost, format) {
         Ok(()) => return Ok(()),
         Err(failure) => failure,
     };
@@ -1461,7 +1584,7 @@ mod tests {
     use std::{fs, path::Path};
 
     use super::{
-        Command, CostArgs, DEFAULT_MAX_COST, ProgramFormat, build, debug, debug_in,
+        Command, CostArgs, DEFAULT_MAX_COST, OutputFormat, ProgramFormat, build, debug, debug_in,
         debug_metadata_path, program_output, run_and_trace_test, run_test,
         single_debug_metadata_path, trace_test,
     };
@@ -1960,9 +2083,15 @@ mod tests {
             max_cost: DEFAULT_MAX_COST,
         };
 
-        let (failure, trace) =
-            run_and_trace_test(&mut ctx, &mut allocator, &tests[0], &project.path, cost)
-                .unwrap_err();
+        let (failure, trace) = run_and_trace_test(
+            &mut ctx,
+            &mut allocator,
+            &tests[0],
+            &project.path,
+            cost,
+            OutputFormat::Human,
+        )
+        .unwrap_err();
         assert_eq!(
             failure.message,
             "raise: (\"assertion failed at main.rue:6:5\" (\"too small\" 3))"
@@ -1995,9 +2124,24 @@ mod tests {
 
         // The second test fails, and its name contains the first's, which passes
         assert_eq!(tests[1].name.as_deref(), Some("fails_too"));
-        assert!(run_test(&mut allocator, tests[0].ptr, ClvmTarget::default(), cost).is_ok());
-        let failure =
-            run_test(&mut allocator, tests[1].ptr, ClvmTarget::default(), cost).unwrap_err();
+        assert!(
+            run_test(
+                &mut allocator,
+                tests[0].ptr,
+                ClvmTarget::default(),
+                cost,
+                OutputFormat::Human
+            )
+            .is_ok()
+        );
+        let failure = run_test(
+            &mut allocator,
+            tests[1].ptr,
+            ClvmTarget::default(),
+            cost,
+            OutputFormat::Human,
+        )
+        .unwrap_err();
         assert!(failure.raised);
 
         // The trace shows the test at its call to `check`, and the assertion with its argument
@@ -2009,21 +2153,41 @@ mod tests {
 
         // When a failure is traced, what tracing allocates is freed, along with what the test did
         let pairs = allocator.pair_count();
-        let (failure, traced) =
-            run_and_trace_test(&mut ctx, &mut allocator, &tests[1], &project.path, cost)
-                .unwrap_err();
+        let (failure, traced) = run_and_trace_test(
+            &mut ctx,
+            &mut allocator,
+            &tests[1],
+            &project.path,
+            cost,
+            OutputFormat::Human,
+        )
+        .unwrap_err();
         assert!(failure.raised);
         assert_eq!(traced, Some(Ok(trace.clone())));
         assert_eq!(allocator.pair_count(), pairs);
         assert!(
-            run_and_trace_test(&mut ctx, &mut allocator, &tests[0], &project.path, cost).is_ok()
+            run_and_trace_test(
+                &mut ctx,
+                &mut allocator,
+                &tests[0],
+                &project.path,
+                cost,
+                OutputFormat::Human
+            )
+            .is_ok()
         );
 
         // A failure that isn't a raise is traced too
         assert_eq!(tests[2].name.as_deref(), Some("divides"));
-        let (failure, traced) =
-            run_and_trace_test(&mut ctx, &mut allocator, &tests[2], &project.path, cost)
-                .unwrap_err();
+        let (failure, traced) = run_and_trace_test(
+            &mut ctx,
+            &mut allocator,
+            &tests[2],
+            &project.path,
+            cost,
+            OutputFormat::Human,
+        )
+        .unwrap_err();
         assert!(failure.raised);
         let traced = traced.unwrap().unwrap();
         assert!(traced.contains("main.rue:23:5, in divide"), "{traced}");
@@ -2038,17 +2202,29 @@ mod tests {
         // A test that returns something other than nil has no stack to show
         let program = assemble(&mut allocator, "(q . 1)").unwrap();
         assert!(
-            !run_test(&mut allocator, program, ClvmTarget::default(), cost)
-                .unwrap_err()
-                .raised
+            !run_test(
+                &mut allocator,
+                program,
+                ClvmTarget::default(),
+                cost,
+                OutputFormat::Human
+            )
+            .unwrap_err()
+            .raised
         );
         let returns_one = CompiledTest {
             ptr: program,
             ..tests[0].clone()
         };
-        let (_, traced) =
-            run_and_trace_test(&mut ctx, &mut allocator, &returns_one, &project.path, cost)
-                .unwrap_err();
+        let (_, traced) = run_and_trace_test(
+            &mut ctx,
+            &mut allocator,
+            &returns_one,
+            &project.path,
+            cost,
+            OutputFormat::Human,
+        )
+        .unwrap_err();
         assert_eq!(traced, None);
     }
 
@@ -2349,14 +2525,28 @@ mod tests {
             .unwrap();
 
         assert!(
-            run_and_trace_test(&mut ctx, &mut allocator, &tests[0], &project.path, cost).is_ok()
+            run_and_trace_test(
+                &mut ctx,
+                &mut allocator,
+                &tests[0],
+                &project.path,
+                cost,
+                OutputFormat::Human
+            )
+            .is_ok()
         );
 
         // The trace runs it again with the same flags, so it fails at the assertion rather than at
         // `keccak256`
-        let (failure, trace) =
-            run_and_trace_test(&mut ctx, &mut allocator, &tests[1], &project.path, cost)
-                .unwrap_err();
+        let (failure, trace) = run_and_trace_test(
+            &mut ctx,
+            &mut allocator,
+            &tests[1],
+            &project.path,
+            cost,
+            OutputFormat::Human,
+        )
+        .unwrap_err();
         assert!(
             failure.message.contains("assertion failed"),
             "{}",
@@ -2421,8 +2611,14 @@ mod tests {
             let tests = tree
                 .tests(&mut ctx, &mut allocator, None, None, &project.path, false)
                 .unwrap();
-            let result =
-                run_and_trace_test(&mut ctx, &mut allocator, &tests[0], &project.path, cost);
+            let result = run_and_trace_test(
+                &mut ctx,
+                &mut allocator,
+                &tests[0],
+                &project.path,
+                cost,
+                OutputFormat::Human,
+            );
 
             if operand_limits {
                 // The trace runs it again with `LIMITS`, so it fails in the same place
@@ -2475,6 +2671,7 @@ mod tests {
             program,
             ClvmTarget::default(),
             CostArgs { max_cost },
+            OutputFormat::Human,
         )
         .map_err(|failure| failure.message)
     }
