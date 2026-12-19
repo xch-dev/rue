@@ -78,3 +78,52 @@ test fn narrowed(value: Any) -> Int {
         0
     }
 }
+
+// A balanced tree of the given number of levels, which is of type `T<levels>`
+fn tower(levels: Int) -> Any {
+    if levels == 0 {
+        1
+    } else {
+        let next = tower(levels - 1);
+        (next, next)
+    }
+}
+
+// A tree like `tower`, with a pair in place of its last `Int`
+fn tower_with_pair(levels: Int) -> Any {
+    if levels == 0 {
+        (1, 1)
+    } else {
+        (tower(levels - 1), tower_with_pair(levels - 1))
+    }
+}
+
+// Every helper is called on a valid value, and the last one checked can fail
+test fn full_values() {
+    assert tower(10) is T10;
+    assert !(tower_with_pair(10) is T10);
+}
+
+// A valid value of the deepest type is too costly to check, but each of its helpers is called down
+// the first of each pair, where an `Int` in place of a pair or a pair in place of an `Int` fails
+test fn deep_values() {
+    assert !(tower(17) is T18);
+    assert !(tower(19) is T18);
+}
+
+// Each arm of a match with shared checks can be taken
+test fn match_arm_values() {
+    assert match_arm(tower(4)) == 4;
+    assert match_arm(tower(3)) == 3;
+    assert match_arm(tower_with_pair(4)) == 0;
+    assert match_arm(nil) == 0;
+}
+
+// A computed or bound value that fails the check
+test fn failing_values() {
+    assert !computed_value(tower(2));
+    assert !computed_value(tower_with_pair(3));
+    assert !bound_value(tower(4));
+    assert narrowed(tower_with_pair(4)) == 0;
+    assert narrowed(tower(4)) == 2;
+}
