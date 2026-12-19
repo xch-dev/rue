@@ -37,6 +37,27 @@ test fn not_a_pair(value: Any) -> Bool {
     value is T4
 }
 
+// Like `T<n>`, but each part can be nil, so a valid value of the deepest type is cheap to check
+type U0 = Int;
+type U1 = (U0, U0) | nil;
+type U2 = (U1, U1) | nil;
+type U3 = (U2, U2) | nil;
+type U4 = (U3, U3) | nil;
+type U5 = (U4, U4) | nil;
+type U6 = (U5, U5) | nil;
+type U7 = (U6, U6) | nil;
+type U8 = (U7, U7) | nil;
+type U9 = (U8, U8) | nil;
+type U10 = (U9, U9) | nil;
+type U11 = (U10, U10) | nil;
+type U12 = (U11, U11) | nil;
+type U13 = (U12, U12) | nil;
+type U14 = (U13, U13) | nil;
+type U15 = (U14, U14) | nil;
+type U16 = (U15, U15) | nil;
+type U17 = (U16, U16) | nil;
+type U18 = (U17, U17) | nil;
+
 // The check stays small however many levels there are
 test fn deep(value: Any) -> Bool {
     value is T18
@@ -126,4 +147,21 @@ test fn failing_values() {
     assert !bound_value(tower(4));
     assert narrowed(tower_with_pair(4)) == 0;
     assert narrowed(tower(4)) == 2;
+}
+
+// A value that goes down the first of each pair, with nil for each rest
+fn spine(levels: Int) -> Any {
+    if levels == 0 {
+        1
+    } else {
+        (spine(levels - 1), nil)
+    }
+}
+
+// Each helper of the deepest check is called, and each one can pass or fail
+test fn deep_spine_values() {
+    assert spine(18) is U18;
+    assert (nil, spine(17)) is U18;
+    assert !(spine(19) is U18);
+    assert !(spine(17) is U18);
 }

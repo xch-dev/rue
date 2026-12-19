@@ -102,7 +102,9 @@ impl Hash for SharedCheck {
 /// with helpers is run as a program of its own, so smaller checks are copied in. Sharing checks
 /// of 5 nodes saves a few bytes for some types, such as `[(Bytes32, Int), (Bytes32, Int)]`, but
 /// costs more for others whose checks are short comparisons, such as the struct tags in
-/// `tests/guards/pair_parts.rue`. No program in the tests gets larger with this limit.
+/// `tests/guards/pair_parts.rue`. No program in the tests gets larger with this limit, but since
+/// nodes don't all generate the same amount of code, a check whose shared parts are mostly cheap
+/// tests, such as of `([nil], [nil])`, can be a few bytes larger than if it were copied in.
 pub const SHARED_CHECK_MIN_SIZE: usize = 8;
 
 /// A check that's ready to be generated, with each part that's used in more than one place as a
