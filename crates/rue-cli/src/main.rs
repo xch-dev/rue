@@ -1856,6 +1856,20 @@ mod tests {
         let error =
             run_explain(&[program, "--debug-metadata", other.to_str().unwrap()]).unwrap_err();
         assert!(error.contains("isn't valid for the program"), "{error}");
+
+        // A path that isn't a file is an error, rather than read as an atom, but CLVM text isn't
+        // a path even if it has a `/` in it
+        for path in [
+            project.path.to_str().unwrap(),
+            "missing/main.rue.hex",
+            "main.clvm",
+        ] {
+            let error = run_explain(&[path]).unwrap_err();
+            assert!(error.contains("isn't a program file"), "{error}");
+        }
+        let divide = run_explain(&["(/ 2 5)"]).unwrap();
+        assert!(divide.contains("solution@2 / solution@5"), "{divide}");
+        assert!(run_explain(&["1"]).is_ok());
     }
 
     #[test]
@@ -1922,6 +1936,25 @@ mod tests {
         assert_eq!(
             crate::explain_in(&parse(&[file.to_str().unwrap()]), &elsewhere.path).unwrap(),
             after
+        );
+
+        // Even through a `..` that passes through another project
+        fs::write(
+            elsewhere.path.join("Rue.toml"),
+            "[compiler]\nhard_fork_2 = true\n",
+        )
+        .unwrap();
+        let other = TempProject::new("explain-other-file", "fn main() -> Int {\n    1\n}\n");
+        let other_file = other.path.join("program.clvm");
+        fs::write(&other_file, "(64 2 5 11)\n").unwrap();
+        let through = elsewhere
+            .path
+            .join("..")
+            .join(other.path.file_name().unwrap())
+            .join("program.clvm");
+        assert_eq!(
+            crate::explain_in(&parse(&[through.to_str().unwrap()]), &elsewhere.path).unwrap(),
+            before
         );
 
         // Explaining doesn't run the program, so other parts of the target don't matter, and

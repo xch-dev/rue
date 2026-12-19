@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Parser;
 use clvmr::{Allocator, serde::node_to_bytes};
 use rue_clvm::assemble_for;
@@ -47,12 +47,27 @@ pub fn explain_in(args: &ExplainArgs, dir: &Path) -> Result<String> {
     let file = dir.join(&args.program);
     let is_file = file.is_file();
 
-    let project_dir = match file.parent() {
-        Some(parent) if is_file => parent,
-        _ => dir,
+    // A path that isn't a file would be read as an atom, so a mistyped path is an error rather
+    // than the explanation of something else. CLVM text that's a list can't be a path.
+    let looks_like_path = !args.program.trim_start().starts_with('(')
+        && (args.program.contains(['/', '\\'])
+            || [".hex", ".clvm"]
+                .iter()
+                .any(|extension| args.program.ends_with(extension)));
+    if file.is_dir() || (!is_file && looks_like_path) {
+        bail!("{} isn't a program file", args.program);
+    }
+
+    // The project is found from where the file really is, rather than through any `..` in its path
+    let project_dir = if is_file {
+        fs::canonicalize(&file)?
+            .parent()
+            .map_or_else(|| dir.to_path_buf(), Path::to_path_buf)
+    } else {
+        dir.to_path_buf()
     };
     let hard_fork_2 = args.hard_fork_2
-        || find_project(project_dir, true)?.is_some_and(|project| project.options.hard_fork_2);
+        || find_project(&project_dir, true)?.is_some_and(|project| project.options.hard_fork_2);
 
     let (text, hex, sidecar_path) = if is_file {
         let text =
