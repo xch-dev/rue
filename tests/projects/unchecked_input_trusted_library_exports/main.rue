@@ -7,6 +7,6 @@ export fn commit(#[trusted] mod_hash: Bytes32, owner: Bytes32) -> Bytes32 {
     sha256(mod_hash + owner)
 }
 
-fn main(a: Bytes32, b: Bytes32) -> Bytes32 {
-    leaf(a, b)
+fn main(a: Bytes32, b: Bytes32, c: Bytes32, d: Bytes32) -> (Bytes32, Bytes32) {
+    (leaf(a, b), other::main(c, d))
 }

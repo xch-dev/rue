@@ -1,0 +1,4 @@
+// The parser reports a malformed attribute on a parameter, so it isn't also reported as misplaced
+fn main(#[] value: Int) -> Int {
+    value
+}

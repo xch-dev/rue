@@ -399,20 +399,21 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
         // The summary of `main` is also what it does when it's called, by itself or by another
         // file's `main`, where its parameters aren't trusted, so if any are marked `#[trusted]`,
         // it's analyzed again with them trusted for what's reported
-        let Symbol::Function(function) = cx.db().symbol(main) else {
-            unreachable!("`main` is a function");
-        };
+        let trusted: BTreeSet<usize> = main_item(cx, input, main)
+            .map(|(_, item)| {
+                item.parameters()
+                    .enumerate()
+                    .filter(|(_, parameter)| parameter.is_trusted())
+                    .map(|(index, _)| index)
+                    .collect()
+            })
+            .unwrap_or_default();
 
-        if main_item(cx, input, main).is_some()
-            && function
-                .parameters
-                .iter()
-                .any(|&parameter| cx.db().is_trusted_parameter(parameter))
-        {
-            let summary = Analysis::new(cx, input, &summaries, main, true).run();
-            report(cx, input, main, &summary);
-        } else {
+        if trusted.is_empty() {
             report(cx, input, main, &summaries[&main]);
+        } else {
+            let summary = Analysis::new(cx, input, &summaries, main, trusted).run();
+            report(cx, input, main, &summary);
         }
     }
 }
@@ -454,7 +455,7 @@ fn summarize(
         while let Some(&function) = functions.get(index) {
             index += 1;
 
-            let mut analysis = Analysis::new(cx, input, summaries, function, false);
+            let mut analysis = Analysis::new(cx, input, summaries, function, BTreeSet::new());
             let summary = analysis.run();
 
             for callee in analysis.callees {
@@ -766,9 +767,9 @@ struct Analysis<'c, 'a, 'i> {
     input: &'c LintInput<'i>,
     summaries: &'c HashMap<SymbolId, Summary>,
     parameters: Vec<SymbolId>,
-    /// Whether the parameters marked `#[trusted]` are trusted, which is only the case for the
-    /// `main` being reported, not where it's called.
-    trusts_parameters: bool,
+    /// The indices of the parameters marked `#[trusted]`, which are only trusted for the `main`
+    /// being reported, not where it's called.
+    trusted: BTreeSet<usize>,
     body: HirId,
     summary: Summary,
     /// The functions that are called, whose summaries are needed.
@@ -792,7 +793,7 @@ impl<'c, 'a, 'i> Analysis<'c, 'a, 'i> {
         input: &'c LintInput<'i>,
         summaries: &'c HashMap<SymbolId, Summary>,
         function: SymbolId,
-        trusts_parameters: bool,
+        trusted: BTreeSet<usize>,
     ) -> Self {
         let Symbol::Function(symbol) = cx.db().symbol(function) else {
             unreachable!("only functions are analyzed");
@@ -806,7 +807,7 @@ impl<'c, 'a, 'i> Analysis<'c, 'a, 'i> {
             input,
             summaries,
             parameters,
-            trusts_parameters,
+            trusted,
             body,
             summary: Summary::default(),
             callees: Vec::new(),
@@ -1170,7 +1171,7 @@ impl<'c, 'a, 'i> Analysis<'c, 'a, 'i> {
         if let Some(index) = self.parameters.iter().position(|&param| param == symbol) {
             // The value of a parameter of `main` marked `#[trusted]` is checked by whoever
             // provides it
-            if self.trusts_parameters && self.cx.db().is_trusted_parameter(symbol) {
+            if self.trusted.contains(&index) {
                 return Flow::default();
             }
 

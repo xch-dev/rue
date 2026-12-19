@@ -34,7 +34,19 @@ fn main(
     b: Bytes32,
     c: Bytes32,
     d: Bytes32,
+    e: Bytes32,
+    f: Bytes32,
 ) -> List<Bytes32> {
     #![trusted]
-    [helper(value, twice), sha256(inner_attribute + a), helper(a, b), inner::call(c, d)]
+
+    #[trusted]
+    let statement = e;
+
+    [
+        helper(value, twice),
+        sha256(inner_attribute + a),
+        helper(a, b),
+        inner::call(c, d),
+        sha256(statement + f),
+    ]
 }
