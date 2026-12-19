@@ -674,6 +674,10 @@ fn test_check_shares_repeated_parts() {
     let generated = plan.check.size() + plan.helpers.iter().map(Check::size).sum::<usize>();
     assert!(generated < 24 * 10, "{generated}");
 
+    // The size counts each helper once, and each call after its first use as one node, so it's
+    // the size of the generated code less the call in place of each helper's first use
+    assert_eq!(generated, check.size() + plan.helpers.len());
+
     // And the check is still correct, as shared and as planned
     let check = t.check(any, levels[12]).unwrap();
     let plan = check.plan();
