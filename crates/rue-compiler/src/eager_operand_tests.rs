@@ -54,6 +54,14 @@ fn guards_on_long_operands_are_kept() {
         ("fn main(x: Int) -> Bool { x > 1000 || x * 3 > 5 }", "1"),
         ("fn main(x: Int) -> Bool { x < 1000 && x / 3 > 5 }", "()"),
         ("fn main(x: Int) -> Bool { x < 1000 && x % 3 > 1 }", "()"),
+        (
+            "fn main(x: Int) -> Bool { x < 1000 && divmod(x, 3).first > 5 }",
+            "()",
+        ),
+        (
+            "fn main(x: Int) -> Bool { x < 1000 && product([x, 3]) > 5 }",
+            "()",
+        ),
     ] {
         for options in [
             CompilerOptions::default(),
@@ -70,4 +78,22 @@ fn guards_on_long_operands_are_kept() {
             );
         }
     }
+}
+
+#[test]
+fn substituted_products_stay_guarded() {
+    // The source computes `p` before the guard, so debug and `operand_limits` builds fail for a long
+    // `x`. A default release build substitutes it where it's referenced, behind the guard, which
+    // only removes a `LIMITS` failure, and must not evaluate it early again.
+    let source = "fn main(x: Int) -> Bool { let p = x * 3; x < 1000 && p > 5 }";
+    let solution = format!("(0x01{})", "00".repeat(299));
+
+    assert_eq!(
+        run_with_limits(source, CompilerOptions::default(), &solution).as_deref(),
+        Ok("()")
+    );
+    assert_eq!(
+        run_with_limits(source, CompilerOptions::debug(), &solution),
+        Err("InvalidOperatorArg: *".to_string())
+    );
 }
