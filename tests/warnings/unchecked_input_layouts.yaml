@@ -8,30 +8,40 @@ diagnostics:
 - |-
   `outer` is from the solution, but nothing checks its length, so the concatenation can be split into different values that give the same bytes at unchecked_input_layouts.rue:48:12
     note: Declare it with a type that doesn't have a fixed length, such as `Bytes`, and check it with `assert value is Bytes32`; or compute a coin id with `coinid`, which checks its arguments
+    help: If `outer` is curried, or supplied by an outer puzzle that checks it, mark it as trusted
 - |-
   `value` is from the solution, but nothing checks its length, so the concatenation can be split into different values that give the same bytes at unchecked_input_layouts.rue:70:12
     note: Declare it with a type that doesn't have a fixed length, such as `Bytes`, and check it with `assert value is Bytes32`; or compute a coin id with `coinid`, which checks its arguments
+    help: If `value` is curried, or supplied by an outer puzzle that checks it, mark it as trusted
 - |-
   `value` is from the solution, but nothing checks its length, so the concatenation can be split into different values that give the same bytes at unchecked_input_layouts.rue:85:12
     note: Declare it with a type that doesn't have a fixed length, such as `Bytes`, and check it with `assert value is Bytes32`; or compute a coin id with `coinid`, which checks its arguments
+    help: If `value` is curried, or supplied by an outer puzzle that checks it, mark it as trusted
 - |-
   `value` is from the solution, but nothing checks its length, so the concatenation can be split into different values that give the same bytes at unchecked_input_layouts.rue:108:12
     note: Declare it with a type that doesn't have a fixed length, such as `Bytes`, and check it with `assert value is Bytes32`; or compute a coin id with `coinid`, which checks its arguments
+    help: If `value` is curried, or supplied by an outer puzzle that checks it, mark it as trusted
 - |-
   `value` is from the solution, but nothing checks its length, so the concatenation can be split into different values that give the same bytes at unchecked_input_layouts.rue:119:12
     note: Declare it with a type that doesn't have a fixed length, such as `Bytes`, and check it with `assert value is Bytes32`; or compute a coin id with `coinid`, which checks its arguments
+    help: If `value` is curried, or supplied by an outer puzzle that checks it, mark it as trusted
 - |-
   `value` is from the solution, but nothing checks its length, so the concatenation can be split into different values that give the same bytes at unchecked_input_layouts.rue:126:12
     note: Declare it with a type that doesn't have a fixed length, such as `Bytes`, and check it with `assert value is Bytes32`; or compute a coin id with `coinid`, which checks its arguments
+    help: If `value` is curried, or supplied by an outer puzzle that checks it, mark it as trusted
 - |-
   `value` is from the solution, but nothing checks its length, so the concatenation can be split into different values that give the same bytes at unchecked_input_layouts.rue:132:12
     note: Declare it with a type that doesn't have a fixed length, such as `Bytes`, and check it with `assert value is Bytes32`; or compute a coin id with `coinid`, which checks its arguments
+    help: If `value` is curried, or supplied by an outer puzzle that checks it, mark it as trusted
 - |-
   `value` is from the solution, but nothing checks its length, so the concatenation can be split into different values that give the same bytes at unchecked_input_layouts.rue:139:12
     note: Declare it with a type that doesn't have a fixed length, such as `Bytes`, and check it with `assert value is Bytes32`; or compute a coin id with `coinid`, which checks its arguments
+    help: If `value` is curried, or supplied by an outer puzzle that checks it, mark it as trusted
 - |-
   `value` is from the solution, but nothing checks its length, so the concatenation can be split into different values that give the same bytes at unchecked_input_layouts.rue:155:12
     note: Declare it with a type that doesn't have a fixed length, such as `Bytes`, and check it with `assert value is Bytes32`; or compute a coin id with `coinid`, which checks its arguments
+    help: If `value` is curried, or supplied by an outer puzzle that checks it, mark it as trusted
 - |-
   `value` is from the solution, but nothing checks its length, so the concatenation can be split into different values that give the same bytes at unchecked_input_layouts.rue:172:12
     note: Declare it with a type that doesn't have a fixed length, such as `Bytes`, and check it with `assert value is Bytes32`; or compute a coin id with `coinid`, which checks its arguments
+    help: If `value` is curried, or supplied by an outer puzzle that checks it, mark it as trusted
