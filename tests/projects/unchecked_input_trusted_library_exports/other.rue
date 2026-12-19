@@ -1,0 +1,5 @@
+// Another file's `main` is a program of its own, so its parameters can be trusted, but the values
+// that `main.rue` passes to it when calling it aren't
+export fn main(#[trusted] mod_hash: Bytes32, owner: Bytes32) -> Bytes32 {
+    sha256(mod_hash + owner)
+}

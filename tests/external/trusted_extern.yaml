@@ -1,0 +1,2 @@
+diagnostics:
+- "`#[trusted]` can only be used on a parameter of `main`, or of a function that the main file exports at trusted_extern.rue:3:22"

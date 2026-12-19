@@ -78,21 +78,21 @@ impl ScopedLintLevels {
 
                 let inner = attribute.is_inner();
 
-                // `#[trusted]` isn't a lint level, but marks a parameter of an entrypoint as trusted,
-                // which the compiler reads from the parameter itself
-                if attribute.is_trusted() {
-                    // An attribute with nothing to apply to after an item that failed to parse has
-                    // already been reported by the parser
-                    let has_target = if inner {
-                        inner_target(&attribute).is_some()
-                    } else {
-                        target(&attribute).is_some()
-                    };
+                let target = if inner {
+                    inner_target(&attribute)
+                } else {
+                    target(&attribute)
+                };
 
+                // `#[trusted]` isn't a lint level, but marks a parameter of an entrypoint as trusted,
+                // which the `unchecked_input` lint reads from the parameter itself
+                if attribute.is_trusted() {
                     let in_main_file = main_file == Some(&source.kind);
 
+                    // An attribute with nothing to apply to after an item that failed to parse has
+                    // already been reported by the parser
                     if (inner || !is_entrypoint_parameter(&attribute, in_main_file))
-                        && (has_target || !is_after_failed_item(&attribute))
+                        && (target.is_some() || !is_after_failed_item(&attribute))
                     {
                         error(
                             DiagnosticKind::MisplacedTrustedAttribute,
@@ -114,16 +114,12 @@ impl ScopedLintLevels {
                     continue;
                 }
 
-                let target = if inner {
-                    inner_target(&attribute)
-                } else {
-                    target(&attribute)
-                };
-
                 if target.is_none() {
-                    // This is after an item that failed to parse, which has already been reported
-                    // by the parser
-                    if is_after_failed_item(&attribute) {
+                    // This is after an item that failed to parse, or is a malformed attribute on
+                    // a parameter, either of which has already been reported by the parser
+                    if is_after_failed_item(&attribute)
+                        || (attribute.name().is_none() && is_on_parameter(&attribute))
+                    {
                         continue;
                     }
 
@@ -447,6 +443,14 @@ fn is_entrypoint_parameter(attribute: &AstAttribute, in_main_file: bool) -> bool
         .and_then(|parameter| parameter.parent())
         .and_then(AstFunctionItem::cast)
         .is_some_and(|function| function.is_entrypoint(in_main_file))
+}
+
+/// Whether the attribute is written before a function parameter.
+fn is_on_parameter(attribute: &AstAttribute) -> bool {
+    attribute
+        .syntax()
+        .parent()
+        .is_some_and(|parent| parent.kind() == SyntaxKind::FunctionParameter)
 }
 
 /// Whether attributes can be attached to the node. An `if`, `match` or `for` directly in a block

@@ -454,7 +454,7 @@ impl AstFunctionItem {
     /// Whether the function is an entrypoint, which is compiled as a program whose parameters are
     /// the solution: a `main` function at the top level of a file, or an exported function at the
     /// top level of the main file (which `in_main_file` says this is). The exports of other files
-    /// are library functions.
+    /// are library functions, and a function loaded `from` a compiled file has no body to run.
     pub fn is_entrypoint(&self, in_main_file: bool) -> bool {
         let top_level = self
             .syntax()
@@ -462,6 +462,7 @@ impl AstFunctionItem {
             .is_some_and(|parent| parent.kind() == SyntaxKind::Document);
 
         top_level
+            && self.source_path().is_none()
             && ((in_main_file && self.export().is_some())
                 || self.name().is_some_and(|name| name.text() == "main"))
     }
