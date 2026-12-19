@@ -29,9 +29,12 @@ const MAX_WIDTH: usize = 100;
 /// program from producing output that's quadratic (or worse) in its size.
 const MAX_NESTING: usize = 64;
 
-/// How deeply expressions are nested in a line at most before the rest isn't shown, which keeps
-/// printing a pathological program from taking time quadratic in its size.
+/// How deeply expressions and values are nested in a line at most before the rest isn't shown,
+/// which keeps printing a pathological program from taking time quadratic in its size.
 const MAX_EXPR_DEPTH: usize = 128;
+
+/// What's shown in place of an expression or value that's nested too deeply.
+const HIDDEN: &str = "/* nested too deeply to show */";
 
 /// How many times a line is wrapped inside of itself at most, which keeps wrapping a deeply nested
 /// line from taking quadratic time.
@@ -364,7 +367,7 @@ struct Printer<'a> {
     in_comment: bool,
     /// How deeply the lines are nested in blocks inside of expressions.
     depth: usize,
-    /// How deeply the expression that's being rendered is nested in the line it's on.
+    /// How deeply the expression or value that's being rendered is nested in the line it's on.
     expr_depth: Cell<usize>,
     lines: &'a mut Vec<Line>,
 }
@@ -547,19 +550,28 @@ impl Printer<'_> {
     /// An expression as text, which can span several lines (for a block inside of it). It's in
     /// parentheses if it binds more loosely than `min`.
     fn expr(&self, expr: &Expr, min: u8) -> String {
-        let depth = self.expr_depth.get();
-        if depth >= MAX_EXPR_DEPTH {
-            self.hide();
-            return "...".to_string();
-        }
-        self.expr_depth.set(depth + 1);
-        let (text, prec) = grow_stack(|| self.expr_prec(expr));
-        self.expr_depth.set(depth);
+        let (text, prec) = self.nested((HIDDEN.to_string(), PREC_ATOM), || {
+            grow_stack(|| self.expr_prec(expr))
+        });
         if prec < min {
             format!("({text})")
         } else {
             text
         }
+    }
+
+    /// Renders an expression or value that's nested in the line, or `hidden` if it's nested too
+    /// deeply.
+    fn nested<T>(&self, hidden: T, render: impl FnOnce() -> T) -> T {
+        let depth = self.expr_depth.get();
+        if depth >= MAX_EXPR_DEPTH {
+            self.hide();
+            return hidden;
+        }
+        self.expr_depth.set(depth + 1);
+        let rendered = render();
+        self.expr_depth.set(depth);
+        rendered
     }
 
     fn expr_prec(&self, expr: &Expr) -> (String, u8) {
@@ -864,7 +876,9 @@ impl Printer<'_> {
     }
 
     fn value(&self, value: &Value) -> String {
-        grow_stack(|| self.value_inner(value))
+        self.nested(HIDDEN.to_string(), || {
+            grow_stack(|| self.value_inner(value))
+        })
     }
 
     fn value_inner(&self, value: &Value) -> String {

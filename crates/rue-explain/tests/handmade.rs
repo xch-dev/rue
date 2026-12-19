@@ -353,9 +353,9 @@ fn deeply_nested_programs() {
 
 #[test]
 fn deeply_nested_expressions() {
-    // `(i 2 (i 2 ... 1) (q . 1))` and `(+ 2 (+ 2 ... 1))`, which are expressions nested in a line
-    // rather than blocks. Showing all of them would take time quadratic in the depth, so the rest
-    // is cut off
+    // `(i 2 (i 2 ... 1) (q . 1))`, `(+ 2 (+ 2 ... 1))` and `(c 2 (c (c ... ()) ()))`, which are
+    // expressions and values nested in a line rather than blocks. Showing all of them would take
+    // time quadratic in the depth, so the rest is cut off
     let depth = 20_000;
     let selects = format!(
         "{}01{}",
@@ -363,8 +363,13 @@ fn deeply_nested_expressions() {
         "ffff0101ff0180".repeat(depth)
     );
     let adds = format!("{}01{}", "ff10ff02ff".repeat(depth), "80".repeat(depth));
+    let lists = format!(
+        "{}02{}",
+        "ff04ff02ffff04ff".repeat(depth),
+        "ff808080".repeat(depth)
+    );
 
-    for (hex, operator) in [(selects, "select("), (adds, "+ ")] {
+    for (hex, operator) in [(selects, "select("), (adds, "+ "), (lists, "[")] {
         let mut allocator = Allocator::new();
         let bytes = hex::decode(hex).unwrap();
         let ptr = clvmr::serde::node_from_bytes(&mut allocator, &bytes).unwrap();
@@ -373,7 +378,10 @@ fn deeply_nested_expressions() {
         verify(&mut allocator, &explanation, ptr, NodePtr::NIL).unwrap();
 
         let rendered = explanation.render();
-        assert!(rendered.contains("..."), "{rendered}");
+        assert!(
+            rendered.contains("/* nested too deeply to show */"),
+            "{rendered}"
+        );
         let shown = rendered.matches(operator).count();
         assert!(
             (1..=200).contains(&shown),
