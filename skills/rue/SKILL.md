@@ -16,7 +16,8 @@ source directory; a single `.rue` file can be built directly.
    `severity`, `file`, `range`, `message`, `notes`, `suggestions` (with their edits) and, when
    the diagnostic names a misspelled name, a `candidates` array of what it might have meant —
    copy a candidate, never guess a name. `test_failure`, `debug` and `error` records have their
-   own shapes; `code` exists only on diagnostics.
+   own shapes; `code` exists only on diagnostics. (The query commands below print their answer
+   as one JSON record on stdout instead.)
 3. `rue test` — runs every `test fn` in the project (same `--format json`). A test fails if it
    raises or returns anything but `nil`; there is no expected-failure marker, so to test a
    rejection, put the check in a helper returning `Bool` and assert on that, then confirm the
@@ -25,6 +26,11 @@ source directory; a single `.rue` file can be built directly.
    test that runs over budget; in the rue repo each test's cost is also recorded in its `.yaml`
    snapshot.
 4. Read the diagnostics, fix, repeat. `rue fmt` formats (it skips files with syntax errors).
+   To ask the compiler a question instead of guessing: `rue info <file>:<line>:<col>` (what's at
+   that position — type, signature, docs, definition), `rue type <file> <name>`,
+   `rue eval <file> <constant>` (its value, as CLVM) and `rue doc <name>` (a standard-library
+   item's signature and docs, e.g. `rue doc CreateCoin`). All take `--format json`; `rue doc`
+   works anywhere, even outside a project, while the other three need one that compiles.
 5. Exit codes: `0` accepted, `1` refused (errors or failed tests), `2` wrong call (bad flags,
    no project, version-pinned `Rue.toml`), `3` a budget ran out. In scripts, tell "false" (1)
    from "ran out of budget" (3).

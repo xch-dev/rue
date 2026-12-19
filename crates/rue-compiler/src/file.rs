@@ -108,6 +108,19 @@ pub enum FileTree {
 
 static STD_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/std");
 
+/// The source of a standard-library file, such as `std/tree_hash.rue`. The standard library is
+/// compiled into every compiler but isn't part of any project's tree, so its sources are read
+/// from here instead.
+pub fn std_source(kind: &SourceKind) -> Option<Source> {
+    let SourceKind::Std(path) = kind else {
+        return None;
+    };
+
+    let file = STD_DIR.get_file(path)?;
+    let text = String::from_utf8(file.contents().to_vec()).ok()?;
+    Some(Source::new(Arc::from(text), kind.clone()))
+}
+
 impl FileTree {
     pub fn empty(ctx: &mut Compiler) -> Result<Self, Error> {
         Self::load_std_dir(ctx, "empty".to_string(), &[])
@@ -561,6 +574,28 @@ impl FileTree {
         }
 
         Ok(exports)
+    }
+
+    /// Compiles one symbol to the program that computes its value — for example a constant whose
+    /// value `rue eval` prints — whether or not it's exported.
+    pub fn compile_symbol(
+        &self,
+        ctx: &mut Compiler,
+        allocator: &mut Allocator,
+        symbol: SymbolId,
+        base_path: &Path,
+    ) -> Result<CompiledExport, Error> {
+        let program = codegen(ctx, allocator, symbol, base_path.to_path_buf(), false)?;
+
+        Ok(CompiledExport {
+            name: ctx
+                .symbol(symbol)
+                .name()
+                .map_or_else(String::new, |name| name.text().to_string()),
+            symbol,
+            ptr: program.ptr,
+            debug_metadata: program.debug_metadata,
+        })
     }
 
     pub fn tests(

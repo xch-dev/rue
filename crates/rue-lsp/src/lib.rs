@@ -4,6 +4,7 @@ mod cache;
 mod paths;
 mod position;
 mod project;
+pub mod query;
 mod worker;
 
 pub use paths::encode_uris;
@@ -48,10 +49,7 @@ use tower_lsp_server::ls_types::{
 };
 use tower_lsp_server::{Client, LanguageServer};
 
-use crate::cache::{
-    HintKind, HintOptions, HoverInfo, Rename, Signatures, SymbolHoverKind, field_declarations,
-    markdown,
-};
+use crate::cache::{HintKind, HintOptions, Rename, Signatures, hover_declaration, markdown};
 use crate::paths::{Paths, document, file_name, uri_to_path};
 use crate::position::{offset_to_position, offsets_to_range, source_range};
 use crate::worker::{Diagnostics, Shared, State, Worker};
@@ -660,69 +658,7 @@ fn hover(cache: &mut Cache, position: Position) -> Option<Hover> {
         .flat_map(|hovered| {
             let declaration = MarkedString::LanguageString(LanguageString {
                 language: "rue".to_string(),
-                value: match &hovered.info {
-                    HoverInfo::Symbol(info) => match &info.kind {
-                        SymbolHoverKind::Binding { type_name } => {
-                            format!("let {}: {type_name}", info.name)
-                        }
-                        SymbolHoverKind::Parameter { type_name } => {
-                            format!("{}: {type_name}", info.name)
-                        }
-                        SymbolHoverKind::Constant { type_name, inline } => format!(
-                            "{}const {}: {type_name}",
-                            if *inline { "inline " } else { "" },
-                            info.name
-                        ),
-                        SymbolHoverKind::Function { signatures, inline } => signatures
-                            .iter()
-                            .map(|signature| {
-                                format!(
-                                    "{}fn {}{signature}",
-                                    if *inline { "inline " } else { "" },
-                                    info.name
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n"),
-                    },
-                    HoverInfo::Module(info) => format!("mod {}", info.name),
-                    HoverInfo::Type(info) => {
-                        if let Some(inner) = &info.inner_name {
-                            format!("type {} = {}", info.name, inner)
-                        } else {
-                            format!("type {}", info.name)
-                        }
-                    }
-                    HoverInfo::Struct(info) => format!(
-                        "{}struct {} {{\n{}\n}}",
-                        if info.tree { "tree " } else { "" },
-                        info.name,
-                        field_declarations(&info.fields, info.nil_terminated)
-                            .iter()
-                            .map(|field| format!("    {field},"))
-                            .collect::<Vec<String>>()
-                            .join("\n")
-                    ),
-                    HoverInfo::Enum(info) => {
-                        let tree = if info.tree { "tree " } else { "" };
-
-                        if info.variants.is_empty() {
-                            format!("{tree}enum {} {{}}", info.name)
-                        } else {
-                            format!(
-                                "{tree}enum {} {{\n{}\n}}",
-                                info.name,
-                                info.variants
-                                    .iter()
-                                    .map(|variant| format!("    {variant},"))
-                                    .collect::<Vec<String>>()
-                                    .join("\n")
-                            )
-                        }
-                    }
-                    HoverInfo::Variant(info) => format!("{}{}", info.name, info.declaration),
-                    HoverInfo::Field(info) => format!("{}: {}", info.name, info.type_name),
-                },
+                value: hover_declaration(&hovered.info),
             });
 
             std::iter::once(declaration).chain(hovered.documentation.map(MarkedString::String))

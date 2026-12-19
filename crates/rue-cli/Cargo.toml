@@ -25,6 +25,10 @@ rue-formatter = { workspace = true }
 rue-options = { workspace = true }
 rue-diagnostic = { workspace = true }
 rue-lir = { workspace = true }
+rue-lsp = { workspace = true }
+rue-hir = { workspace = true }
+rue-types = { workspace = true }
+rowan = { workspace = true }
 clvmr = { workspace = true, features = ["pre-eval"] }
 chialisp = { workspace = true }
 clvm-utils = { workspace = true }

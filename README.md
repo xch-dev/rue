@@ -88,6 +88,10 @@ The [docs](https://rue-lang.com) are the reference for the language, the standar
 | `rue debug <program> [solution]` | Run a CLVM program against a solution and print the result.       |
 | `rue lints`                      | List every lint and its default level, and the lint groups.       |
 | `rue explain <code>`             | Print the cause and fix for an error code or lint name.          |
+| `rue info <file>:<line>:<col>`   | What's at a position: declaration, documentation, definition.   |
+| `rue type <file> <name>`         | Print the type or signature of a name declared in a file.        |
+| `rue eval <file> <name>`         | Print the value of a constant declared in a file, as CLVM.       |
+| `rue doc <name>`                 | Print the signature and docs of a standard-library item.        |
 
 Run `rue <command> --help` for its flags, or see the [CLI](https://rue-lang.com/docs/cli) page.
 

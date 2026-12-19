@@ -1760,12 +1760,16 @@ dependencies = [
  "expect-test",
  "glob",
  "hex",
+ "rowan",
  "rue-clvm",
  "rue-compiler",
  "rue-diagnostic",
  "rue-formatter",
+ "rue-hir",
  "rue-lir",
+ "rue-lsp",
  "rue-options",
+ "rue-types",
  "serde_json",
  "sha2 0.11.2",
  "tempfile",
@@ -1898,6 +1902,7 @@ dependencies = [
 name = "rue-lsp"
 version = "0.13.1"
 dependencies = [
+ "clvmr",
  "expect-test",
  "futures",
  "indexmap",

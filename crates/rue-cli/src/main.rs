@@ -29,6 +29,7 @@ use rue_options::{CompilerOptions, Manifest, Project, find_project};
 
 mod compact;
 mod fmt;
+mod query;
 mod trace;
 
 use fmt::*;
@@ -50,6 +51,17 @@ pub enum Command {
     Lints,
     /// Print the cause and fix for an error code (such as `E0066`) or a lint name
     Explain(ExplainArgs),
+    /// What's at a position in a file: its declaration, type or signature, documentation, and
+    /// where it's defined — the same answer as hover in an editor. Needs a project that compiles
+    /// (the editor also answers in files with errors)
+    Info(InfoArgs),
+    /// Print the type or signature of a name declared in a file
+    Type(TypeArgs),
+    /// Print the value of a constant declared in a file, as CLVM
+    Eval(EvalArgs),
+    /// Print the signature and documentation of a standard-library item, such as `CreateCoin`.
+    /// Works anywhere, even outside a project
+    Doc(DocArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -61,6 +73,62 @@ pub struct InitArgs {
 pub struct ExplainArgs {
     /// The error code, such as `E0066`, or a lint name
     code: String,
+}
+
+#[derive(Debug, Parser)]
+pub struct InfoArgs {
+    /// The position to ask about, as `<file>:<line>:<col>` with 1-based line and column (columns
+    /// counted in characters), such as `puzzles/main.rue:3:9`
+    position: String,
+    #[clap(flatten)]
+    lints: LintArgs,
+    #[clap(flatten)]
+    target: TargetArgs,
+    #[clap(flatten)]
+    format: FormatArgs,
+}
+
+#[derive(Debug, Parser)]
+pub struct TypeArgs {
+    /// The file whose declarations are searched
+    file: String,
+    /// The name to look up
+    name: String,
+    #[clap(flatten)]
+    lints: LintArgs,
+    #[clap(flatten)]
+    target: TargetArgs,
+    #[clap(flatten)]
+    format: FormatArgs,
+}
+
+#[derive(Debug, Parser)]
+pub struct EvalArgs {
+    /// The file whose constants are searched
+    file: String,
+    /// The constant whose value is printed, as CLVM text (the same renderer as `rue debug`), or
+    /// as hex with `-x`
+    name: String,
+    /// Print the value as serialized CLVM hex instead of CLVM text
+    #[clap(short = 'x', long)]
+    hex: bool,
+    #[clap(flatten)]
+    lints: LintArgs,
+    #[clap(flatten)]
+    target: TargetArgs,
+    #[clap(flatten)]
+    format: FormatArgs,
+    #[clap(flatten)]
+    cost: CostArgs,
+}
+
+#[derive(Debug, Parser)]
+pub struct DocArgs {
+    /// The standard-library item to look up, such as `CreateCoin` or `sha256`. Works anywhere,
+    /// even outside a project
+    name: String,
+    #[clap(flatten)]
+    format: FormatArgs,
 }
 
 #[derive(Debug, Parser)]
@@ -118,17 +186,19 @@ pub enum OutputFormat {
     /// Colored text for people.
     #[default]
     Human,
-    /// One JSON object per line on stderr, for agents and other tools: `diagnostic`,
-    /// `test_failure`, `debug` and `error` records, each with a `type` field.
+    /// One JSON object per line on stderr for diagnostics and errors (`diagnostic`,
+    /// `test_failure`, `debug` and `error` records, each with a `type` field), and one record on
+    /// stdout for the answer of `info`, `type`, `eval` and `doc`
     Json,
 }
 
 #[derive(Debug, Clone, Copy, Args)]
 pub struct FormatArgs {
     /// The format to print diagnostics in: `human` for colored text, or `json` for one JSON object
-    /// per line, each with a stable `code`, the `severity`, `file`, `range`, `message`, `notes`,
-    /// `suggestions` with their edits, and `candidates` when the diagnostic names something
-    /// missing, such as the fields a type has
+    /// per line on stderr, each with a stable `code`, the `severity`, `file`, `range`, `message`,
+    /// `notes`, `suggestions` with their edits, and `candidates` when the diagnostic names
+    /// something missing, such as the fields a type has. The `info`, `type`, `eval` and `doc`
+    /// commands print their answer as one JSON record on stdout in `json` instead
     #[clap(long, value_enum, default_value_t = OutputFormat::Human)]
     format: OutputFormat,
 }
@@ -204,7 +274,7 @@ impl std::error::Error for DiagnosticError {}
 
 /// Wraps a compiler error that carries a diagnostic, so `main` can report it like any other
 /// diagnostic.
-fn diagnostic_error(
+pub(crate) fn diagnostic_error(
     error: rue_compiler::Error,
     base_path: &Path,
     format: OutputFormat,
@@ -479,6 +549,10 @@ impl Command {
         match self {
             Command::Build(args) => args.format.format,
             Command::Test(args) => args.format.format,
+            Command::Info(args) => args.format.format,
+            Command::Type(args) => args.format.format,
+            Command::Eval(args) => args.format.format,
+            Command::Doc(args) => args.format.format,
             _ => OutputFormat::Human,
         }
     }
@@ -499,6 +573,10 @@ fn run(args: Command) -> Result<()> {
             Ok(())
         }
         Command::Explain(ref args) => explain(args),
+        Command::Info(ref args) => query::info(args),
+        Command::Type(ref args) => query::type_of(args),
+        Command::Eval(ref args) => query::eval(args),
+        Command::Doc(ref args) => query::doc(args),
     }
 }
 
@@ -817,7 +895,7 @@ fn init(args: InitArgs) -> Result<()> {
 }
 
 /// A project that `rue build` or `rue test` compiled without errors.
-struct LoadedProject {
+pub(crate) struct LoadedProject {
     manifest: Option<Manifest>,
     entrypoint: PathBuf,
     ctx: Compiler,
@@ -829,7 +907,7 @@ struct LoadedProject {
 /// Finds the project that `file` (or the current directory) is in, applies the lint and target
 /// flags to it, and compiles it. It exits if there's no project, the project is pinned to another
 /// compiler version, or there are errors, which it reports.
-fn load_project(
+pub(crate) fn load_project(
     file: Option<&str>,
     debug: bool,
     lints: &LintArgs,
