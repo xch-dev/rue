@@ -1,6 +1,7 @@
-//! Guards for the agent skill in `skills/rue/`: every `rue` code block in `SKILL.md` compiles,
-//! every repo path the skill references exists, and every lint example in `references/lints.md`
-//! triggers its lint in the bad column and not in the fixed one.
+//! Guards for the agent skill in `skills/rue/`: every `rue` code block in the skill's markdown
+//! files compiles, every repo path the skill references exists (files and directories), and every
+//! lint example in `references/lints.md` matches `lint_example` in `rue-diagnostic`, triggers its
+//! lint in the bad column and not in the fixed one.
 
 use std::{
     fs,
@@ -67,63 +68,118 @@ fn rue_blocks(markdown: &str) -> Vec<String> {
     blocks
 }
 
+/// The skill's markdown files, which the guards scan for code blocks and repo paths.
+fn skill_markdown() -> Vec<(String, String)> {
+    let dir = repo().join("skills/rue");
+    let mut files = vec![("SKILL.md".to_string(), dir.join("SKILL.md"))];
+
+    for entry in fs::read_dir(dir.join("references")).unwrap() {
+        let path = entry.unwrap().path();
+
+        if path.extension().is_some_and(|ext| ext == "md") {
+            files.push((
+                format!("references/{}", path.file_name().unwrap().to_string_lossy()),
+                path,
+            ));
+        }
+    }
+
+    files
+        .into_iter()
+        .map(|(name, path)| (name, fs::read_to_string(path).unwrap()))
+        .collect()
+}
+
 #[test]
 fn skill_md_rue_blocks_compile() {
-    let skill = fs::read_to_string(repo().join("skills/rue/SKILL.md")).unwrap();
-    let blocks = rue_blocks(&skill);
-    let main_blocks: Vec<&String> = blocks.iter().filter(|b| b.contains("fn main")).collect();
+    let mut main_blocks = 0;
+    let mut other_blocks = 0;
+
+    for (file, markdown) in skill_markdown() {
+        let blocks = rue_blocks(&markdown);
+
+        for block in &blocks {
+            if block.contains("fn main") {
+                main_blocks += 1;
+                let (exit, stderr) = compile(block);
+                assert_eq!(
+                    exit, 0,
+                    "{file} block doesn't compile:\n{block}\nstderr: {stderr}"
+                );
+            } else {
+                other_blocks += 1;
+                // Blocks without a main (like a test fn) compile as part of a program with one
+                let (exit, stderr) =
+                    compile(&format!("fn main() -> String {{\n    \"x\"\n}}\n\n{block}"));
+                assert_eq!(
+                    exit, 0,
+                    "{file} block doesn't compile:\n{block}\nstderr: {stderr}"
+                );
+            }
+        }
+    }
+
     assert!(
-        main_blocks.len() >= 2,
-        "SKILL.md should have at least two runnable examples"
+        main_blocks >= 2,
+        "the skill should have at least two runnable examples, got {main_blocks}"
     );
-
-    for block in &main_blocks {
-        let (exit, stderr) = compile(block);
-        assert_eq!(
-            exit, 0,
-            "SKILL.md block doesn't compile:\n{block}\nstderr: {stderr}"
-        );
-    }
-
-    // The test-fn example compiles as part of a program with a main
-    let test_blocks: Vec<&String> = blocks.iter().filter(|b| !b.contains("fn main")).collect();
-
-    for block in test_blocks {
-        let (exit, stderr) = compile(&format!("fn main() -> String {{\n    \"x\"\n}}\n\n{block}"));
-        assert_eq!(
-            exit, 0,
-            "SKILL.md test block doesn't compile:\n{block}\nstderr: {stderr}"
-        );
-    }
+    assert!(
+        other_blocks >= 1,
+        "the skill should have at least one non-main block, got {other_blocks}"
+    );
 }
 
 #[test]
 fn skill_md_paths_exist() {
-    let skill = fs::read_to_string(repo().join("skills/rue/SKILL.md")).unwrap();
     let mut checked = 0;
 
-    for word in
-        skill.split(|c: char| !(c.is_ascii_alphanumeric() || ['/', '_', '.', '-'].contains(&c)))
-    {
-        // Repo paths referenced in the skill, like `examples/puzzles/cat.rue`
-        if (word.starts_with("examples/")
-            || word.starts_with("tests/")
-            || word.starts_with("crates/"))
-            && word.ends_with(".rue")
-            && !word.contains('*')
+    for (file, markdown) in skill_markdown() {
+        for word in markdown
+            .split(|c: char| !(c.is_ascii_alphanumeric() || ['/', '_', '.', '-'].contains(&c)))
         {
-            assert!(
-                repo().join(word).exists(),
-                "SKILL.md references {word}, which doesn't exist"
-            );
+            if !(word.starts_with("examples/")
+                || word.starts_with("tests/")
+                || word.starts_with("crates/"))
+                || word.contains('*')
+            {
+                continue;
+            }
+
+            // Repo paths referenced in the skill, like `examples/puzzles/cat.rue` (a file) or
+            // `tests/chia_puzzles/cat_puzzles/` (a directory)
+            if word.ends_with('/') {
+                let dir = word.trim_end_matches('/');
+                assert!(
+                    repo().join(dir).is_dir(),
+                    "{file} references {word}, which isn't a directory"
+                );
+            } else if word.ends_with(".rue") {
+                assert!(
+                    repo().join(word).is_file(),
+                    "{file} references {word}, which doesn't exist"
+                );
+            } else {
+                continue;
+            }
+
             checked += 1;
         }
     }
 
     assert!(
-        checked >= 5,
-        "expected several .rue paths to check, got {checked}"
+        checked >= 10,
+        "expected several repo paths to check, got {checked}"
     );
+}
+
+/// The examples table row for a lint, as `lints_md` renders it: `|` in the examples is escaped.
+fn lint_row(lint: &str, bad: &str, fixed: &str) -> String {
+    let cell = |s: &str| s.replace('|', "\\|");
+    format!(
+        "| `{lint}` | `{}` | `{}` |",
+        cell(&bad.replace('\n', " ")),
+        cell(&fixed.replace('\n', " "))
+    )
 }
 
 #[test]
@@ -131,42 +187,42 @@ fn lints_md_examples_trigger_their_lint() {
     let lints_md = fs::read_to_string(repo().join("skills/rue/references/lints.md")).unwrap();
     let mut checked = 0;
 
-    for line in lints_md.lines() {
-        // Rows of the examples table: | `lint` | `bad` | `fixed` |
-        let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+    // The examples come from `lint_example`, the same source as `rue explain`, and the table must
+    // contain each one verbatim, so the docs can't drift from the CLI
+    for lint in rue_diagnostic::Lint::ALL {
+        let Some((bad, fixed)) = rue_diagnostic::lint_example(*lint) else {
+            continue;
+        };
 
-        if cells.len() == 5
-            && cells[1].starts_with('`')
-            && cells[2].starts_with('`')
-            && cells[3].starts_with('`')
-        {
-            let lint = cells[1].trim_matches('`');
-            let bad = cells[2].trim_matches('`');
-            let fixed = cells[3].trim_matches('`');
+        let row = lint_row(lint.name(), bad, fixed);
+        assert!(
+            lints_md.contains(&row),
+            "lints.md is missing the example row for `{}`:\n{row}",
+            lint.name()
+        );
 
-            if !bad.contains("fn main") {
-                continue;
-            }
+        // Lints are warnings by default, so the bad example compiles but reports the lint
+        let (_, stderr) = compile(bad);
+        assert!(
+            stderr.contains(lint.name()),
+            "bad example for `{}` doesn't report it:\n{bad}\nstderr: {stderr}",
+            lint.name()
+        );
 
-            // Lints are warnings by default, so the bad example compiles but reports the lint
-            let (_, stderr) = compile(bad);
-            assert!(
-                stderr.contains(lint),
-                "bad example for `{lint}` doesn't report it:\n{bad}\nstderr: {stderr}"
-            );
+        let (exit, stderr) = compile(fixed);
+        assert_eq!(
+            exit,
+            0,
+            "fixed example for `{}` doesn't compile:\n{fixed}\nstderr: {stderr}",
+            lint.name()
+        );
+        assert!(
+            !stderr.contains(lint.name()),
+            "fixed example for `{}` still reports it:\n{fixed}\nstderr: {stderr}",
+            lint.name()
+        );
 
-            let (exit, stderr) = compile(fixed);
-            assert_eq!(
-                exit, 0,
-                "fixed example for `{lint}` doesn't compile:\n{fixed}\nstderr: {stderr}"
-            );
-            assert!(
-                !stderr.contains(lint),
-                "fixed example for `{lint}` still reports it:\n{fixed}\nstderr: {stderr}"
-            );
-
-            checked += 1;
-        }
+        checked += 1;
     }
 
     assert!(

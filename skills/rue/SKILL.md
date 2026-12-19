@@ -22,26 +22,32 @@ source directory; a single `.rue` file can be built directly.
    rejection, put the check in a helper returning `Bool` and assert on that, then confirm the
    rejection with `rue debug "$(rue build puzzle.rue)" "(solution)"`. With no tests, `rue test`
    prints nothing and exits 0 — green can mean nothing ran. Use `--max-cost <n>` to fail a
-   test that runs over budget; in this repo each test's cost is also recorded in its `.yaml`
+   test that runs over budget; in the rue repo each test's cost is also recorded in its `.yaml`
    snapshot.
 4. Read the diagnostics, fix, repeat. `rue fmt` formats (it skips files with syntax errors).
 5. Exit codes: `0` accepted, `1` refused (errors or failed tests), `2` wrong call (bad flags,
    no project, version-pinned `Rue.toml`), `3` a budget ran out. In scripts, tell "false" (1)
    from "ran out of budget" (3).
 
-`rue explain <code>` prints the cause and fix for one error code or lint name (with lint groups);
-unknown codes get a "did you mean" suggestion. `references/errors.md` is the full table of all
-121 codes; `references/lints.md` lists all 55 lints and the groups, with examples.
+`rue explain <code>` prints the cause and fix, where known, for one error code or lint name
+(with lint groups); unknown codes get a "did you mean" suggestion. `references/errors.md` is the
+full table of all 121 codes; `references/lints.md` lists all 55 lints and the groups, with
+examples.
 
 ## A minimal project
 
-`rue init my_puzzle` creates exactly this (plus an `AGENTS.md` pointing back to this skill):
+`rue init my_puzzle` creates this (plus an `AGENTS.md` pointing back to this skill):
 
 ```toml
 # Rue.toml
 [compiler]
 version = "0.13.1"
 entrypoint = "puzzles"
+
+[formatter]
+max_width = 100
+indent_width = 4
+single_quote = false
 ```
 
 ```rue
@@ -62,9 +68,11 @@ test fn says_hello() {
 
 ## A minimal puzzle
 
-A puzzle's `main` takes the solution as a spread parameter and returns conditions. Declared
-types on the solution are not checked at run time, so guard what you rely on. Conditions
-(`CreateCoin`, `AggSigMe`, `AssertMyCoinId`, …) are in the prelude and need no import:
+A puzzle's `main` takes the solution (often as a spread parameter, `...solution: Any`) and
+returns conditions. Declared types on the solution are not checked at run time, so guard what
+you rely on. Conditions (`CreateCoin`, `AggSigMe`, `AssertMyCoinId`, …) are in the prelude and
+need no import. A puzzle with no signature condition can be spent by anyone — the example below
+is such a puzzle; add an `AggSigMe` with the key curried in to restrict who can spend it:
 
 ```rue
 const DESTINATION: Bytes32 = sha256("destination");
@@ -81,9 +89,22 @@ fn main(...solution: Any) -> List<Condition> {
 ## Rue is not Rust
 
 - **Lists are walked, not indexed.** There is no `list[i]`. Guard against `nil`, then
-  destructure: `if list is nil { return ...; } let [first, ...rest] = list;` — or walk with
-  `.first`/`.rest`. Iterate with `for x in list { ... }` and accumulate with
-  `for x in list fold acc = init { ... }`. Indexing works on bytes.
+  destructure — or walk with `.first`/`.rest`. Iterate with `for x in list { ... }` and
+  accumulate with `for x in list fold acc = init { ... }`. Indexing works on bytes.
+
+```rue
+fn head(list: List<Any>) -> Any {
+    if list is nil {
+        return nil;
+    }
+    let [first, ...rest] = list;
+    first
+}
+
+fn main() -> Any {
+    head([1, 2, 3])
+}
+```
 - **Every byte and operator costs.** The puzzle runs on every node; keep puzzles small, avoid
   big literals and repeated work, and bound the cost with `rue test --max-cost`.
 - **Declared types on solution values are not checked at run time.** A `main(solution: MyType)`
@@ -99,13 +120,17 @@ Paths are in the rue repository (https://github.com/xch-dev/rue), e.g.
 | Task | Start from |
 | --- | --- |
 | Any first program | `examples/hello_world.rue`, `examples/factorial.rue`, `examples/fizz_buzz.rue` |
-| A coin that pays out to an inner puzzle | `tests/chia_puzzles/p2_puzzle_hash.rue`, `p2_parent.rue` (the inner puzzle comes from the solution) |
+| A coin that pays out to an inner puzzle | `tests/chia_puzzles/p2_puzzle_hash.rue`, `tests/chia_puzzles/p2_parent.rue` (the inner puzzle comes from the solution) |
 | CAT (token) puzzle | `examples/puzzles/cat.rue`, `tests/chia_puzzles/cat_puzzles/` |
 | Singleton | `examples/puzzles/singleton.rue`, plus the types in `crates/rue-compiler/src/std/singleton.rue` |
 | Offers (trading) | `examples/puzzles/partial_offer.rue`, `crates/rue-compiler/src/std/offer.rue` |
 | Royalty split | `examples/puzzles/royalty_split.rue` |
 | Delegated conditions | `examples/puzzles/p2_delegated_conditions.rue` |
 | Ports of the original chia_puzzles | `tests/chia_puzzles/*.rue` — compiler regression tests, not examples and not audited ("don't use them to secure real coins", see its README); they need their `.clsp.hex` files and `run.hex` to build |
+
+`examples/puzzles/cat.rue` and `examples/puzzles/singleton.rue` each contain tests that are
+expected rejections and fail under `rue test` by design — check the test's name before treating
+a failure as a bug.
 
 Warning: `examples/puzzles/` are educational and unaudited — don't secure real coins with them
 without your own review.

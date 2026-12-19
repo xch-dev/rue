@@ -635,7 +635,20 @@ fn init_writes_agents_md_and_explain_prints_the_table_row() {
     assert_eq!(code(&output), 0);
     assert!(String::from_utf8_lossy(&output.stdout).contains("unused_binding (lint"));
 
-    // An unknown code is a wrong call
+    // An unknown code is a wrong call, with each suggestion listed once (the lint variant of
+    // DiagnosticKind has a lint name as its code, which must not be suggested twice)
+    let output = run(dir.path(), &["explain", "unused_functio"]);
+    assert_eq!(code(&output), 2);
+    let stderr = stderr(&output);
+    assert!(
+        stderr.contains("did you mean `unused_function`?"),
+        "stderr: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("unused_function").count(),
+        1,
+        "duplicate suggestion: {stderr}"
+    );
     assert_eq!(code(&run(dir.path(), &["explain", "E9999"])), 2);
 }
 

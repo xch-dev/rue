@@ -12,9 +12,9 @@ A launcher coin spent exactly once, and a top layer every later spend goes throu
 spends after the first carry a `LineageProof`, the first an `EveProof`.
 
 *Prevents:* the top layer being swapped for an impostor (the launcher ID and lineage are checked
-against the coin's actual parent), and double-minting of the singleton — the top layer requires
-the new coin's amount to be odd and melts the difference (`amount - 1`), so exactly one
-successor of odd amount exists.
+against the coin's actual parent), and double-minting of the singleton — the coin's own amount
+must be odd, and each spend must have exactly one odd output, which is wrapped in the top layer
+again, or an output of amount `-113`, which melts the singleton and leaves no successor.
 
 ## CAT (`examples/puzzles/cat.rue`, `tests/chia_puzzles/cat_puzzles/`)
 
@@ -42,8 +42,8 @@ announced payments, which are committed to the offer's hash.
 `tree_hash` is CLVM's `sha256tree`: an atom hashes as `sha256(1 as Bytes + atom)`, a pair as
 `sha256(2 as Bytes + first_hash + rest_hash)`. `curry_tree_hash` computes the hash of a curried
 puzzle from the tree **hashes** of the curried parameters (not their values): each `q` layer is
-`tree_hash_pair(tree_hash_atom(1), param_hash)`. Curried values are the leading parameters of
-`main`.
+`tree_hash_pair(tree_hash_atom(1 as Bytes), param_hash)` (`tree_hash_atom` takes `Bytes`, so the
+`1` needs a cast). Curried values are the leading parameters of `main`.
 
 *Prevents:* computing a curried puzzle's hash wrong — that makes the created coin unspendable,
 because its `puzzle_hash` wouldn't match the real curried puzzle.
@@ -54,9 +54,29 @@ because its `puzzle_hash` wouldn't match the real curried puzzle.
 conditions of a spend, exported by name from the prelude (no import needed). Build them as
 values and return the list.
 
-*Prevents:* spends that don't do what the puzzle promised — assertions about coin IDs, amounts,
-announcements and signatures (`AggSigMe { public_key, message }` signs `tree_hash(conditions)`)
-are checked by the blockchain against the spend.
+*Prevents:* spends that don't do what the puzzle promised — assertions about coin IDs, amounts
+and announcements are checked by the blockchain against the spend. `AggSigMe { public_key,
+message }` signs whatever `message` is (plus this coin's parent coin ID), so set `message` to
+`tree_hash(conditions)` to sign the spend's conditions:
+
+```rue
+fn main(public_key: PublicKey, ...solution: Any) -> List<Condition> {
+    let conditions = [CreateCoin { puzzle_hash: sha256("dest"), amount: 1 }];
+    [AggSigMe { public_key, message: tree_hash(conditions) }, ...conditions]
+}
+```
+
+The names above work in any puzzle, no import needed:
+
+```rue
+fn main() -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: sha256("dest"), amount: 1 },
+        AssertMyCoinId { coin_id: sha256("coin") },
+        AssertPuzzleAnnouncement { id: sha256("announcement") },
+    ]
+}
+```
 
 ## Delegated conditions / spends (`examples/puzzles/p2_delegated_conditions.rue`)
 
@@ -65,7 +85,9 @@ hard-coding an inner puzzle.
 
 *Prevents:* whoever relays the spend from swapping the output conditions — only if the puzzle
 emits `AggSigMe` over the conditions (solutions are not signed by themselves). Without it, anyone
-can replace the conditions and take the coin.
+can replace the conditions and take the coin. The `public_key` in that `AggSigMe` must be
+curried into the puzzle: if it comes from the solution, anyone can sign with their own key and
+take the coin.
 
 ## Merkle proofs (`crates/rue-compiler/src/std/merkle.rue`)
 

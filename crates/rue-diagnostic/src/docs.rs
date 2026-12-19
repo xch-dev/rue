@@ -21,9 +21,20 @@ pub fn explain(kind: &DiagnosticKind) -> Option<(&'static str, &'static str)> {
             "Syntax that doesn't fit here",
             "The message lists what was expected; fix the syntax by hand (`rue fmt` skips files with syntax errors)",
         ),
-        DiagnosticKind::UnterminatedString | DiagnosticKind::UnterminatedHex => (
-            "A string or hex literal that never ends",
-            "Close it with a quote",
+        DiagnosticKind::UnterminatedString => {
+            ("A string literal that never ends", "Close it with a quote")
+        }
+        DiagnosticKind::UnterminatedHex => (
+            "A hex literal `0x` with no digits after it",
+            "Write at least one hex digit after `0x`, e.g. `0xab`",
+        ),
+        DiagnosticKind::UnterminatedBinary => (
+            "A binary literal `0b` with no digits after it",
+            "Write at least one binary digit after `0b`, e.g. `0b101`",
+        ),
+        DiagnosticKind::UnterminatedOctal => (
+            "An octal literal `0o` with no digits after it",
+            "Write at least one octal digit after `0o`, e.g. `0o17`",
         ),
         DiagnosticKind::DuplicateSymbol(_) | DiagnosticKind::DuplicateType(_) => (
             "Two items with the same name in one scope",
@@ -38,7 +49,7 @@ pub fn explain(kind: &DiagnosticKind) -> Option<(&'static str, &'static str)> {
             "Check the spelling against the `candidates`, declare the type, or `import` it",
         ),
         DiagnosticKind::DuplicateField(_) => (
-            "The same struct field is written twice in an initializer or binding",
+            "The same struct field is written twice in a struct declaration or initializer",
             "Remove the duplicate",
         ),
         DiagnosticKind::IncompatibleType(_, _) => (
@@ -91,8 +102,8 @@ pub fn explain(kind: &DiagnosticKind) -> Option<(&'static str, &'static str)> {
             "Use one of the fields the `candidates` list, or declare the field",
         ),
         DiagnosticKind::SubpathNotSupported(_) => (
-            "A path continues after a name that isn't a module",
-            "Only modules have subpaths",
+            "A `::` path continues after a name that isn't a module (enum variant paths like `E::A` are fine)",
+            "Use the item directly, or import it from a module",
         ),
         DiagnosticKind::PrivateSymbol(_, _) | DiagnosticKind::PrivateType(_, _) => (
             "The item isn't exported from its module",
@@ -136,8 +147,8 @@ pub fn explain(kind: &DiagnosticKind) -> Option<(&'static str, &'static str)> {
             "Move the spread last",
         ),
         DiagnosticKind::MissingField(_, _) => (
-            "A struct binding names a field the type doesn't have",
-            "Remove the field from the binding (or declare the field)",
+            "The field exists on the struct, but its underlying type doesn't have it (bindings, field access and struct spreads all report this)",
+            "Use a field the underlying type has, or remove it",
         ),
         DiagnosticKind::CannotIndexPair(_) => (
             "Only bytes can be indexed or sliced; pairs are walked with `.first` and `.rest`",
@@ -236,10 +247,11 @@ pub fn lint_example(lint: Lint) -> Option<(&'static str, &'static str)> {
 }
 
 /// The `#[error("...")]` message template of every variant of `DiagnosticKind`, parsed from
-/// `kind.rs` itself, keyed by variant name and in declaration order. The placeholders (`{0}`,
-/// `{name}`, ...) are replaced with `…`.
-fn templates() -> &'static [(&'static str, String)] {
-    static TEMPLATES: OnceLock<Vec<(&'static str, String)>> = OnceLock::new();
+/// `kind.rs` itself, keyed by variant name and in declaration order: `(name, rendered template,
+/// whether the raw template has a placeholder)`. The placeholders (`{0}`, `{name}`, ...) are
+/// replaced with `…` in the rendered template.
+fn templates() -> &'static [(&'static str, String, bool)] {
+    static TEMPLATES: OnceLock<Vec<(&'static str, String, bool)>> = OnceLock::new();
 
     TEMPLATES.get_or_init(|| {
         let src = include_str!("kind.rs");
@@ -247,7 +259,7 @@ fn templates() -> &'static [(&'static str, String)] {
             .split("pub enum DiagnosticKind {")
             .nth(1)
             .expect("the enum");
-        let mut out: Vec<(&'static str, String)> = Vec::new();
+        let mut out: Vec<(&'static str, String, bool)> = Vec::new();
 
         // Each variant's `#[error(...)]` attribute comes before the variant, so iterate the
         // attributes: parse the literals of one, then read the variant name after it
@@ -336,7 +348,9 @@ fn templates() -> &'static [(&'static str, String)] {
             }
 
             let rendered = rendered.replace('\u{1}', "{").replace('\u{2}', "}");
-            out.push((name, rendered));
+            // Whether the raw template had a placeholder, ignoring escaped braces {{ }}
+            let has_placeholder = template.replace("{{", "").replace("}}", "").contains('{');
+            out.push((name, rendered, has_placeholder));
             rest = attr_rest;
         }
 
@@ -347,7 +361,7 @@ fn templates() -> &'static [(&'static str, String)] {
             "template count differs from ALL"
         );
 
-        for ((name, _), (all_name, _)) in out.iter().zip(DiagnosticKind::ALL) {
+        for ((name, _, _), (all_name, _)) in out.iter().zip(DiagnosticKind::ALL) {
             assert_eq!(name, all_name, "template order differs from ALL");
         }
 
@@ -361,8 +375,11 @@ pub fn message_template(kind: &DiagnosticKind) -> String {
     templates()
         .iter()
         .zip(DiagnosticKind::ALL)
-        .find(|(_, (_, all_kind))| all_kind.code() == kind.code())
-        .map_or_else(|| kind.to_string(), |((_, template), _)| template.clone())
+        .find(|((_, _, _), (_, all_kind))| all_kind.code() == kind.code())
+        .map_or_else(
+            || kind.to_string(),
+            |((_, template, _), _)| template.clone(),
+        )
 }
 
 /// Escapes `|` so a table cell isn't split.
@@ -392,7 +409,7 @@ pub fn errors_md() -> String {
     out.push_str("| Code | Seen (message) | Cause | Write |\n");
     out.push_str("| --- | --- | --- | --- |\n");
 
-    for ((name, template), (_, kind)) in templates().iter().zip(DiagnosticKind::ALL) {
+    for ((name, template, _), (_, kind)) in templates().iter().zip(DiagnosticKind::ALL) {
         // Lint diagnostics are listed in lints.md instead
         if *name == "Lint" {
             continue;
@@ -471,8 +488,8 @@ pub fn lints_md() -> String {
                 out,
                 "| `{}` | `{}` | `{}` |",
                 lint.name(),
-                bad.replace('\n', " "),
-                fixed.replace('\n', " ")
+                cell(&bad.replace('\n', " ")),
+                cell(&fixed.replace('\n', " "))
             )
             .unwrap();
         }
@@ -492,16 +509,18 @@ mod tests {
             .join(name)
     }
 
-    /// Regenerates the skill's reference file when run with `BLESS=1`, and checks it matches
-    /// otherwise, so the files can't drift from the codes, templates and lints.
+    /// Regenerates the skill's reference file when run with `BLESS=1` (recreating it if it's
+    /// missing), and checks it matches otherwise, so the files can't drift from the codes,
+    /// templates and lints.
     fn check(generated: &str, name: &str) {
         let path = skill_file(name);
-        let expected = fs::read_to_string(&path).unwrap();
 
         if std::env::var("BLESS").as_deref() == Ok("1") {
             fs::write(&path, generated).unwrap();
             return;
         }
+
+        let expected = fs::read_to_string(&path).unwrap();
 
         assert_eq!(
             generated, expected,
@@ -523,25 +542,26 @@ mod tests {
     fn every_code_has_a_template_row() {
         let md = errors_md();
 
-        for (_, kind) in DiagnosticKind::ALL {
+        for ((_, template, has_placeholder), (_, kind)) in
+            templates().iter().zip(DiagnosticKind::ALL)
+        {
             if matches!(kind, DiagnosticKind::Lint { .. }) {
                 continue;
             }
 
-            assert!(
-                md.contains(&format!("| {} |", kind.code())),
-                "missing {}",
-                kind.code()
-            );
-            // No sample value leaks into the message: placeholders are rendered as …
             let row = md
                 .lines()
                 .find(|l| l.starts_with(&format!("| {} |", kind.code())))
-                .unwrap();
+                .unwrap_or_else(|| panic!("missing {}", kind.code()));
+            // The message cell is the template exactly as rendered
             assert!(
-                !row.contains("found 0") && !row.contains(" 0 ") || !row.contains("`0`"),
-                "sample value in {row}"
+                row.contains(&cell(template)),
+                "message cell drifted from the template in {row}"
             );
+            // A variant whose #[error] has a placeholder shows …, never a sample value
+            if *has_placeholder {
+                assert!(row.contains('…'), "placeholder not rendered as … in {row}");
+            }
         }
     }
 }

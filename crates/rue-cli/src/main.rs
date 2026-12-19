@@ -544,18 +544,18 @@ fn explain(args: &ExplainArgs) -> Result<()> {
                 println!("Cause: {cause}");
                 println!("Write: {write}");
             } else {
-                println!(
-                    "(no further explanation; see skills/rue/references/errors.md in the rue repo)"
-                );
+                println!("(no further explanation)");
             }
 
             return Ok(());
         }
     }
 
-    // Suggest the closest codes, like the diagnostics themselves do
+    // Suggest the closest codes, like the diagnostics themselves do. The Lint variant's code is
+    // a lint name, which Lint::ALL below already lists, so skip it to avoid a duplicate
     let codes: Vec<String> = DiagnosticKind::ALL
         .iter()
+        .filter(|(_, kind)| !matches!(kind, DiagnosticKind::Lint { .. }))
         .map(|(_, kind)| kind.code().to_string())
         .chain(Lint::ALL.iter().map(|lint| lint.name().to_string()))
         .chain(LintGroup::ALL.iter().map(|group| group.name().to_string()))

@@ -21,10 +21,10 @@ reading it whole.
 | E0008 | Expected …, found … | Syntax that doesn't fit here | The message lists what was expected; fix the syntax by hand (`rue fmt` skips files with syntax errors) |
 | E0009 | Struct initializer needs parentheses here, since a `{` after `…` would start a block | — | — |
 | E0010 | Unterminated block comment | — | — |
-| E0011 | Unterminated string literal | A string or hex literal that never ends | Close it with a quote |
-| E0012 | Unterminated hex literal | A string or hex literal that never ends | Close it with a quote |
-| E0013 | Unterminated binary literal | — | — |
-| E0014 | Unterminated octal literal | — | — |
+| E0011 | Unterminated string literal | A string literal that never ends | Close it with a quote |
+| E0012 | Unterminated hex literal | A hex literal `0x` with no digits after it | Write at least one hex digit after `0x`, e.g. `0xab` |
+| E0013 | Unterminated binary literal | A binary literal `0b` with no digits after it | Write at least one binary digit after `0b`, e.g. `0b101` |
+| E0014 | Unterminated octal literal | An octal literal `0o` with no digits after it | Write at least one octal digit after `0o`, e.g. `0o17` |
 | E0015 | Unknown character escape `…` | — | — |
 | E0016 | Invalid hex escape, which must be `\x` followed by two hex digits | — | — |
 | E0017 | Hex escape is out of range, since only ASCII characters up to `\x7f` can be escaped | — | — |
@@ -45,7 +45,7 @@ reading it whole.
 | E0032 | Undeclared symbol `…` | The name isn't declared or imported where it's used | Check the spelling against the `candidates` the diagnostic lists, declare it, or `import` it |
 | E0033 | Undeclared type `…` | The type name isn't declared or imported where it's used | Check the spelling against the `candidates`, declare the type, or `import` it |
 | E0034 | The placeholder `_` can only be used as a generic argument of a function | — | — |
-| E0035 | Duplicate field `…` specified | The same struct field is written twice in an initializer or binding | Remove the duplicate |
+| E0035 | Duplicate field `…` specified | The same struct field is written twice in a struct declaration or initializer | Remove the duplicate |
 | E0036 | Duplicate variant `…` in enum | — | — |
 | E0037 | Variant `…` has the same discriminant as `…`, which is … | — | — |
 | E0038 | Undeclared field `…` used in generic parameter | — | — |
@@ -78,7 +78,7 @@ reading it whole.
 | E0065 | Block does not return a value | A function can reach its end without returning a value | Return or `raise` on every path, or end in an expression |
 | E0066 | Unknown field `…` on type `…` | The type has no field with that name | Use one of the fields the `candidates` list, or declare the field |
 | E0067 | Path separator `::` is not allowed in the first segment | — | — |
-| E0068 | Cannot subpath non-module symbol `…` | A path continues after a name that isn't a module | Only modules have subpaths |
+| E0068 | Cannot subpath non-module symbol `…` | A `::` path continues after a name that isn't a module (enum variant paths like `E::A` are fine) | Use the item directly, or import it from a module |
 | E0069 | Cannot reference private symbol `…` in module `…` | The item isn't exported from its module | Add `export` to its declaration, or import it from where it's visible |
 | E0070 | Cannot reference private type `…` in module `…` | The item isn't exported from its module | Add `export` to its declaration, or import it from where it's visible |
 | E0071 | Cannot re-export `…`, since it's private | — | — |
@@ -112,7 +112,7 @@ reading it whole.
 | E0099 | The last argument must be spread, since the function has a spread parameter | A spread parameter (`...solution`) is called without `...` | Call it with a spread: `main(...[1, 2])` |
 | E0100 | Spread operator cannot be used on this builtin | — | — |
 | E0101 | `…` takes the list itself, so its arguments can't be spread | — | — |
-| E0102 | Field `…` exists on struct `…`, but it's not present in the underlying type | A struct binding names a field the type doesn't have | Remove the field from the binding (or declare the field) |
+| E0102 | Field `…` exists on struct `…`, but it's not present in the underlying type | The field exists on the struct, but its underlying type doesn't have it (bindings, field access and struct spreads all report this) | Use a field the underlying type has, or remove it |
 | E0103 | Cannot destructure type `…` into a pair | — | — |
 | E0104 | Cannot index `…`, since only bytes can be indexed. Indexing a list would hide the cost of walking to the item, so destructure it or use `.first` and `.rest` instead | Only bytes can be indexed or sliced; pairs are walked with `.first` and `.rest` | Destructure the pair, or index bytes |
 | E0105 | A slice needs a start or an end, since `[..]` would be all of the value | — | — |
