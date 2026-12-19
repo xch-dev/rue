@@ -249,3 +249,140 @@ fn json_mode_reports_lint_config_and_test_failures_as_json() {
     assert_eq!(failures.len(), 1, "stderr: {}", stderr(&output));
     assert_eq!(failures[0]["cost_exceeded"], true);
 }
+
+#[test]
+fn json_mode_emits_debug_records_and_cli_errors() {
+    // `debug` statements print as JSON records that appear live, with no ANSI codes
+    let dir = tempfile::tempdir().unwrap();
+    write_project(
+        dir.path(),
+        "fn main() -> Int {\n    1\n}\n\ntest fn t() {\n    debug 5;\n}\n",
+    );
+    let output = Command::new(RUE)
+        .args(["test", "--format", "json"])
+        .env("CLICOLOR_FORCE", "1")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let debug: Vec<serde_json::Value> = stderr(&output)
+        .lines()
+        .filter(|line| line.contains("\"debug\""))
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(debug.len(), 1, "stderr: {}", stderr(&output));
+    assert_eq!(debug[0]["type"], "debug");
+    assert_eq!(debug[0]["value"], "5");
+    assert!(
+        debug[0]["location"]
+            .as_str()
+            .unwrap()
+            .starts_with("main.rue:")
+    );
+    assert!(
+        !stderr(&output).contains('\u{1b}'),
+        "ANSI code in JSON mode"
+    );
+
+    // A CLI error (not a diagnostic) is a JSON error record, and still exits 2
+    let output = run(
+        dir.path(),
+        &["build", "--export", "nope", "--format", "json"],
+    );
+    assert_eq!(code(&output), 2);
+    let errors = json_lines(&output);
+    assert_eq!(errors.len(), 1, "stderr: {}", stderr(&output));
+    assert_eq!(errors[0]["type"], "error");
+    assert!(
+        errors[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Export `nope` not found")
+    );
+}
+
+#[test]
+fn lint_config_is_reported_before_early_exits_and_has_openable_paths() {
+    // An unknown lint is reported even when the version check fails right after, in both formats
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), OK_SOURCE);
+    fs::write(
+        dir.path().join("Rue.toml"),
+        "[compiler]\nversion = \"0.0.1\"\nentrypoint = \"src\"\n\n[lints]\nfuture_lint = \"warn\"\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["build"]);
+    assert_eq!(code(&output), 2);
+    let err = stderr(&output);
+    assert!(
+        err.contains("Warning[unknown_lint]: Unknown lint `future_lint` at Rue.toml:6:1"),
+        "stderr: {err}"
+    );
+    assert!(err.contains("Project version mismatch"), "stderr: {err}");
+
+    let output = run(dir.path(), &["build", "--format", "json"]);
+    assert_eq!(code(&output), 2);
+    let diagnostics = json_lines(&output);
+    let unknown = diagnostics
+        .iter()
+        .find(|d| d["code"] == "unknown_lint")
+        .expect("unknown_lint record");
+    // The JSON `file` can be opened from where the command ran
+    assert_eq!(unknown["file"], "Rue.toml");
+    assert!(dir.path().join(unknown["file"].as_str().unwrap()).exists());
+    let error = diagnostics
+        .iter()
+        .find(|d| d["type"] == "error")
+        .expect("error record");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("Project version mismatch")
+    );
+
+    // A rejected lint flag has no made-up location, in both formats
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), OK_SOURCE);
+    fs::write(
+        dir.path().join("Rue.toml"),
+        "[compiler]\nentrypoint = \"src\"\n\n[lints]\nunused_function = \"forbid\"\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["build", "-A", "unused_function"]);
+    assert_eq!(code(&output), 2);
+    let err = stderr(&output);
+    assert!(err.contains("forbidden"), "stderr: {err}");
+    assert!(!err.contains("at Rue.toml:1:1"), "stderr: {err}");
+
+    let output = run(
+        dir.path(),
+        &["build", "-A", "unused_function", "--format", "json"],
+    );
+    assert_eq!(code(&output), 2);
+    let diagnostics = json_lines(&output);
+    assert_eq!(diagnostics.len(), 1, "stderr: {}", stderr(&output));
+    assert!(
+        diagnostics[0].get("file").is_none(),
+        "no made-up file: {diagnostics:?}"
+    );
+    assert!(
+        diagnostics[0].get("range").is_none(),
+        "no made-up range: {diagnostics:?}"
+    );
+
+    // A missing entrypoint still reports lint configuration problems first
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Rue.toml"),
+        "[compiler]\nentrypoint = \"nosuch\"\n\n[lints]\nfuture_lint = \"warn\"\n",
+    )
+    .unwrap();
+    let output = run(dir.path(), &["build"]);
+    assert_eq!(code(&output), 2);
+    let err = stderr(&output);
+    assert!(err.contains("Warning[unknown_lint]"), "stderr: {err}");
+    assert!(err.contains("doesn't exist"), "stderr: {err}");
+}

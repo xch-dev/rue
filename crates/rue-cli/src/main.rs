@@ -562,20 +562,12 @@ fn configure_lints(project: &mut Project, args: &LintArgs) -> (Vec<Report>, bool
 
     for &(name, lint, level, forbidden_by) in &rejected {
         let kind = name.forbidden_override(lint, level, forbidden_by);
-        // A flag that was rejected has no location in the manifest; one forbidden by the
-        // manifest points at the entry that forbids it
-        let srcloc = match forbidden_by {
-            ForbiddenBy::Manifest => project
-                .forbidden_lints
-                .iter()
-                .find(|forbidden| forbidden.lint == lint)
-                .map(|forbidden| at(forbidden.span.clone())),
-            ForbiddenBy::Project | ForbiddenBy::Flag | ForbiddenBy::Attribute { .. } => None,
-        };
+        // A rejected override has no location of its own: the flag is on the command line, and
+        // the manifest entry that forbids the lint isn't necessarily the one involved
         reports.push(Report::Message {
             kind,
             severity: DiagnosticSeverity::Error,
-            srcloc,
+            srcloc: None,
         });
     }
 
@@ -757,6 +749,34 @@ fn load_project(
         return Err(wrong_call("No project found"));
     };
 
+    let (config_reports, lint_errors) = configure_lints(&mut project, lints);
+
+    // The entrypoint may not exist, so paths are relative to the manifest's directory where one
+    // is available, and otherwise to the current directory
+    let fallback_base = project
+        .manifest_path
+        .as_deref()
+        .and_then(Path::parent)
+        .map_or_else(
+            || env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            Path::to_path_buf,
+        );
+
+    // Paths in the JSON format are shown relative to where the command runs, so the `file` they
+    // print can be opened; the human format is relative to the project's sources, except for
+    // lint configuration problems, which are relative to the manifest's directory (`Rue.toml`)
+    let json_relative_to = env::current_dir().unwrap_or_else(|_| fallback_base.clone());
+    let manifest_dir = project
+        .manifest_path
+        .as_deref()
+        .and_then(Path::parent)
+        .map_or_else(|| fallback_base.clone(), Path::to_path_buf);
+
+    // Problems with the lint configuration are reported before anything that can exit early
+    // (the entrypoint check, the version check, target flags, compiling), but don't stop them,
+    // so that every error is reported at once
+    report_diagnostics(config_reports, &manifest_dir, format, &json_relative_to);
+
     if !project.entrypoint.try_exists().unwrap_or(false) {
         return Err(wrong_call(format!(
             "Entrypoint `{}` doesn't exist",
@@ -764,28 +784,11 @@ fn load_project(
         )));
     }
 
-    let (config_reports, lint_errors) = configure_lints(&mut project, lints);
-
     let base_path = if project.entrypoint.is_file() {
         project.entrypoint.parent().unwrap().canonicalize()?
     } else {
         project.entrypoint.canonicalize()?
     };
-
-    // Paths in the JSON format are shown relative to where the command runs, so the `file` they
-    // print can be opened; the human format is relative to the project's sources, except for
-    // lint configuration problems, which are relative to the manifest's directory (`Rue.toml`)
-    let json_relative_to = env::current_dir().unwrap_or_else(|_| base_path.clone());
-    let manifest_dir = project
-        .manifest_path
-        .as_deref()
-        .and_then(Path::parent)
-        .map_or_else(|| base_path.clone(), Path::to_path_buf);
-
-    // Problems with the lint configuration are reported before anything that can exit early
-    // (the version check, target flags, compiling), but don't stop them, so that every error is
-    // reported at once
-    report_diagnostics(config_reports, &manifest_dir, format, &json_relative_to);
 
     if project.manifest.as_ref().is_some_and(|manifest| {
         manifest
@@ -1364,19 +1367,21 @@ fn run_test(
 ) -> Result<(), TestFailure> {
     let dialect = DebugDialect::new(target.flags(), format == OutputFormat::Human);
 
-    let result = run_program(allocator, &dialect, program, NodePtr::NIL, cost.max_cost);
-
-    // In JSON mode, `debug` statements print as JSON records instead of human text
-    if format == OutputFormat::Json {
-        for message in dialect.log() {
-            let json = JsonDebug::new(message.srcloc, message.message);
+    // In JSON mode, `debug` statements print as JSON records as they run, instead of human text
+    let dialect = if format == OutputFormat::Json {
+        dialect.with_printer(|message| {
+            let json = JsonDebug::new(message.srcloc.clone(), message.message.clone());
             // Serializing these plain data types can't fail
             eprintln!(
                 "{}",
                 serde_json::to_string(&json).expect("a debug message serializes to JSON")
             );
-        }
-    }
+        })
+    } else {
+        dialect
+    };
+
+    let result = run_program(allocator, &dialect, program, NodePtr::NIL, cost.max_cost);
 
     match result {
         Ok(output) => {

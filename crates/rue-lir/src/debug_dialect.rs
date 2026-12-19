@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::{cell::RefCell, fmt, sync::Arc};
 
 use clvm_traits::{FromClvm, destructure_tuple, match_tuple};
 use clvmr::{
@@ -142,11 +142,37 @@ pub struct PrintMessage {
     pub message: String,
 }
 
-#[derive(Debug, Clone)]
+/// A callback that `debug` output is sent to as each `debug` statement runs.
+type Printer = Arc<dyn Fn(&PrintMessage)>;
+
 pub struct DebugDialect {
     flags: ClvmFlags,
     stdout: bool,
+    /// Called as each `debug` statement runs, instead of printing to stderr when set.
+    printer: Option<Printer>,
     log: RefCell<Vec<PrintMessage>>,
+}
+
+impl Clone for DebugDialect {
+    fn clone(&self) -> Self {
+        Self {
+            flags: self.flags,
+            stdout: self.stdout,
+            printer: self.printer.clone(),
+            log: RefCell::new(self.log.borrow().clone()),
+        }
+    }
+}
+
+impl fmt::Debug for DebugDialect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DebugDialect")
+            .field("flags", &self.flags)
+            .field("stdout", &self.stdout)
+            .field("printer", &self.printer.is_some())
+            .field("log", &self.log)
+            .finish()
+    }
 }
 
 impl DebugDialect {
@@ -154,8 +180,17 @@ impl DebugDialect {
         Self {
             flags,
             stdout,
+            printer: None,
             log: RefCell::new(Vec::new()),
         }
+    }
+
+    /// Sets a custom printer for `debug` output, called as each `debug` statement runs, so the
+    /// output appears live. When set, `stdout` is ignored.
+    #[must_use]
+    pub fn with_printer(mut self, printer: impl Fn(&PrintMessage) + 'static) -> Self {
+        self.printer = Some(Arc::new(printer));
+        self
     }
 
     pub fn log(&self) -> Vec<PrintMessage> {
@@ -208,12 +243,19 @@ impl Dialect for DebugDialect {
             };
 
             let message = disassemble_value(allocator, value);
+            let print_message = PrintMessage { srcloc, message };
 
-            if self.stdout {
-                eprintln!("{}: {}", srcloc.cyan().bold(), message);
+            if let Some(printer) = &self.printer {
+                printer(&print_message);
+            } else if self.stdout {
+                eprintln!(
+                    "{}: {}",
+                    print_message.srcloc.cyan().bold(),
+                    print_message.message
+                );
             }
 
-            self.log.borrow_mut().push(PrintMessage { srcloc, message });
+            self.log.borrow_mut().push(print_message);
 
             return Ok(Reduction(0, NodePtr::NIL));
         }
