@@ -3,11 +3,15 @@
 
 import utils::leaf;
 
+// A re-export is declared in `utils.rue`, so it's followed from where it's called like the rest
+export utils::reexported;
+
 export fn hash_pair(left: Bytes32, right: Bytes32) -> Bytes32 {
     sha256(left + right)
 }
 
 fn main(a: Bytes32, b: Bytes32) -> (Bytes32, Bytes32) {
-    // The library function is followed from here, where its arguments are only checked once
+    // The library function is followed from each call: the first isn't ambiguous, since only its
+    // last part is unchecked, and the second is reported here
     (leaf(sha256("x"), a), leaf(a, b))
 }

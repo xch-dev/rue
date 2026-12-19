@@ -1,5 +1,9 @@
 // An exported function is compiled as a program of its own, so its parameters are the solution too
 
+// A re-export is declared in another file, which is where it's checked, so nothing is reported
+// inside the standard library
+export std::merkle::calculate_merkle_root;
+
 export fn hash_pair(left: Bytes32, right: Bytes32) -> Bytes32 {
     sha256(left + right)
 }
@@ -16,7 +20,7 @@ fn main(a: Bytes32) -> Bytes32 {
     hash_pair(a, sha256("x"))
 }
 
-test fn tests_are_not_entrypoints() {
-    let left = sha256("left");
-    assert hash_pair(left, left) != left;
+// A test's parameters aren't the solution
+test fn tests_are_not_entrypoints(left: Bytes32, right: Bytes32) {
+    assert sha256(left + right) != left;
 }

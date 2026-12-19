@@ -375,8 +375,9 @@ impl FileTree {
     }
 
     /// The file whose exports are compiled as programs by default: the file itself if the tree is
-    /// one file, or `main.rue` at the top of a project, as `rue build` picks it. The other files'
-    /// exports are what the files import from each other.
+    /// one file, or `main.rue` at the top of a project, as `rue build` picks it without a file. The
+    /// other files' exports are what the files import from each other, even when one is built on
+    /// its own, so that what's reported doesn't depend on the file that's built.
     pub fn main_file(&self) -> Option<&File> {
         match self {
             Self::File(file) => Some(file),
@@ -389,19 +390,32 @@ impl FileTree {
 
     /// The symbols that are compiled as programs of their own, whose parameters are the solution:
     /// each file's `main`, and the main file's exports (see [`Self::main_file`]), as
-    /// `rue build --all` writes them.
+    /// `rue build --all` writes them. A `main` or export that's imported from another file is
+    /// left out, since that file is where it's declared and allowed.
     pub fn programs(&self, ctx: &Compiler) -> HashSet<SymbolId> {
+        let declared_in = |file: &File, symbol: SymbolId| {
+            ctx.symbol(symbol).name().is_some_and(|name| {
+                name.srcloc()
+                    .is_some_and(|srcloc| srcloc.source.kind == file.source.kind)
+            })
+        };
+
         let mut programs: HashSet<SymbolId> = self
             .all_files()
             .into_iter()
-            .filter_map(|file| ctx.scope(file.module(ctx).scope).symbol("main"))
+            .filter_map(|file| {
+                ctx.scope(file.module(ctx).scope)
+                    .symbol("main")
+                    .filter(|&symbol| declared_in(file, symbol))
+            })
             .collect();
 
         if let Some(file) = self.main_file() {
             programs.extend(
                 ctx.scope(file.module(ctx).scope)
                     .exported_symbols()
-                    .map(|(_, symbol)| symbol),
+                    .map(|(_, symbol)| symbol)
+                    .filter(|&symbol| declared_in(file, symbol)),
             );
         }
 
