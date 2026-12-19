@@ -1,0 +1,18 @@
+hard_fork_2: true
+tests:
+- name: guarded_quotient_is_eager
+  program: (all (> (q . 1000) 2) (> (/ 2 (q . 3)) (q . 5)))
+  debug_program: (a (q 2 2 5) (c (q 2 (i (> (q . 1000) 1) (q 21 (/ 1 (q . 3)) (q . 5)) ()) 1) 1))
+  solution: (2000)
+  output: ()
+  runtime_cost: 4158
+  byte_cost: 396000
+  total_cost: 400158
+- name: guarded_product_or_is_eager
+  program: (any (> 2 (q . 1000)) (> (* 2 (q . 3)) (q . 5)))
+  debug_program: (a (q 2 2 5) (c (q 2 (i (> 1 (q . 1000)) (q 1 . 1) (q 21 (* 1 (q . 3)) (q . 5))) 1) 1))
+  solution: (2000)
+  output: "1"
+  runtime_cost: 5923
+  byte_cost: 396000
+  total_cost: 401923

@@ -30,6 +30,8 @@ mod const_eval_tests;
 #[cfg(test)]
 mod documentation_tests;
 #[cfg(test)]
+mod eager_operand_tests;
+#[cfg(test)]
 mod entrypoint_tests;
 #[cfg(test)]
 mod enum_tests;

@@ -1,0 +1,19 @@
+// Hard fork 2 removes `LIMITS`, so a product or quotient of an operand of any length can't fail,
+// and the right operand of `&&` or `||` is evaluated even when the left operand decides the result
+// (see https://github.com/xch-dev/rue/issues/617 and `tests/optimizer/eager_products.rue`).
+
+fn guarded_quotient(x: Int) -> Bool {
+    x < 1000 && x / 3 > 5
+}
+
+fn guarded_product_or(x: Int) -> Bool {
+    x > 1000 || x * 3 > 5
+}
+
+test fn guarded_quotient_is_eager(x: Int) -> Bool {
+    guarded_quotient(x)
+}
+
+test fn guarded_product_or_is_eager(x: Int) -> Bool {
+    guarded_product_or(x)
+}
