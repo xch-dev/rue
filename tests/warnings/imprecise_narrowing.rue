@@ -284,6 +284,39 @@ fn allowed(value: Eight) -> Int {
     2
 }
 
+tree struct TreeEight {
+    f0: A | B,
+    f1: A | B,
+    f2: A | B,
+    f3: A | B,
+    f4: A | B,
+    f5: A | B,
+    f6: A | B,
+    f7: A | B,
+}
+
+type Even2 = (A, A) | (B, B);
+type Odd2 = (A, B) | (B, A);
+type Even4 = (Even2, Even2) | (Odd2, Odd2);
+type Odd4 = (Even2, Odd2) | (Odd2, Even2);
+type TreeEvenEight = (Even4, Even4) | (Odd4, Odd4);
+
+// A tree struct is merged the same way, including the fields in the first half of its tree
+fn tree_struct(value: TreeEight) -> Int {
+    if value is TreeEvenEight {
+        return 1;
+    }
+
+    let first: A | B = value.f0;
+    let last: A | B = value.f5;
+
+    if first is A && last is B {
+        3
+    } else {
+        4
+    }
+}
+
 fn main() -> Int {
     let a = A { kind: 1 };
     let b = B { kind: 2 };
@@ -296,4 +329,5 @@ fn main() -> Int {
         + enum_variant(Many::None)
         + expected(even)
         + allowed(even)
+        + tree_struct(TreeEight { f0: a, f1: a, f2: a, f3: a, f4: a, f5: b, f6: b, f7: b })
 }

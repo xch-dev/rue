@@ -652,6 +652,76 @@ fn main(value: Point | Int) -> Int {
     );
 }
 
+#[test]
+fn test_hover_tree_struct() {
+    check(
+        r#"
+tree struct Po$0int {
+    x: Int,
+    label: Bytes,
+    visible: Bool,
+}
+
+fn main(point: Point) -> Int {
+    point.x
+}
+"#,
+        expect![[r#"
+            tree struct Point {
+                x: Int,
+                label: Bytes,
+                visible: Bool,
+            }
+        "#]],
+    );
+}
+
+// A `tree enum` without fields has no tree, so its values are the same as a plain enum's, and its
+// hover shows it as one
+#[test]
+fn test_hover_fieldless_tree_enum() {
+    check(
+        r#"
+tree enum Mo$0de {
+    Off,
+    On,
+}
+
+fn main(mode: Mode) -> Mode {
+    mode
+}
+"#,
+        expect![[r#"
+            enum Mode {
+                Off = 0,
+                On = 1,
+            }
+        "#]],
+    );
+}
+
+#[test]
+fn test_hover_tree_enum() {
+    check(
+        r#"
+tree enum Sha$0pe {
+    Empty,
+    Rect { width: Int, height: Int },
+}
+
+fn main(shape: Shape) -> Shape {
+    shape
+}
+"#,
+        expect![[r#"
+            tree enum Shape {
+                Empty = 0,
+                Rect = 1 { width: Int, height: Int },
+            }
+        "#]],
+    );
+}
+
 const SHAPE: &str = r#"
 enum Shape {
     Empty,

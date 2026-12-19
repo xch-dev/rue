@@ -46,10 +46,7 @@ pub(crate) fn type_at_path(ctx: &mut Compiler, ty: TypeId, path: &[TypePath]) ->
         let mut parts: Vec<TypeId> = Vec::new();
 
         for pair in pairs {
-            let part = match step {
-                TypePath::First => pair.first,
-                TypePath::Rest => pair.rest,
-            };
+            let part = pair.part(*step);
 
             if !parts.contains(&part) {
                 parts.push(part);
@@ -240,53 +237,30 @@ fn compile_struct_field(
         return FieldResult::Value(ctx.unresolved());
     }
 
-    let mut path = Vec::new();
+    let path = ty
+        .shape()
+        .path(index)
+        .expect("every field is in the struct's shape");
+
     let mut field_type = ty.inner;
     let mut reference = expr.reference;
 
-    let needs_first = index + 1 < ty.fields.len() || ty.nil_terminated;
-
-    for i in 0..index {
-        path.push(TypePath::Rest);
-
+    for (i, &step) in path.iter().enumerate() {
         let pairs = rue_types::extract_pairs(ctx.types_mut(), field_type, true);
 
-        if pairs.is_empty() || (pairs.len() > 1 && (i + 1 < index || needs_first)) {
+        // The field can be read from a union of pairs, but only at the last step, since the steps
+        // before it can't be read through more than one pair
+        if pairs.is_empty() || (pairs.len() > 1 && i + 1 < path.len()) {
             return FieldResult::Error;
         }
 
-        field_type = if pairs.len() == 1 {
-            pairs[0].rest
-        } else {
-            ctx.alloc_type(Type::Union(Union::new(
-                pairs.into_iter().map(|pair| pair.rest).collect(),
-            )))
-        };
+        field_type = rue_types::union_of_parts(
+            ctx.types_mut(),
+            pairs.into_iter().map(|pair| pair.part(step)).collect(),
+        );
 
         if let Some(reference) = reference.as_mut() {
-            reference.path.push(TypePath::Rest);
-        }
-    }
-
-    if needs_first {
-        path.push(TypePath::First);
-
-        let pairs = rue_types::extract_pairs(ctx.types_mut(), field_type, true);
-
-        if pairs.is_empty() {
-            return FieldResult::Error;
-        }
-
-        field_type = if pairs.len() == 1 {
-            pairs[0].first
-        } else {
-            ctx.alloc_type(Type::Union(Union::new(
-                pairs.into_iter().map(|pair| pair.first).collect(),
-            )))
-        };
-
-        if let Some(reference) = reference.as_mut() {
-            reference.path.push(TypePath::First);
+            reference.path.push(step);
         }
     }
 
@@ -376,10 +350,7 @@ fn wrapped_at(ctx: &Compiler, ty: TypeId, path: &[TypePath]) -> Option<TypeId> {
             return None;
         };
 
-        ty = match step {
-            TypePath::First => pair.first,
-            TypePath::Rest => pair.rest,
-        };
+        ty = pair.part(*step);
     }
 
     keeps_reference(ctx, ty).then_some(ty)
@@ -392,10 +363,7 @@ fn wrapped_union_at(ctx: &mut Compiler, ty: TypeId, step: TypePath) -> Option<Ty
     let parts = raw_members(ctx, ty)?
         .into_iter()
         .map(|member| match ctx.ty(member) {
-            Type::Pair(pair) => Some(match step {
-                TypePath::First => pair.first,
-                TypePath::Rest => pair.rest,
-            }),
+            Type::Pair(pair) => Some(pair.part(step)),
             _ => None,
         })
         .collect::<Option<Vec<_>>>()?;
