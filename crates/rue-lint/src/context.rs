@@ -224,22 +224,97 @@ impl<'a> LintContext<'a> {
         !rue_types::extract_pairs(self.db.types_mut(), ty, false).is_empty()
     }
 
-    /// The layout of a value of the type, as the names of its fields in order (including an enum
-    /// variant's discriminant), and whether they end in nil, or `first` and `rest` for a pair, or
-    /// nothing if the type has no fields. Two types with the same layout read the same parts of a
-    /// value by the same names.
-    pub fn field_layout(&mut self, ty: TypeId) -> Option<(Vec<String>, bool)> {
-        let semantic = rue_types::unwrap_semantic(self.db.types_mut(), ty, true);
+    /// Whether values of the two types are laid out the same way, down to `depth` fields deep: the
+    /// same struct fields (including an enum variant's discriminant) in the same places, whose own
+    /// types are laid out the same way, or pairs whose items are, such as two lists. Two types that
+    /// are laid out the same way read the same parts of a value by the same names. A union with a
+    /// struct in it, such as an enum or `Struct | nil`, is only laid out the same way as a union
+    /// whose members are, in the same order. What's deeper than `depth` isn't compared.
+    pub fn same_layout(&mut self, a: TypeId, b: TypeId, depth: usize) -> bool {
+        let a = rue_types::unwrap_semantic(self.db.types_mut(), a, true);
+        let b = rue_types::unwrap_semantic(self.db.types_mut(), b, true);
 
-        if let Type::Struct(structure) = self.db.ty(semantic) {
-            return Some((
-                structure.fields.iter().cloned().collect(),
-                structure.nil_terminated,
-            ));
+        if a == b || depth == 0 {
+            return true;
         }
 
-        self.has_pairs(ty)
-            .then(|| (vec!["first".to_string(), "rest".to_string()], false))
+        // A generic can be any type once it's filled in
+        if matches!(self.db.ty(a), Type::Generic(_)) || matches!(self.db.ty(b), Type::Generic(_)) {
+            return false;
+        }
+
+        // Atoms have no fields to read
+        match (self.has_pairs(a), self.has_pairs(b)) {
+            (false, false) => return true,
+            (true, true) => {}
+            _ => return false,
+        }
+
+        if let (Type::Struct(first), Type::Struct(second)) =
+            (self.db.ty(a).clone(), self.db.ty(b).clone())
+        {
+            // The fields are compared in order, which the sets' equality doesn't
+            if !first.fields.iter().eq(&second.fields)
+                || first.nil_terminated != second.nil_terminated
+                || first.layout != second.layout
+            {
+                return false;
+            }
+
+            let never = self.types.never;
+            let (Some((first, _)), Some((second, _))) = (
+                rue_types::struct_field_types(self.db.types_mut(), never, a),
+                rue_types::struct_field_types(self.db.types_mut(), never, b),
+            ) else {
+                return false;
+            };
+
+            return first
+                .into_iter()
+                .zip(second)
+                .all(|((_, first), (_, second))| self.same_layout(first, second, depth - 1));
+        }
+
+        // Two unions whose members are laid out the same way, in the same order, read the same parts
+        // whichever member the value is
+        if let (Type::Union(first), Type::Union(second)) =
+            (self.db.ty(a).clone(), self.db.ty(b).clone())
+            && first.types.len() == second.types.len()
+            && first
+                .types
+                .iter()
+                .zip(&second.types)
+                .all(|(&first, &second)| self.same_layout(first, second, depth))
+        {
+            return true;
+        }
+
+        // Fields are named by the struct, so a union that has one can't be compared by its pairs
+        if self.has_struct(a) || self.has_struct(b) {
+            return false;
+        }
+
+        let first = rue_types::extract_pairs(self.db.types_mut(), a, false);
+        let second = rue_types::extract_pairs(self.db.types_mut(), b, false);
+
+        match (first.as_slice(), second.as_slice()) {
+            ([first], [second]) => {
+                self.same_layout(first.first, second.first, depth - 1)
+                    && self.same_layout(first.rest, second.rest, depth - 1)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether the type is a struct, or a union with one in it.
+    fn has_struct(&mut self, ty: TypeId) -> bool {
+        let ty = rue_types::unwrap_semantic(self.db.types_mut(), ty, true);
+
+        match self.db.ty(ty).clone() {
+            Type::Struct(_) => true,
+            Type::Union(union) => union.types.iter().any(|&ty| self.has_struct(ty)),
+            _ => false,
+        }
     }
 
     /// The declared type of a field of a struct, by name.
