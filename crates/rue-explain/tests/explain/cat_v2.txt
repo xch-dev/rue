@@ -33,7 +33,7 @@ fn main(                                                          // cat_v2.rue:
     // env@10 is always tree_hash
     // env@14 is always spread
     let v1 = coinid(this_coin_info.first, this_coin_info.rest.first, this_coin_info.rest.rest.first)  // cat_v2.rue:89:17-93:6
-    let v2 = sha256(1, mod_hash)                                  // std/tree_hash.rue:10:5-31 (tree_hash_atom (inlined))
+    let v2 = sha256(1, mod_hash)                                  // std/tree_hash.rue:13:5-31 (tree_hash_atom (inlined))
     let v3 = if lineage_proof {                                   // cat_v2.rue:119:25-127:6
         this_coin_info.first
             == coinid(
@@ -90,9 +90,9 @@ fn main(                                                          // cat_v2.rue:
     })
 }
 
-fn cat_puzzle_hash(cat_info: List, inner_puzzle_hash: Bytes32) {  // std/curry_tree_hash.rue:12:5-16:6 (apply_hash (inlined))
+fn cat_puzzle_hash(cat_info: List, inner_puzzle_hash: Bytes32) {  // std/curry_tree_hash.rue:15:5-19:6 (apply_hash (inlined))
     // env@2 is always for#2
-    sha256(                                                       // std/curry_tree_hash.rue:12:5-16:6 (apply_hash (inlined))
+    sha256(                                                       // std/curry_tree_hash.rue:15:5-19:6 (apply_hash (inlined))
         2,
         sha256(258),
         sha256(
@@ -166,7 +166,7 @@ fn for(cat_info: List, list: List) {                              // cat_v2.rue:
 fn for#2(list: List) {                                            // cat_v2.rue:87:22-151:2
     // env@2 is always for#2
     if list {                                                     // cat_v2.rue:87:22-151:2
-        sha256(                                                   // std/curry_tree_hash.rue:20:5-24:6 (update_hash_with_parameter (inlined))
+        sha256(                                                   // std/curry_tree_hash.rue:25:5-29:6 (update_hash_with_parameter (inlined))
             2,
             sha256(260),
             sha256(
@@ -176,16 +176,16 @@ fn for#2(list: List) {                                            // cat_v2.rue:
             ),
         )
     } else {
-        sha256(257)                                               // std/tree_hash.rue:10:5-31 (tree_hash_atom (inlined))
+        sha256(257)                                               // std/tree_hash.rue:13:5-31 (tree_hash_atom (inlined))
     }
 }
 
-fn tree_hash(value) {                                             // std/tree_hash.rue:2:5-6:6
+fn tree_hash(value) {                                             // std/tree_hash.rue:4:5-8:6
     // env@2 is always tree_hash
-    if listp(value) {                                             // std/tree_hash.rue:2:5-6:6
-        sha256(2, tree_hash(value: value.first), tree_hash(value: value.rest))  // std/tree_hash.rue:14:5-38 (tree_hash_pair (inlined))
+    if listp(value) {                                             // std/tree_hash.rue:4:5-8:6
+        sha256(2, tree_hash(value: value.first), tree_hash(value: value.rest))  // std/tree_hash.rue:19:5-38 (tree_hash_pair (inlined))
     } else {
-        sha256(1, value)                                          // std/tree_hash.rue:10:5-31 (tree_hash_atom (inlined))
+        sha256(1, value)                                          // std/tree_hash.rue:13:5-31 (tree_hash_atom (inlined))
     }
 }
 
@@ -237,7 +237,7 @@ fn main(                                                                  // cat
     // env@94 is always update_hash_with_parameter
     // env@126 is always apply_hash
     let v1 = coinid(this_coin_info.first, this_coin_info.rest.first, this_coin_info.rest.rest.first)  // cat_v2.rue:89:17-93:6
-    let v2 = sha256(concat(1, mod_hash))                                  // std/tree_hash.rue:10:5-31 (tree_hash_atom (inlined))
+    let v2 = sha256(concat(1, mod_hash))                                  // std/tree_hash.rue:13:5-31 (tree_hash_atom (inlined))
     let v3 = coinid(                                                      // cat_v2.rue:101:24-105:6
         next_coin_proof.first,
         cat_puzzle_hash(
@@ -288,12 +288,12 @@ fn main(                                                                  // cat
     })
 }
 
-fn tree_hash(value) {                                                     // std/tree_hash.rue:2:5-6:6
+fn tree_hash(value) {                                                     // std/tree_hash.rue:4:5-8:6
     // env@2 is always tree_hash
-    if !listp(value) {                                                    // std/tree_hash.rue:2:5-6:6
-        sha256(concat(1, value))                                          // std/tree_hash.rue:10:5-31 (tree_hash_atom (inlined))
+    if !listp(value) {                                                    // std/tree_hash.rue:4:5-8:6
+        sha256(concat(1, value))                                          // std/tree_hash.rue:13:5-31 (tree_hash_atom (inlined))
     } else {
-        sha256(concat(concat(2, tree_hash(value: value.first)), tree_hash(value: value.rest)))  // std/tree_hash.rue:14:5-38 (tree_hash_pair (inlined))
+        sha256(concat(concat(2, tree_hash(value: value.first)), tree_hash(value: value.rest)))  // std/tree_hash.rue:19:5-38 (tree_hash_pair (inlined))
     }
 }
 
@@ -368,9 +368,9 @@ fn for#2(list: List) {                                                    // cat
     // env@6 is always update_hash_with_parameter
     if list {                                                             // cat_v2.rue:87:22-151:2
         let v1 = for#2(list: list.rest)                                   // cat_v2.rue:87:22-151:2
-        update_hash_with_parameter(parameter_hash: list.first, environment_hash: v1)  // std/curry_tree_hash.rue:29:9-52
+        update_hash_with_parameter(parameter_hash: list.first, environment_hash: v1)  // std/curry_tree_hash.rue:37:9-52
     } else {
-        sha256(concat(1, 1))                                              // std/tree_hash.rue:10:5-31 (tree_hash_atom (inlined))
+        sha256(concat(1, 1))                                              // std/tree_hash.rue:13:5-31 (tree_hash_atom (inlined))
     }
 }
 
@@ -385,22 +385,22 @@ fn morph_conditions(conditions: List, cat_info: List) {                   // cat
     for(cat_info: cat_info, list: conditions)                             // cat_v2.rue:162:5-205:6
 }
 
-fn curry_tree_hash(mod_hash: Bytes32, parameters: List) {                 // std/curry_tree_hash.rue:34:5-58
+fn curry_tree_hash(mod_hash: Bytes32, parameters: List) {                 // std/curry_tree_hash.rue:44:5-58
     // env@4 is always for#2
     // env@10 is always curried_params_hash
     // env@22 is always update_hash_with_parameter
     // env@30 is always apply_hash
-    apply_hash(mod_hash: mod_hash, environment_hash: curried_params_hash(parameters: parameters))  // std/curry_tree_hash.rue:34:5-58
+    apply_hash(mod_hash: mod_hash, environment_hash: curried_params_hash(parameters: parameters))  // std/curry_tree_hash.rue:44:5-58
 }
 
-fn curried_params_hash(parameters: List) {                                // std/curry_tree_hash.rue:28:5-30:6
+fn curried_params_hash(parameters: List) {                                // std/curry_tree_hash.rue:36:5-38:6
     // env@4 is always for#2
     // env@6 is always update_hash_with_parameter
-    for#2(list: parameters)                                               // std/curry_tree_hash.rue:28:5-30:6
+    for#2(list: parameters)                                               // std/curry_tree_hash.rue:36:5-38:6
 }
 
-fn update_hash_with_parameter(parameter_hash: Bytes32, environment_hash: Bytes32) {  // std/curry_tree_hash.rue:20:5-24:6
-    sha256(                                                               // std/curry_tree_hash.rue:20:5-24:6
+fn update_hash_with_parameter(parameter_hash: Bytes32, environment_hash: Bytes32) {  // std/curry_tree_hash.rue:25:5-29:6
+    sha256(                                                               // std/curry_tree_hash.rue:25:5-29:6
         concat(
             concat(2, sha256(concat(1, 4))),
             sha256(
@@ -413,8 +413,8 @@ fn update_hash_with_parameter(parameter_hash: Bytes32, environment_hash: Bytes32
     )
 }
 
-fn apply_hash(mod_hash: Bytes32, environment_hash: Bytes32) {             // std/curry_tree_hash.rue:12:5-16:6
-    sha256(                                                               // std/curry_tree_hash.rue:12:5-16:6
+fn apply_hash(mod_hash: Bytes32, environment_hash: Bytes32) {             // std/curry_tree_hash.rue:15:5-19:6
+    sha256(                                                               // std/curry_tree_hash.rue:15:5-19:6
         concat(
             concat(2, sha256(concat(1, 2))),
             sha256(
