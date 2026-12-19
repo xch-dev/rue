@@ -1,0 +1,93 @@
+diagnostics:
+- |-
+  Unresolved import `nnn` at candidates_scopes.rue:5:14
+    note: did you mean one of `NN0`, `NN1`, `NN2`, `NN3`, `NN4`, `NN5`, `NN6`, `NN7`?
+- Unresolved import `helpr` at candidates_scopes.rue:6:15
+- |-
+  Unresolved import `deepr` at candidates_scopes.rue:7:23
+    note: did you mean `deeper`?
+- Unused constant `NN0` at candidates_scopes.rue:10:18
+- Unused constant `NN1` at candidates_scopes.rue:11:18
+- Unused constant `NN2` at candidates_scopes.rue:12:18
+- Unused constant `NN3` at candidates_scopes.rue:13:18
+- Unused constant `NN4` at candidates_scopes.rue:14:18
+- Unused constant `NN5` at candidates_scopes.rue:15:18
+- Unused constant `NN6` at candidates_scopes.rue:16:18
+- Unused constant `NN7` at candidates_scopes.rue:17:18
+- Unused constant `NN8` at candidates_scopes.rue:18:18
+- Unused constant `NN9` at candidates_scopes.rue:19:18
+- |-
+  Unresolved import `top_levl` at candidates_scopes.rue:23:19
+    note: did you mean `top_level`?
+- |-
+  Undeclared symbol `toolz` at candidates_scopes.rue:24:19
+    note: did you mean `tools`?
+- |-
+  Unresolved import `top_levl` at candidates_scopes.rue:27:30
+    note: did you mean `top_level`?
+- |-
+  Undeclared symbol `helpr` at candidates_scopes.rue:30:20
+    note: did you mean `helper`?
+- |-
+  Undeclared symbol `top_levle` at candidates_scopes.rue:30:44
+    note: did you mean `top_level`?
+- |-
+  Undeclared symbol `tols` at candidates_scopes.rue:30:72
+    note: did you mean `tools`?
+- |-
+  Field `aa0` of struct `Wide` is never read at candidates_scopes.rue:48:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  Field `aa1` of struct `Wide` is never read at candidates_scopes.rue:49:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  Field `aa2` of struct `Wide` is never read at candidates_scopes.rue:50:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  Field `aa3` of struct `Wide` is never read at candidates_scopes.rue:51:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  Field `aa4` of struct `Wide` is never read at candidates_scopes.rue:52:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  Field `aa5` of struct `Wide` is never read at candidates_scopes.rue:53:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  Field `aa6` of struct `Wide` is never read at candidates_scopes.rue:54:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  Field `aa7` of struct `Wide` is never read at candidates_scopes.rue:55:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  Field `aa8` of struct `Wide` is never read at candidates_scopes.rue:56:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  Field `value` of struct `Toolz` is never read at candidates_scopes.rue:61:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  Union member `Boxed<Bytes>` can't be told apart from `Boxed<Int>`, since they're the same at runtime, so a type guard or `match` can't narrow the union to either of them at candidates_scopes.rue:76:41
+    note: `Boxed<Int>` is in the union here at candidates_scopes.rue:76:28
+- Undeclared symbol `helpr` at candidates_scopes.rue:78:20
+- Undeclared symbol `top_levl` at candidates_scopes.rue:79:20
+- |-
+  Undeclared symbol `toolz` at candidates_scopes.rue:81:13
+    note: did you mean `tools`?
+- |-
+  Undeclared type `toolz` at candidates_scopes.rue:82:13
+    note: did you mean `tools`?
+- |-
+  Unknown field `aaa` on type `Wide` at candidates_scopes.rue:84:18
+    note: did you mean one of `aa0`, `aa1`, `aa2`, `aa3`, `aa4`, `aa5`, `aa6`, `aa7`?
+- "Struct `Wide` is missing required fields: aa1, aa2, aa3, aa4, aa5, aa6, aa7, aa8, aa9 at candidates_scopes.rue:85:14"
+- |-
+  Unknown field `aaa` on type `Wide` at candidates_scopes.rue:85:29
+    note: did you mean one of `aa1`, `aa2`, `aa3`, `aa4`, `aa5`, `aa6`, `aa7`, `aa8`?
+- |-
+  Unknown field `aaa` on type `Wide` at candidates_scopes.rue:86:20
+    note: did you mean one of `aa0`, `aa1`, `aa2`, `aa3`, `aa4`, `aa5`, `aa6`, `aa7`?
+- |-
+  Undeclared symbol `NNN` at candidates_scopes.rue:87:20
+    note: did you mean one of `NN0`, `NN1`, `NN2`, `NN3`, `NN4`, `NN5`, `NN6`, `NN7`?
+- |-
+  Unknown field `valeu` on type `Boxed<Int> | Boxed<Bytes>` at candidates_scopes.rue:89:20
+    note: did you mean `value`?

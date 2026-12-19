@@ -26,6 +26,9 @@ pub struct JsonDiagnostic {
     pub range: Option<JsonRange>,
     /// The message, without the location that `file` and `range` give.
     pub message: String,
+    /// Names the misspelled name in the message might have meant, such as a type's fields.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<JsonNote>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -199,6 +202,7 @@ impl JsonDiagnostic {
             file: Some(diagnostic.srcloc.source.kind.display(relative_to)),
             range: Some(range(&diagnostic.srcloc)),
             message: diagnostic.kind.to_string(),
+            candidates: diagnostic.candidates.clone(),
             notes: diagnostic
                 .notes
                 .iter()
@@ -247,6 +251,7 @@ impl JsonDiagnostic {
             file: srcloc.map(|srcloc| srcloc.source.kind.display(relative_to)),
             range: srcloc.map(range),
             message: kind.to_string(),
+            candidates: Vec::new(),
             notes: Vec::new(),
             suggestions: Vec::new(),
         }

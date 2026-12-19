@@ -118,8 +118,9 @@ pub enum OutputFormat {
 #[derive(Debug, Clone, Copy, Args)]
 pub struct FormatArgs {
     /// The format to print diagnostics in: `human` for colored text, or `json` for one JSON object
-    /// per line, each with a stable `code`, the `severity`, `file`, `range`, `message`, `notes` and
-    /// `suggestions` with their edits
+    /// per line, each with a stable `code`, the `severity`, `file`, `range`, `message`, `notes`,
+    /// `suggestions` with their edits, and `candidates` when the diagnostic names something
+    /// missing, such as the fields a type has
     #[clap(long, value_enum, default_value_t = OutputFormat::Human)]
     format: OutputFormat,
 }

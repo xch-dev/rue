@@ -65,9 +65,9 @@ fn json_format_pins_the_diagnostic_shape() {
     assert_eq!(diagnostics.len(), 2, "stderr: {}", stderr(&output));
 
     // The shape every diagnostic has: a stable `code`, the `severity`, the `file`, a 1-based
-    // `range` of `[line, column]` pairs, the `message`, and optional `notes` and `suggestions`
-    // whose `edits` a tool can apply. (Compared as values, so the key order in the text doesn't
-    // matter.)
+    // `range` of `[line, column]` pairs, the `message`, and optional `notes`, `suggestions`
+    // whose `edits` a tool can apply, and `candidates` naming what a missing name might have
+    // meant. (Compared as values, so the key order in the text doesn't matter.)
     let expected: Vec<serde_json::Value> = serde_json::from_str(
         r#"[
           {
@@ -540,4 +540,68 @@ fn lowering_too_deep_is_a_json_diagnostic() {
         "stderr: {}",
         stderr(&output)
     );
+}
+
+/// Diagnostics that name something missing list what it could have meant: a `candidates` array
+/// in JSON, and a `note:` line in the human format.
+#[test]
+fn json_format_lists_candidate_names() {
+    let dir = tempfile::tempdir().unwrap();
+    write_project(
+        dir.path(),
+        "struct Point {\n    x: Int,\n    y: Int,\n}\n\nfn main() -> Int {\n    let p = Point { x: 1, y: 2 };\n    p.xs\n}\n",
+    );
+
+    let output = run(dir.path(), &["build", "--format", "json"]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let diagnostics = json_lines(&output);
+    let error = diagnostics
+        .iter()
+        .find(|d| d["code"] == "E0066")
+        .unwrap_or_else(|| panic!("no unknown-field diagnostic: {}", stderr(&output)));
+    // `y` is two edits from `xs`, so only `x` is close enough to suggest
+    assert_eq!(error["candidates"], serde_json::json!(["x"]));
+
+    let output = run(dir.path(), &["build"]);
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("note: did you mean `x`?"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// `candidates` in JSON covers undeclared symbols and types and unresolved imports, not just
+/// unknown fields.
+#[test]
+fn json_format_lists_candidates_for_symbols_types_and_imports() {
+    let dir = tempfile::tempdir().unwrap();
+    write_project(
+        dir.path(),
+        "import lib::{alpha, alph};\n\nfn main() -> Int {\n    let x = alphh();\n    let _y: lib::Confi = 0;\n    alpha() + x\n}\n",
+    );
+    fs::write(
+        dir.path().join("src/lib.rue"),
+        "export fn alpha() -> Int {\n    1\n}\n\nexport struct Config {\n    host: Bytes,\n    port: Int,\n}\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["build", "--format", "json"]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
+    let diagnostics = json_lines(&output);
+
+    let candidates = |code: &str| -> serde_json::Value {
+        diagnostics
+            .iter()
+            .find(|d| d["code"] == code)
+            .unwrap_or_else(|| panic!("no {code} diagnostic: {}", stderr(&output)))["candidates"]
+            .clone()
+    };
+
+    // The unresolved import is suggested what the module exports
+    assert_eq!(candidates("E0113"), serde_json::json!(["alpha"]));
+    // The undeclared symbol is suggested close matches in scope
+    assert_eq!(candidates("E0032"), serde_json::json!(["alpha"]));
+    // The undeclared type through a module is suggested what the module exports
+    assert_eq!(candidates("E0033"), serde_json::json!(["Config"]));
 }
