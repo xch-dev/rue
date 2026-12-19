@@ -1,0 +1,7 @@
+// A function loaded `from` a compiled file has no body to run, so `#[trusted]` can't be used on
+// its parameters, even when it's exported from the main file
+export extern fn add(#[trusted] a: Int, b: Int) -> Int from "./add.hex";
+
+fn main() -> Int {
+    add(1, 2)
+}

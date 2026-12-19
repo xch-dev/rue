@@ -1,0 +1,2 @@
+diagnostics:
+- Expected identifier, found `]` at malformed_parameter_attribute.rue:2:11

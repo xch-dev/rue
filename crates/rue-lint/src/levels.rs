@@ -1,7 +1,7 @@
 use std::{collections::HashMap, ops::Range};
 
 use rowan::Direction;
-use rue_ast::{AstAttribute, AstDocument, AstModuleItem, AstNode};
+use rue_ast::{AstAttribute, AstDocument, AstFunctionItem, AstModuleItem, AstNode};
 use rue_diagnostic::{
     AttributeLevel, Diagnostic, DiagnosticKind, DiagnosticSeverity, ForbiddenBy, Lint, LintLevel,
     LintLevels, LintName, Source, SourceKind, SrcLoc,
@@ -53,6 +53,7 @@ impl ScopedLintLevels {
     pub fn new(
         project: LintLevels,
         documents: &[(&Source, &AstDocument)],
+        main_file: Option<&SourceKind>,
     ) -> (Self, Vec<Diagnostic>) {
         let mut scopes = HashMap::<(SourceKind, Lint), Vec<LintScope>>::new();
         let mut expectations = Vec::new();
@@ -83,10 +84,42 @@ impl ScopedLintLevels {
                     target(&attribute)
                 };
 
+                // `#[trusted]` isn't a lint level, but marks a parameter of an entrypoint as trusted,
+                // which the `unchecked_input` lint reads from the parameter itself
+                if attribute.is_trusted() {
+                    let in_main_file = main_file == Some(&source.kind);
+
+                    // An attribute with nothing to apply to after an item that failed to parse has
+                    // already been reported by the parser
+                    if (inner || !is_entrypoint_parameter(&attribute, in_main_file))
+                        && (target.is_some() || !is_after_failed_item(&attribute))
+                    {
+                        error(
+                            DiagnosticKind::MisplacedTrustedAttribute,
+                            attribute.syntax().text_range(),
+                        );
+                    }
+
+                    if attribute
+                        .syntax()
+                        .children_with_tokens()
+                        .any(|element| element.kind() == T!['('])
+                    {
+                        error(
+                            DiagnosticKind::TrustedAttributeArguments,
+                            attribute.syntax().text_range(),
+                        );
+                    }
+
+                    continue;
+                }
+
                 if target.is_none() {
-                    // This is after an item that failed to parse, which has already been reported
-                    // by the parser
-                    if is_after_failed_item(&attribute) {
+                    // This is after an item that failed to parse, or is a malformed attribute on
+                    // a parameter, either of which has already been reported by the parser
+                    if is_after_failed_item(&attribute)
+                        || (attribute.name().is_none() && is_on_parameter(&attribute))
+                    {
                         continue;
                     }
 
@@ -397,6 +430,27 @@ fn is_after_failed_item(attribute: &AstAttribute) -> bool {
             .any(|element| element.kind() == T!['{']),
         _ => false,
     }
+}
+
+/// Whether the attribute is on a parameter of an entrypoint (a `main` function at the top level of a
+/// file, or an exported function at the top level of the main file), which is the only place
+/// `#[trusted]` can be used.
+fn is_entrypoint_parameter(attribute: &AstAttribute, in_main_file: bool) -> bool {
+    attribute
+        .syntax()
+        .parent()
+        .filter(|parameter| parameter.kind() == SyntaxKind::FunctionParameter)
+        .and_then(|parameter| parameter.parent())
+        .and_then(AstFunctionItem::cast)
+        .is_some_and(|function| function.is_entrypoint(in_main_file))
+}
+
+/// Whether the attribute is written before a function parameter.
+fn is_on_parameter(attribute: &AstAttribute) -> bool {
+    attribute
+        .syntax()
+        .parent()
+        .is_some_and(|parent| parent.kind() == SyntaxKind::FunctionParameter)
 }
 
 /// Whether attributes can be attached to the node. An `if`, `match` or `for` directly in a block
