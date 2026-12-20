@@ -27,8 +27,9 @@ variants:
   the base puzzle's. (The harmless variants here rename a local binding, which must not change the
   compiled program.)
 - **`kind: broken`** — the edit plants a specific bug, described by `reason`, that the check named
-  by `check` (a later phase, e.g. `attack`) must refuse the variant for. The variant must still
-  compile, and its program must differ from the base puzzle's (an edit that changes nothing — say,
+  by `check` (a later phase, e.g. `attack`) must refuse the variant for. No check named here exists yet — `attack` is a later phase — so today
+  these variants are pinned only by compiling to a changed program and, where present, by `proof`.
+  The variant must still compile, and its program must differ from the base puzzle's (an edit that changes nothing — say,
   one only in a test helper — is not a bug). `proof` optionally names a test case of the base puzzle
   that the base refuses (`clvm_error`, the release refusal, in its snapshot) and the variant now
   accepts (an `output`), demonstrating the bug at run time today: the runner asserts exactly that

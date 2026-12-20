@@ -63,7 +63,7 @@ variants:
     kind: broken
     reason: "the last payout's amount condition is swapped: the last payout gets this_amount and the others the remainder"
     check: attack
-  - name: royalty_split.dropped-share-check
+  - name: royalty_split.inverted-share-check
     base: examples/puzzles/royalty_split
     kind: broken
     reason: "the share-sum check is inverted, so payouts whose shares don't add up are accepted"
