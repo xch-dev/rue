@@ -251,6 +251,95 @@ fn json_mode_reports_lint_config_and_test_failures_as_json() {
 }
 
 #[test]
+fn curried_marker_does_not_change_the_program_and_is_validated() {
+    // A `#[curried]` parameter compiles to the identical program as the unmarked one
+    let marked = "fn main(#[curried] public_key: PublicKey, puzzle_hash: Bytes32, amount: Int) -> List<Condition> {\n    [AggSigMe { public_key, message: puzzle_hash }, CreateCoin { puzzle_hash, amount }]\n}\n";
+    let plain = "fn main(public_key: PublicKey, puzzle_hash: Bytes32, amount: Int) -> List<Condition> {\n    [AggSigMe { public_key, message: puzzle_hash }, CreateCoin { puzzle_hash, amount }]\n}\n";
+
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), marked);
+    let output = run(dir.path(), &["build", "-x"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    let marked_hex = String::from_utf8_lossy(&output.stdout).to_string();
+
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), plain);
+    let output = run(dir.path(), &["build", "-x"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(
+        marked_hex,
+        String::from_utf8_lossy(&output.stdout).to_string(),
+        "the marker changed the program"
+    );
+
+    // On anything but `main` or an exported function it's an error
+    let dir = tempfile::tempdir().unwrap();
+    write_project(
+        dir.path(),
+        "fn helper(#[curried] x: Int) -> Int { x }\nfn main() -> Int { helper(1) }\n",
+    );
+    let output = run(dir.path(), &["build", "--format", "json"]);
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("\"code\":\"E0123\""),
+        "stderr: {}",
+        stderr(&output)
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), "fn main(#[curried(x)] y: Int) -> Int { y }\n");
+    let output = run(dir.path(), &["build", "--format", "json"]);
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("\"code\":\"E0124\""),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn curried_is_only_allowed_on_the_main_files_entrypoints() {
+    // An export of the main file is an entrypoint: the marker is fine there
+    let dir = tempfile::tempdir().unwrap();
+    write_project(
+        dir.path(),
+        "export fn spend(#[curried] owner: PublicKey, amount: Int) -> List<Condition> {\n    [AggSigMe { public_key: owner, message: amount as Bytes }]\n}\nfn main() -> Int { 1 }\n",
+    );
+    let output = run(dir.path(), &["build"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+
+    // An export of another file is a library function: the marker is an error there
+    let dir = tempfile::tempdir().unwrap();
+    write_project(
+        dir.path(),
+        "import util::pay;\nfn main(#[curried] owner: Bytes32, key: Bytes32) -> List<Condition> { pay(key, owner) }\n",
+    );
+    fs::write(
+        dir.path().join("src/util.rue"),
+        "export fn pay(#[curried] target: Bytes32, owner: Bytes32) -> List<Condition> {\n    [CreateCoin { puzzle_hash: target, amount: 1 }]\n}\n",
+    )
+    .unwrap();
+    let output = run(dir.path(), &["build", "--format", "json"]);
+    assert_eq!(code(&output), 1);
+    assert!(
+        stderr(&output).contains("\"code\":\"E0123\""),
+        "stderr: {}",
+        stderr(&output)
+    );
+
+    // A `main` in any file is an entrypoint
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), "fn main() -> Int { util::go(1) }\n");
+    fs::write(
+        dir.path().join("src/util.rue"),
+        "export fn go(x: Int) -> Int { x }\nfn main(#[curried] x: Int) -> Int { go(x) }\n",
+    )
+    .unwrap();
+    let output = run(dir.path(), &["build"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+}
+
+#[test]
 fn json_mode_emits_debug_records_and_cli_errors() {
     // `debug` statements print as JSON records that appear live, with no ANSI codes
     let dir = tempfile::tempdir().unwrap();

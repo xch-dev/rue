@@ -24,8 +24,8 @@ variants:
 
 - **`kind: harmless`** — the edit changes nothing observable. The runner asserts the variant
   compiles with no diagnostics at all and that its `program` in the snapshot is byte-identical to
-  the base puzzle's. (The harmless variants here rename a local binding, which must not change the
-  compiled program.)
+  the base puzzle's. (The harmless variants here rename a local binding, or add a `#[curried]`
+  marker, neither of which may change the compiled program.)
 - **`kind: broken`** — the edit plants a specific bug, described by `reason`, that the check named
   by `check` (a later phase, e.g. `attack`) must refuse the variant for. The variant must still
   compile, and its program must differ from the base puzzle's (an edit that changes nothing — say,

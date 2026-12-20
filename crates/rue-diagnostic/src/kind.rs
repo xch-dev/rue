@@ -452,6 +452,22 @@ pub enum DiagnosticKind {
 
     #[error("a hole `?`{0}")]
     Hole(String),
+
+    #[error(
+        "`#[curried]` can only be used on a parameter of `main`, or of an exported function at the top level of the main file"
+    )]
+    MisplacedCurried,
+
+    #[error("`#[curried]` takes no arguments")]
+    CurriedAttributeArguments,
+
+    #[error(
+        "`#[curried]` parameters must come first: currying fills the parameter list from the left, so a parameter after an unmarked one is always part of the solution"
+    )]
+    CurriedAfterSolution,
+
+    #[error("`#[curried]` can't mark a spread parameter: the solution is always part of the rest")]
+    CurriedSpreadParameter,
 }
 
 impl DiagnosticKind {
@@ -582,6 +598,10 @@ impl DiagnosticKind {
             Self::AmbiguousImport(..) => "E0120",
             Self::AmbiguousOuterImport(..) => "E0121",
             Self::Hole(..) => "E0122",
+            Self::MisplacedCurried => "E0123",
+            Self::CurriedAttributeArguments => "E0124",
+            Self::CurriedAfterSolution => "E0125",
+            Self::CurriedSpreadParameter => "E0126",
         }
     }
 
@@ -988,6 +1008,16 @@ impl DiagnosticKind {
             DiagnosticKind::AmbiguousOuterImport(String::new()),
         ),
         ("Hole", DiagnosticKind::Hole(String::new())),
+        ("MisplacedCurried", DiagnosticKind::MisplacedCurried),
+        (
+            "CurriedAttributeArguments",
+            DiagnosticKind::CurriedAttributeArguments,
+        ),
+        ("CurriedAfterSolution", DiagnosticKind::CurriedAfterSolution),
+        (
+            "CurriedSpreadParameter",
+            DiagnosticKind::CurriedSpreadParameter,
+        ),
     ];
 
     /// The lint this diagnostic was reported by, if any. Diagnostics that aren't lints are errors.
@@ -1156,6 +1186,10 @@ mod tests {
             ("AmbiguousImport", "E0120"),
             ("AmbiguousOuterImport", "E0121"),
             ("Hole", "E0122"),
+            ("MisplacedCurried", "E0123"),
+            ("CurriedAttributeArguments", "E0124"),
+            ("CurriedAfterSolution", "E0125"),
+            ("CurriedSpreadParameter", "E0126"),
         ];
 
         assert_eq!(DiagnosticKind::ALL.len(), expected.len());

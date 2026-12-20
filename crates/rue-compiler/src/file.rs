@@ -338,6 +338,8 @@ impl FileTree {
     /// Compiles every file in the tree. If `lint` is false (such as for the standard library),
     /// recursion isn't checked and lints aren't run.
     pub(crate) fn compile_impl(&self, ctx: &mut Compiler, lint: bool) {
+        ctx.set_main_file(self.main_file_kind());
+
         let mut cache = ImportCache::default();
 
         let modules = self.all_modules().into_iter().collect::<Vec<_>>();
@@ -390,6 +392,22 @@ impl FileTree {
             ctx.run_lints(documents, &entrypoints);
         } else {
             ctx.discard_lint_sites();
+        }
+    }
+
+    /// The kind of the main file of the tree: the file itself for a single file, or `main.rue` at
+    /// the top of a project's entrypoint directory, if there is one. Only the main file's
+    /// exports are entrypoints whose parameters can be marked `#[curried]`; the exports of other
+    /// files are library functions.
+    pub fn main_file_kind(&self) -> Option<SourceKind> {
+        match self {
+            Self::File(file) => Some(file.source.kind.clone()),
+            Self::Directory(directory) => directory.children.iter().find_map(|child| match child {
+                // By the file's own name, not its path: a symlink is judged by the name it was
+                // loaded under, like #647's `main_file()`
+                Self::File(file) if file.name == "main" => Some(file.source.kind.clone()),
+                _ => None,
+            }),
         }
     }
 

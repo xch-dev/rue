@@ -68,6 +68,10 @@ variants:
     kind: broken
     reason: "the share-sum check is inverted, so payouts whose shares don't add up are accepted"
     check: attack
+  - name: singleton.curried-marker
+    base: examples/puzzles/singleton
+    kind: harmless
+    reason: "marks the curried parameters `singleton` and `inner_puzzle` with `#[curried]`; the compiled program is unchanged"
   - name: singleton.harmless-rename
     base: examples/puzzles/singleton
     kind: harmless

@@ -86,8 +86,8 @@ hard-coding an inner puzzle.
 *Prevents:* whoever relays the spend from swapping the output conditions — only if the puzzle
 emits `AggSigMe` over the conditions (solutions are not signed by themselves). Without it, anyone
 can replace the conditions and take the coin. The `public_key` in that `AggSigMe` must be
-curried into the puzzle: if it comes from the solution, anyone can sign with their own key and
-take the coin.
+curried into the puzzle (mark it `#[curried]` on `main`): if it comes from the solution, anyone
+can sign with their own key and take the coin.
 
 ## Merkle proofs (`crates/rue-compiler/src/std/merkle.rue`)
 

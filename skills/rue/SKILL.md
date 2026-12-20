@@ -77,11 +77,18 @@ test fn says_hello() {
 
 ## A minimal puzzle
 
-A puzzle's `main` takes the solution (often as a spread parameter, `...solution: Any`) and
-returns conditions. Declared types on the solution are not checked at run time, so guard what
-you rely on. Conditions (`CreateCoin`, `AggSigMe`, `AssertMyCoinId`, …) are in the prelude and
-need no import. A puzzle with no signature condition can be spent by anyone — the example below
-is such a puzzle; add an `AggSigMe` with the key curried in to restrict who can spend it:
+A puzzle's `main` takes curried values and solution values in one parameter list. Mark the curried
+ones with `#[curried]` — they are fixed when the coin is created — so every unmarked parameter is
+treated as chosen by whoever provides the solution. The marker is allowed only on `main` (in
+any file) and on functions the main file exports — the main file is `main.rue` at the top of the
+project, or the file itself when it's compiled alone. Marked parameters must come first (currying
+fills the parameter list from the left), and a spread parameter can't be marked. The marker
+never changes the compiled program, but analyses use it to draw the trust boundary. A puzzle's `main`
+often takes the solution as a spread parameter (`...solution: Any`). Declared types on the
+solution are not checked at run time, so guard what you rely on. Conditions (`CreateCoin`,
+`AggSigMe`, `AssertMyCoinId`, …) are in the prelude and need no import. A puzzle with no signature
+condition can be spent by anyone — the example below is such a puzzle; add an `AggSigMe` with the
+key curried in to restrict who can spend it:
 
 ```rue
 const DESTINATION: Bytes32 = sha256("destination");

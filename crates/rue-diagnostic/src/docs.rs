@@ -174,6 +174,22 @@ pub fn explain(kind: &DiagnosticKind) -> Option<(&'static str, &'static str)> {
             "A `?` hole left in the program",
             "Replace it with a real expression of the expected type; holes never reach built code",
         ),
+        DiagnosticKind::MisplacedCurried => (
+            "`#[curried]` was used somewhere other than a parameter of `main`, or of an exported function at the top level of the main file",
+            "Move it to such a parameter, or remove it; every other parameter of an entrypoint is part of the solution. The main file is `main.rue` at the top of the project's entrypoint directory, or the file itself when it's compiled alone",
+        ),
+        DiagnosticKind::CurriedAttributeArguments => (
+            "`#[curried]` was given arguments",
+            "Write `#[curried]` with no parentheses",
+        ),
+        DiagnosticKind::CurriedAfterSolution => (
+            "A `#[curried]` parameter comes after an unmarked one, but currying fills the parameter list from the left",
+            "Move the marked parameters before the unmarked ones",
+        ),
+        DiagnosticKind::CurriedSpreadParameter => (
+            "A spread parameter (`...args`) was marked `#[curried]`, but the solution is always part of the rest",
+            "Remove the marker from the spread parameter",
+        ),
         _ => return None,
     };
 

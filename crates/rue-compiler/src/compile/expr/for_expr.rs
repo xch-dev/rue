@@ -125,6 +125,7 @@ pub fn compile_for_expr(
             let parameter = ctx.alloc_symbol(Symbol::Parameter(ParameterSymbol {
                 name: None,
                 ty: list.ty,
+                curried: false,
             }));
 
             Clause {
