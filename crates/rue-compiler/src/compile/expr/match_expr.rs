@@ -266,6 +266,7 @@ pub fn compile_match_expr(
                 let ty = pattern.expect("only a pattern with a type has a check");
                 let value = guard_value(ctx, &scrutinee);
                 let guard = ctx.alloc_hir(Hir::Guard(Guard { value, ty, check }));
+                ctx.set_hir_srcloc(guard, pattern_srcloc.clone());
                 let hir = ctx.alloc_hir(Hir::Binary(BinaryOp::And, guard, arm_condition));
 
                 // Whether the condition can be evaluated without checking the arm's type
@@ -310,6 +311,7 @@ pub fn compile_match_expr(
 
         let value = guard_value(ctx, &scrutinee);
         let condition = ctx.alloc_hir(Hir::Guard(Guard { value, ty, check }));
+        ctx.set_hir_srcloc(condition, pattern_srcloc.clone());
         branches.push((condition, body.hir));
         branch_patterns.push(Some(ty));
         handled.push(ty);

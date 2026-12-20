@@ -1938,6 +1938,7 @@ impl Compiler {
             documents,
             entrypoints,
             self.has_errors(),
+            self.main_file.clone(),
             &self.options,
         );
 

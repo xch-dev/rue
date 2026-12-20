@@ -29,3 +29,7 @@ tests:
   byte_cost: 7524000
   clvm_error: path into atom
   debug_clvm_error: "InvalidOperatorArg: rest of non-cons"
+diagnostics:
+- |-
+  `extra_delta` comes from the solution and is declared `Int`, which nothing checks at run time; compared against nil where only the comparison's truthiness is observed, it's compiled to a truthiness test that a pair passes, so a malformed value is silently treated as non-nil instead of failing the spend at cat.swapped-extra-delta.rue:169:32
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), guard its shape first with a check that fails on pairs, such as `assert (extra_delta as Any) is Int`, or allow `unchecked_shape` if the declared type is an accepted assumption

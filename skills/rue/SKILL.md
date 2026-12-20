@@ -40,7 +40,7 @@ source directory; a single `.rue` file can be built directly.
 
 `rue explain <code>` prints the cause and fix, where known, for one error code or lint name
 (with lint groups); unknown codes get a "did you mean" suggestion. `references/errors.md` is the
-full table of all 122 codes; `references/lints.md` lists all 55 lints and the groups, with
+full table of all 126 codes; `references/lints.md` lists all 56 lints and the groups, with
 examples.
 
 ## A minimal project
@@ -155,8 +155,8 @@ without your own review.
 
 | You want | Read |
 | --- | --- |
-| An error message | `references/errors.md` (122 rows; search by message word, don't read whole) or `rue explain <code>` |
-| A lint | `references/lints.md` (55 lints + groups + examples; same) or `rue lints` |
+| An error message | `references/errors.md` (126 rows; search by message word, don't read whole) or `rue explain <code>` |
+| A lint | `references/lints.md` (56 lints + groups + examples; same) or `rue lints` |
 | Puzzle and standard-library patterns | `references/puzzles.md` |
 | Standard-library sources | `crates/rue-compiler/src/std/*.rue` in the rue repo |
 | Full language docs | https://rue-lang.com (repo: xch-dev/rue-docs) — not visible from inside a project, so this skill ships the essentials |

@@ -24,6 +24,7 @@ mod shadowing;
 mod statements;
 mod struct_spreads;
 mod syntax;
+mod unchecked_shape;
 mod unions;
 mod unreachable;
 mod unused;
@@ -89,6 +90,10 @@ pub(crate) const INPUT_PASSES: &[InputPass] = &[
         lints: unions::LINTS,
         run: unions::check,
     },
+    InputPass {
+        lints: unchecked_shape::LINTS,
+        run: unchecked_shape::check,
+    },
 ];
 
 /// Every [`HirLintPass`], which all run during the same walk over the HIR.
@@ -145,6 +150,7 @@ mod tests {
             Vec::new(),
             &entrypoints,
             false,
+            None,
             &rue_options::CompilerOptions::default(),
         );
 

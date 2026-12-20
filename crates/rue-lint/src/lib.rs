@@ -22,7 +22,7 @@ pub use visit::*;
 use std::{cell::OnceCell, collections::HashSet};
 
 use rue_ast::AstDocument;
-use rue_diagnostic::{Diagnostic, DiagnosticSeverity, LintLevels, Source};
+use rue_diagnostic::{Diagnostic, DiagnosticSeverity, LintLevels, Source, SourceKind};
 use rue_hir::{Database, Declaration, FailureAnalysis};
 use rue_options::CompilerOptions;
 use rue_types::BuiltinTypes;
@@ -41,6 +41,10 @@ pub struct LintInput<'a> {
     pub has_errors: bool,
     /// Whether the program is compiled for after hard fork 2.
     pub hard_fork_2: bool,
+    /// The kind of the main file of the tree, whose exports are entrypoints alongside `main`.
+    pub main_file: Option<SourceKind>,
+    /// The options the program is compiled with.
+    pub options: CompilerOptions,
     /// The declarations that are live, which are computed the first time a pass needs them.
     live: OnceCell<HashSet<Declaration>>,
     /// Whether values may fail as written, which is shared between the passes that check it.
@@ -53,6 +57,7 @@ impl<'a> LintInput<'a> {
         documents: Vec<(&'a Source, &'a AstDocument)>,
         entrypoints: &'a HashSet<Declaration>,
         has_errors: bool,
+        main_file: Option<SourceKind>,
         options: &CompilerOptions,
     ) -> Self {
         Self {
@@ -61,6 +66,8 @@ impl<'a> LintInput<'a> {
             entrypoints,
             has_errors,
             hard_fork_2: options.hard_fork_2,
+            main_file,
+            options: *options,
             live: OnceCell::new(),
             failures: FailureAnalysis::new(options.enforces_operand_limits()),
         }
