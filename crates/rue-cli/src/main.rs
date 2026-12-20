@@ -119,7 +119,7 @@ pub enum OutputFormat {
     #[default]
     Human,
     /// One JSON object per line on stderr, for agents and other tools: `diagnostic`,
-    /// `test_failure`, `debug` and `error` records, each with a `type` field.
+    /// `test_failure`, `test_summary`, `debug` and `error` records, each with a `type` field.
     Json,
 }
 
@@ -1429,12 +1429,13 @@ fn test(args: TestArgs) -> Result<()> {
 
             // A test that ran out of budget didn't get an answer, which is a different exit code
             // from a test that failed; a real failure decides the exit code even if another test
-            // also ran out of budget
+            // also ran out of budget. Either way the summary counts it as failed, so it agrees
+            // with the `test_failure` records above
+            failed_count += 1;
             if failure.cost_exceeded {
                 budget_ran_out = true;
             } else {
                 failed = true;
-                failed_count += 1;
             }
         }
     }

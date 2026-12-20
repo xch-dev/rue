@@ -39,6 +39,10 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).to_string()
 }
 
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).to_string()
+}
+
 fn write_project(dir: &Path, source: &str) {
     fs::create_dir_all(dir.join("src")).unwrap();
     fs::write(dir.join("Rue.toml"), "[compiler]\nentrypoint = \"src\"\n").unwrap();
@@ -237,6 +241,13 @@ fn json_mode_reports_lint_config_and_test_failures_as_json() {
             .unwrap()
             .contains("assertion failed")
     );
+    let summaries: Vec<serde_json::Value> = json_lines(&output)
+        .into_iter()
+        .filter(|record| record["type"] == "test_summary")
+        .collect();
+    assert_eq!(summaries.len(), 1, "stderr: {}", stderr(&output));
+    assert_eq!(summaries[0]["tests"], 1);
+    assert_eq!(summaries[0]["failed"], 1);
 
     // A test that runs out of budget says so in the record, and exits 3 when nothing else failed
     let output = run(dir.path(), &["test", "--format", "json", "--max-cost", "1"]);
@@ -248,6 +259,65 @@ fn json_mode_reports_lint_config_and_test_failures_as_json() {
         .collect();
     assert_eq!(failures.len(), 1, "stderr: {}", stderr(&output));
     assert_eq!(failures[0]["cost_exceeded"], true);
+    let summaries: Vec<serde_json::Value> = json_lines(&output)
+        .into_iter()
+        .filter(|record| record["type"] == "test_summary")
+        .collect();
+    assert_eq!(summaries.len(), 1, "stderr: {}", stderr(&output));
+    assert_eq!(summaries[0]["tests"], 1);
+    assert_eq!(
+        summaries[0]["failed"], 1,
+        "out-of-budget still counts as failed"
+    );
+}
+
+#[test]
+fn test_summary_says_how_many_ran_and_failed() {
+    // No tests: green can mean nothing ran, so the summary says so and still exits 0
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), "fn main() -> Int {\n    1\n}\n");
+    let output = run(dir.path(), &["test"]);
+    assert_eq!(code(&output), 0);
+    assert!(
+        stdout(&output).contains("0 tests ran, 0 failed"),
+        "stdout: {}",
+        stdout(&output)
+    );
+
+    let output = run(dir.path(), &["test", "--format", "json"]);
+    assert_eq!(code(&output), 0);
+    let summaries: Vec<serde_json::Value> = json_lines(&output)
+        .into_iter()
+        .filter(|record| record["type"] == "test_summary")
+        .collect();
+    assert_eq!(summaries.len(), 1, "stderr: {}", stderr(&output));
+    assert_eq!(summaries[0]["tests"], 0);
+    assert_eq!(summaries[0]["failed"], 0);
+    // JSON mode gets the record on stderr, not a human line on stdout
+    assert!(!stdout(&output).contains("tests ran"));
+
+    // One passing and one failing test
+    let dir = tempfile::tempdir().unwrap();
+    write_project(
+        dir.path(),
+        "fn main() -> Int {\n    1\n}\n\ntest fn passes() {\n    assert main() == 1;\n}\n\ntest fn fails() {\n    assert main() == 2;\n}\n",
+    );
+    let output = run(dir.path(), &["test"]);
+    assert_eq!(code(&output), 1);
+    assert!(
+        stdout(&output).contains("2 tests ran, 1 failed"),
+        "stdout: {}",
+        stdout(&output)
+    );
+
+    // Both out of budget: counted as failed in the summary, exit code stays 3
+    let output = run(dir.path(), &["test", "--max-cost", "1"]);
+    assert_eq!(code(&output), 3);
+    assert!(
+        stdout(&output).contains("2 tests ran, 2 failed"),
+        "stdout: {}",
+        stdout(&output)
+    );
 }
 
 #[test]

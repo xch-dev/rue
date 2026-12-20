@@ -13,7 +13,7 @@ This repo ships an agent skill in Agent Skills format at `skills/rue/` (load `sk
 | To write / do X | Read Y |
 | --- | --- |
 | Any Rue code | `skills/rue/SKILL.md` (working loop, minimal project, "Rue is not Rust") |
-| An error message | `skills/rue/references/errors.md` (search by message word) or `rue explain <code>` |
+| An error message | `skills/rue/references/errors.md` (search by message word) or `rue explain-code <code>` |
 | A lint | `skills/rue/references/lints.md` (search by name) or `rue lints` |
 | A puzzle pattern (singleton, CAT, offers, curried hashes) | `skills/rue/references/puzzles.md` |
 | A starting example | `examples/`, `examples/puzzles/`, `tests/chia_puzzles/` |

@@ -15,8 +15,8 @@ source directory; a single `.rue` file can be built directly.
    `--format json` for one JSON object per record on stderr: `diagnostic` records have `code`,
    `severity`, `file`, `range`, `message`, `notes`, `suggestions` (with their edits) and, when
    the diagnostic names a misspelled name, a `candidates` array of what it might have meant —
-   copy a candidate, never guess a name. `test_failure`, `debug` and `error` records have their
-   own shapes; `code` exists only on diagnostics. The compiled puzzle is permanent: once a
+   copy a candidate, never guess a name. `test_failure`, `test_summary`, `debug` and `error`
+   records have their own shapes; `code` exists only on diagnostics. The compiled puzzle is permanent: once a
    coin references its hash, only that exact program can spend it, so commit the built hex
    and the puzzle hash next to the source, and recompute them after every compiler upgrade —
    a compiler change can alter the program, and so the hash, without touching the source.
@@ -28,9 +28,9 @@ source directory; a single `.rue` file can be built directly.
    test that runs over budget; in the rue repo each test's cost is also recorded in its `.yaml`
    snapshot.
 4. Read the diagnostics, fix, repeat — and before calling a puzzle finished, run
-   `rue build -D unused`: a condition you dropped can leave a curried-in parameter or constant
-   unused, and unused code still ships in the puzzle. `rue fmt` formats (it skips files with
-   syntax errors).
+   `rue build -D unused`: a condition you dropped can leave a curried-in parameter unused —
+   an unused parameter still has to be curried in, and is often the sign of a dropped check.
+   `rue fmt` formats (it skips files with syntax errors).
 5. Exit codes: `0` accepted, `1` refused (errors or failed tests), `2` wrong call (bad flags,
    no project, version-pinned `Rue.toml`), `3` a budget ran out. In scripts, tell "false" (1)
    from "ran out of budget" (3).
@@ -114,10 +114,10 @@ fn main() -> Any {
 - **Every byte and operator costs.** The puzzle runs on every node; keep puzzles small, avoid
   big literals and repeated work, and bound the cost with `rue test --max-cost`.
 - **Hard fork 2 operators shrink puzzles but change the puzzle hash.** `sha256tree` and
-  `keccak256_verify` compile to cheaper operators after hard fork 2, but on mainnet they are
-  refused without `hard_fork_2 = true` in `Rue.toml` (or `--hard-fork-2`), and using them
-  produces a different program — and so a different puzzle hash — than the portable
-  equivalents (`tree_hash`, manual `keccak256` comparison).
+  `keccak256` (like `modpow`) only exist after hard fork 2: on mainnet they are refused without
+  `hard_fork_2 = true` in `Rue.toml` (or `--hard-fork-2`), and even with the flag they compile
+  to a different program — and so a different puzzle hash — than the portable forms that work
+  everywhere (`tree_hash`, and `keccak256_verify` for hash checks).
 - **Declared types on solution values are not checked at run time.** A `main(solution: MyType)`
   trusts the caller. Guard what you rely on: `assert`, `if ... is T`, or `match`.
 - No reassignment: `let` binds once. Use a new name or a function.
