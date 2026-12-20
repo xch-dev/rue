@@ -41,9 +41,9 @@ Arguments:
 
 Options:
   --bless     Rewrite the snapshots and reformat the .rue files to match the current output
-  --time      Only compile the examples and the standard library (no codegen, test runs or
-              snapshot checks) and print each one's wall-clock time and `total_seconds: ...`,
-              which CI's speed budget compares against speed-budget.txt
+  --time      Only compile the examples, the speed/ files and the standard library (no
+              codegen, test runs or snapshot checks) and print each one's wall-clock time and
+              `total_seconds: ...`, which CI's speed job compares against the same command on main
   -h, --help  Print this message";
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -226,17 +226,21 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// The edit-to-diagnostics loop, timed (roadmap 0.7): compiles each example and the standard
-/// library once, without generating code, running tests or comparing snapshots, and prints each
-/// one's wall-clock time plus `total_seconds: ...`, which the CI speed budget compares against
-/// `speed-budget.txt`. Each example gets its own compiler, so each pays for compiling the
-/// standard library, like a `rue check` of one file does. Returns the total seconds and how many
-/// examples were timed.
+/// The edit-to-diagnostics loop, timed (roadmap 0.7): compiles each example, each file in `speed/`
+/// (if that directory exists) and the standard library once, without generating code, running
+/// tests or comparing snapshots, and prints each one's wall-clock time plus `total_seconds: ...`,
+/// which the CI speed job compares against the same command run on main. Each example gets its
+/// own compiler, so each pays for compiling the standard library, like a `rue check` of one file
+/// does. Returns the total seconds and how many files were timed.
 fn run_timed(base_path: &Path, filter_arg: Option<&str>) -> Result<(f64, usize)> {
     let total_start = Instant::now();
 
     let mut jobs = Vec::new();
     collect_test_files(&base_path.join("examples"), filter_arg, &mut jobs)?;
+    let speed = base_path.join("speed");
+    if speed.try_exists()? {
+        collect_test_files(&speed, filter_arg, &mut jobs)?;
+    }
     jobs.sort_by(|a, b| a.name.cmp(&b.name));
 
     for job in &jobs {
@@ -1431,13 +1435,19 @@ mod tests {
         let examples = tmp.path().join("examples");
         fs::create_dir_all(&examples)?;
         fs::write(examples.join("a.rue"), MAIN)?;
+        let speed = tmp.path().join("speed");
+        fs::create_dir_all(&speed)?;
+        fs::write(speed.join("big.rue"), MAIN)?;
 
         let (total, jobs) = run_timed(tmp.path(), None)?;
         assert!(total > 0.0, "total was {total}");
-        assert_eq!(jobs, 1, "one example was timed");
+        assert_eq!(jobs, 2, "the example and the speed file were timed");
 
         // The filter selects jobs by name, as in the snapshot runs
         let (total, jobs) = run_timed(tmp.path(), Some("a"))?;
+        assert!(total > 0.0);
+        assert_eq!(jobs, 1);
+        let (total, jobs) = run_timed(tmp.path(), Some("big"))?;
         assert!(total > 0.0);
         assert_eq!(jobs, 1);
         let (total, jobs) = run_timed(tmp.path(), Some("no-such-test"))?;

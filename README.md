@@ -144,7 +144,7 @@ Each test in `tests` and `examples` (a `.rue` file, or a directory of them) has 
 
 `tests/variants/` is a corpus of puzzle variants: small edits of the base puzzles (a dropped assertion, a dropped signature condition, an inverted comparison) plus harmless renames, each declared in `corpus.yaml` with the reason it's broken. Broken variants must compile to a program that differs from the base's and be refused by the later phases' checks for that reason — where a `proof` case exists, that flip (base refuses, variant accepts) is pinned at run time today — and harmless variants must compile to the base puzzle's exact program. See `tests/variants/README.md`.
 
-CI also guards the speed of the edit-to-diagnostics loop: `cargo run -p rue-tests -- --time` compiles each example, and the standard library on its own (no codegen or test runs), and prints `total_seconds`, and the `speed` job in `.github/workflows/build.yml` fails when a run exceeds the baseline in `speed-budget.txt` times a generous factor. It's a tripwire for large slowdowns, not small ones.
+CI also guards the speed of the edit-to-diagnostics loop: `cargo run -p rue-tests -- --time` compiles each example, the files in `speed/` and the standard library on its own (no codegen or test runs), and prints `total_seconds`, and the `speed` job in `.github/workflows/build.yml` fails when a run exceeds the same command on `main` times a generous factor. It's a tripwire for large slowdowns, not small ones.
 
 To run the playground locally:
 
