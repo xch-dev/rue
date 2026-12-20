@@ -87,6 +87,51 @@ jobs:
           cargo nextest run --all-features --workspace --profile ci
           -E '${{ matrix.filter }}'
 
+  # Times the edit-to-diagnostics loop — `rue-tests --time` compiles each example and the standard
+  # library once, without codegen or test runs — and fails when it's much slower than the baseline
+  # in speed-budget.txt (roadmap 0.7). The fast loop is what makes agent work cheap.
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Fail when a run takes more than this times the baseline. Deliberately large, so runner
+      # hardware differences don't trip it; the point is to catch real regressions.
+      SPEED_BUDGET_FACTOR: 2.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      # Restores the test jobs' cache, which has most of what this builds. It never saves it, since
+      # this builds less than they do, and the first job to save a key decides what's in it.
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: false
+
+      - name: Timed compile of the examples and std
+        run: |
+          set -eo pipefail
+          cargo run --locked --package rue-tests -- --time | tee speed.log
+          baseline=$(grep -v '^#' speed-budget.txt | tail -1)
+          total=$(grep '^total_seconds: ' speed.log | cut -d' ' -f2)
+          # Both must be plain positive numbers, so a malformed file fails loudly instead of
+          # disabling the check
+          for number in "$baseline" "$total"; do
+            if ! grep -Eq '^[0-9]+(\.[0-9]+)?$' <<< "$number"; then
+              echo "speed budget: expected a number, got '$number'"
+              exit 1
+            fi
+          done
+          echo "speed budget: ${total}s this run, ${baseline}s baseline, fails above $(awk -v b="$baseline" -v f="$SPEED_BUDGET_FACTOR" 'BEGIN { printf "%.3f", b * f }')s"
+          awk -v total="$total" -v baseline="$baseline" -v factor="$SPEED_BUDGET_FACTOR" \
+            'BEGIN {
+               if (total > baseline * factor) {
+                 printf "speed budget exceeded: %.3fs > %.3fs (baseline %ss x %s)\n", total, baseline * factor, baseline, factor
+                 exit 1
+               }
+             }'
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -294,7 +339,7 @@ jobs:
 
   publish:
     if: github.ref_type == 'tag'
-    needs: [test, lint, package, fuzz, wasm, deny, msrv]
+    needs: [test, speed, lint, package, fuzz, wasm, deny, msrv]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -317,7 +362,7 @@ jobs:
   required:
     name: Required checks
     if: ${{ always() }}
-    needs: [test, lint, package, fuzz, wasm, deny, msrv]
+    needs: [test, speed, lint, package, fuzz, wasm, deny, msrv]
     runs-on: ubuntu-latest
     steps:
       - name: Check results

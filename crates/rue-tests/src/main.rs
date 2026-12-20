@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clvm_utils::tree_hash;
@@ -27,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 const USAGE: &str = "\
-Usage: rue-tests [--bless] [FILTER]
+Usage: rue-tests [--bless | --time] [FILTER]
 
 Checks the .yaml snapshots under tests/ and examples/, std_tests.yaml, the puzzle-variant
 corpus in tests/variants/ against its corpus.yaml, and the formatting of the .rue files in
@@ -40,6 +41,9 @@ Arguments:
 
 Options:
   --bless     Rewrite the snapshots and reformat the .rue files to match the current output
+  --time      Only compile the examples and the standard library (no codegen, test runs or
+              snapshot checks) and print each one's wall-clock time and `total_seconds: ...`,
+              which CI's speed budget compares against speed-budget.txt
   -h, --help  Print this message";
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -47,6 +51,7 @@ struct Args {
     bless: bool,
     filter: Option<String>,
     help: bool,
+    time: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -55,6 +60,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     for arg in args {
         match arg.as_str() {
             "--bless" => parsed.bless = true,
+            "--time" => parsed.time = true,
             "-h" | "--help" => parsed.help = true,
             _ if arg.starts_with('-') => return Err(format!("unknown option `{arg}`")),
             _ if parsed.filter.is_some() => {
@@ -64,6 +70,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             }
             _ => parsed.filter = Some(arg),
         }
+    }
+
+    if parsed.bless && parsed.time {
+        return Err("--bless and --time can't be used together".to_string());
     }
 
     Ok(parsed)
@@ -185,6 +195,16 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if args.time {
+        let (_total, jobs) = run_timed(Path::new("."), args.filter.as_deref())?;
+        // A run that timed nothing (an empty examples/) would pass any budget
+        if args.filter.is_none() && jobs == 0 {
+            eprintln!("error: no examples found under examples/ to time");
+            process::exit(1);
+        }
+        return Ok(());
+    }
+
     let failed = run_tests(args.filter.as_deref(), Path::new("."), args.bless)?;
 
     if failed {
@@ -204,6 +224,63 @@ fn main() -> Result<()> {
     }
 
     Ok(())
+}
+
+/// The edit-to-diagnostics loop, timed (roadmap 0.7): compiles each example and the standard
+/// library once, without generating code, running tests or comparing snapshots, and prints each
+/// one's wall-clock time plus `total_seconds: ...`, which the CI speed budget compares against
+/// `speed-budget.txt`. Each example gets its own compiler, so each pays for compiling the
+/// standard library, like a `rue check` of one file does. Returns the total seconds and how many
+/// examples were timed.
+fn run_timed(base_path: &Path, filter_arg: Option<&str>) -> Result<(f64, usize)> {
+    let total_start = Instant::now();
+
+    let mut jobs = Vec::new();
+    collect_test_files(&base_path.join("examples"), filter_arg, &mut jobs)?;
+    jobs.sort_by(|a, b| a.name.cmp(&b.name));
+
+    for job in &jobs {
+        let parent = job.path.parent().unwrap();
+        let yaml_file = parent.join(format!("{}.yaml", job.name));
+        let file: TestFile = if yaml_file.try_exists()? {
+            read_snapshot(&yaml_file)?
+        } else {
+            TestFile::default()
+        };
+
+        let options = CompilerOptions {
+            operand_limits: file.operand_limits,
+            hard_fork_2: file.hard_fork_2,
+            ..CompilerOptions::default()
+        };
+        options.check_target()?;
+
+        let start = Instant::now();
+        let mut ctx = Compiler::new(options);
+        if job.is_dir {
+            FileTree::compile_path(&mut ctx, &parent.join(&job.name), &mut HashMap::new())?;
+        } else {
+            FileTree::compile_file(&mut ctx, &parent.join(format!("{}.rue", job.name)))?;
+        }
+        let diagnostics = ctx.take_diagnostics();
+        let seconds = start.elapsed().as_secs_f64();
+        println!(
+            "time {}: {seconds:.3}s ({} diagnostics)",
+            job.name,
+            diagnostics.len()
+        );
+    }
+
+    // The standard library on its own
+    let start = Instant::now();
+    let _ctx = Compiler::new(CompilerOptions::default());
+    let seconds = start.elapsed().as_secs_f64();
+    println!("time std: {seconds:.3}s");
+
+    let total = total_start.elapsed().as_secs_f64();
+    println!("total_seconds: {total:.3}");
+
+    Ok((total, jobs.len()))
 }
 
 fn run_tests(filter_arg: Option<&str>, base_path: &Path, update: bool) -> Result<bool> {
@@ -1347,6 +1424,29 @@ mod tests {
         Ok(())
     }
 
+    /// The timed mode compiles the examples and the std library and reports a positive total.
+    #[test]
+    fn timed_mode_reports_a_total() -> Result<()> {
+        let tmp = temp_dir("timed")?;
+        let examples = tmp.path().join("examples");
+        fs::create_dir_all(&examples)?;
+        fs::write(examples.join("a.rue"), MAIN)?;
+
+        let (total, jobs) = run_timed(tmp.path(), None)?;
+        assert!(total > 0.0, "total was {total}");
+        assert_eq!(jobs, 1, "one example was timed");
+
+        // The filter selects jobs by name, as in the snapshot runs
+        let (total, jobs) = run_timed(tmp.path(), Some("a"))?;
+        assert!(total > 0.0);
+        assert_eq!(jobs, 1);
+        let (total, jobs) = run_timed(tmp.path(), Some("no-such-test"))?;
+        assert!(total > 0.0, "only std is timed then");
+        assert_eq!(jobs, 0);
+
+        Ok(())
+    }
+
     /// A directory under the system temp directory, removed when dropped.
     fn temp_dir(name: &str) -> Result<TempDir> {
         Ok(tempfile::Builder::new()
@@ -1620,6 +1720,17 @@ variants:
             })
         );
         assert_eq!(
+            args(&["--time"]),
+            Ok(Args {
+                time: true,
+                ..Args::default()
+            })
+        );
+        assert_eq!(
+            args(&["--bless", "--time"]),
+            Err("--bless and --time can't be used together".to_string())
+        );
+        assert_eq!(
             args(&["casting"]),
             Ok(Args {
                 filter: Some("casting".to_string()),
@@ -1629,7 +1740,7 @@ variants:
         let both = Args {
             bless: true,
             filter: Some("casting".to_string()),
-            help: false,
+            ..Args::default()
         };
         assert_eq!(args(&["--bless", "casting"]), Ok(both.clone()));
         assert_eq!(args(&["casting", "--bless"]), Ok(both));
