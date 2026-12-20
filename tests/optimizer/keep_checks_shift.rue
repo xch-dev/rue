@@ -1,3 +1,8 @@
+// Compiled without `operand_limits` (see `keep_checks_shift.yaml`), so a product or quotient can't
+// fail for a long operand, and the optimizations these tests cover apply to it. With
+// `operand_limits`, which is the default, it's kept where it's written (see
+// `tests/operand_limits/keep_checks.rue`).
+
 // CLVM's shifts read the shift amount as a signed integer of at most 4 bytes, and fail for a longer
 // atom even if its value is small, such as one with leading zeros. So a shift by a constant only
 // can't fail if its atom is short enough and its value is in range, and auto-inlining must keep

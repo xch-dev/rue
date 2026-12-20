@@ -34,14 +34,14 @@ tests:
   total_cost: 398337
 - name: check_is_kept_when_the_branch_is_not_taken
   program: (a (q 2 (i 11 (q 16 2 2) (q 1 . 42)) 1) (c (r (a (i (= (sha256 2) (sha256 (q . "hunter2"))) (q 4 2 (strlen 2)) (q 8)) 1)) 1))
-  debug_program: (a (q 2 (q 2 (q 2 (i 47 (q 16 2 2) (q 1 . 42)) 1) (c (r 2) 1)) (c (a 2 5) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:43:5"))) 1) 1))
+  debug_program: (a (q 2 (q 2 (q 2 (i 47 (q 16 2 2) (q 1 . 42)) 1) (c (r 2) 1)) (c (a 2 5) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:47:5"))) 1) 1))
   solution: ("wrong" ())
   byte_cost: 1176000
   clvm_error: clvm raise ()
-  debug_clvm_error: clvm raise "assertion failed at path_bindings.rue:43:5"
+  debug_clvm_error: clvm raise "assertion failed at path_bindings.rue:47:5"
 - name: check_is_kept_when_the_branch_is_taken
   program: (a (q 2 (i 11 (q 16 2 2) (q 1 . 42)) 1) (c (r (a (i (= (sha256 2) (sha256 (q . "hunter2"))) (q 4 2 (strlen 2)) (q 8)) 1)) 1))
-  debug_program: (a (q 2 (q 2 (q 2 (i 47 (q 16 2 2) (q 1 . 42)) 1) (c (r 2) 1)) (c (a 2 5) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:43:5"))) 1) 1))
+  debug_program: (a (q 2 (q 2 (q 2 (i 47 (q 16 2 2) (q 1 . 42)) 1) (c (r 2) 1)) (c (a 2 5) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:47:5"))) 1) 1))
   solution: ("hunter2" 1)
   output: "14"
   runtime_cost: 3263
@@ -57,11 +57,11 @@ tests:
   total_cost: 85104
 - name: inline_argument_that_may_fail
   program: (a (q 18 2 2) (c (r (a (i (= (sha256 2) (sha256 (q . "hunter2"))) (q 4 2 (strlen 2)) (q 8)) 1)) 1))
-  debug_program: (a (q 2 (q 18 2 2) (c (r (a 2 5)) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:43:5"))) 1) 1))
+  debug_program: (a (q 2 (q 18 2 2) (c (r (a 2 5)) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:47:5"))) 1) 1))
   solution: ("wrong")
   byte_cost: 936000
   clvm_error: clvm raise ()
-  debug_clvm_error: clvm raise "assertion failed at path_bindings.rue:43:5"
+  debug_clvm_error: clvm raise "assertion failed at path_bindings.rue:47:5"
 - name: captured_by_a_closure
   program: (a (a (i 5 (q 4 (q . 2) (c (q 1 16 5 22) (c (c (q . 4) (c (c (q . 1) 2) (q 1))) ()))) (q 4 (q . 2) (c (q 1 17 5 22) (c (c (q . 4) (c (c (q . 1) 2) (q 1))) ())))) 1) (c 22 ()))
   debug_program: (a (q 2 (q 2 (q 2 2 (c 11 ())) (c (a (i 23 (q . 2) (q 4 (q . 2) (c (c (q . 1) (q 17 5 2)) (c (c (q . 4) (c (c (q . 1) 5) (c (q . 1) ()))) ())))) 1) 1)) (c (c (q . 2) (c (c (q . 1) (q 16 5 2)) (c (c (q . 4) (c (c (q . 1) 2) (c (q . 1) ()))) ()))) 1)) (c (f (r (r 2))) 1))
@@ -102,7 +102,7 @@ tests:
   total_cost: 957845
 - name: path_then_call
   program: (+ (a (i 11 (q 18 6 6) ()) 1) (a (q 2 (i 23 (q 18 2 2) ()) 1) (c (r (a (i (= (sha256 5) (sha256 (q . "hunter2"))) (q 4 5 (strlen 5)) (q 8)) 1)) 1)))
-  debug_program: (a (q 16 (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r 5) 1)) (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r (a 2 11)) 1))) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:43:5"))) 1) 1))
+  debug_program: (a (q 16 (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r 5) 1)) (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r (a 2 11)) 1))) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:47:5"))) 1) 1))
   solution: (("ab" . 2) "hunter2" 1)
   output: "53"
   runtime_cost: 5696
@@ -110,14 +110,14 @@ tests:
   total_cost: 1469696
 - name: path_then_call_that_fails
   program: (+ (a (i 11 (q 18 6 6) ()) 1) (a (q 2 (i 23 (q 18 2 2) ()) 1) (c (r (a (i (= (sha256 5) (sha256 (q . "hunter2"))) (q 4 5 (strlen 5)) (q 8)) 1)) 1)))
-  debug_program: (a (q 16 (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r 5) 1)) (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r (a 2 11)) 1))) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:43:5"))) 1) 1))
+  debug_program: (a (q 16 (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r 5) 1)) (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r (a 2 11)) 1))) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:47:5"))) 1) 1))
   solution: (("ab" . 2) "wrong" ())
   byte_cost: 1464000
   clvm_error: clvm raise ()
-  debug_clvm_error: clvm raise "assertion failed at path_bindings.rue:43:5"
+  debug_clvm_error: clvm raise "assertion failed at path_bindings.rue:47:5"
 - name: call_then_path
   program: (+ (a (q 2 (i 23 (q 18 2 2) ()) 1) (c (r (a (i (= (sha256 5) (sha256 (q . "hunter2"))) (q 4 5 (strlen 5)) (q 8)) 1)) 1)) (a (i 11 (q 18 6 6) ()) 1))
-  debug_program: (a (q 16 (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r (a 2 11)) 1)) (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r 5) 1))) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:43:5"))) 1) 1))
+  debug_program: (a (q 16 (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r (a 2 11)) 1)) (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r 5) 1))) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:47:5"))) 1) 1))
   solution: (("ab" . 2) "hunter2" 1)
   output: "53"
   runtime_cost: 5696
@@ -125,11 +125,11 @@ tests:
   total_cost: 1469696
 - name: call_then_path_that_fails
   program: (+ (a (q 2 (i 23 (q 18 2 2) ()) 1) (c (r (a (i (= (sha256 5) (sha256 (q . "hunter2"))) (q 4 5 (strlen 5)) (q 8)) 1)) 1)) (a (i 11 (q 18 6 6) ()) 1))
-  debug_program: (a (q 16 (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r (a 2 11)) 1)) (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r 5) 1))) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:43:5"))) 1) 1))
+  debug_program: (a (q 16 (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r (a 2 11)) 1)) (a (q 2 (i 47 (q 18 2 2) ()) 1) (c (r 5) 1))) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:47:5"))) 1) 1))
   solution: (("ab" . 2) "wrong" ())
   byte_cost: 1464000
   clvm_error: clvm raise ()
-  debug_clvm_error: clvm raise "assertion failed at path_bindings.rue:43:5"
+  debug_clvm_error: clvm raise "assertion failed at path_bindings.rue:47:5"
 - name: length_is_bound
   program: (a (q 2 (i 11 (q 16 2 2) ()) 1) (c (strlen 2) 1))
   debug_program: (a (q 2 (i 11 (q 16 2 2) ()) 1) (c (strlen 2) 1))
@@ -170,7 +170,7 @@ tests:
   total_cost: 1495432
 - name: path_inside_a_call
   program: (+ (* 6 (a (q 16 (* 2) 2) (c (r (a (i (= (sha256 5) (sha256 (q . "hunter2"))) (q 4 5 (strlen 5)) (q 8)) 1)) 1))) 6)
-  debug_program: (a (q 2 (q 16 (* 2 (a (q 16 (* 2 (q . 1)) 2) (c (r (a 5 23)) 1))) 2) (c (r 5) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:43:5"))) 1) 1))
+  debug_program: (a (q 2 (q 16 (* 2 (a (q 16 (* 2 (q . 1)) 2) (c (r (a 5 23)) 1))) 2) (c (r 5) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:47:5"))) 1) 1))
   solution: (("ab" . 2) "hunter2")
   output: "30"
   runtime_cost: 4973
@@ -178,7 +178,7 @@ tests:
   total_cost: 1132973
 - name: call_inside_a_path
   program: (a (q 16 (* 2 (+ (* 13) 13)) 2) (c (r (a (i (= (sha256 5) (sha256 (q . "hunter2"))) (q 4 5 (strlen 5)) (q 8)) 1)) 1))
-  debug_program: (a (q 2 (q 16 (* 2 (a (q 16 (* 2 (q . 1)) 2) (c (r 11) 1))) 2) (c (r (a 2 11)) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:43:5"))) 1) 1))
+  debug_program: (a (q 2 (q 16 (* 2 (a (q 16 (* 2 (q . 1)) 2) (c (r 11) 1))) 2) (c (r (a 2 11)) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:47:5"))) 1) 1))
   solution: (("ab" . 2) "hunter2")
   output: "35"
   runtime_cost: 4981
@@ -186,11 +186,11 @@ tests:
   total_cost: 1132981
 - name: call_inside_a_path_that_fails
   program: (a (q 16 (* 2 (+ (* 13) 13)) 2) (c (r (a (i (= (sha256 5) (sha256 (q . "hunter2"))) (q 4 5 (strlen 5)) (q 8)) 1)) 1))
-  debug_program: (a (q 2 (q 16 (* 2 (a (q 16 (* 2 (q . 1)) 2) (c (r 11) 1))) 2) (c (r (a 2 11)) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:43:5"))) 1) 1))
+  debug_program: (a (q 2 (q 16 (* 2 (a (q 16 (* 2 (q . 1)) 2) (c (r 11) 1))) 2) (c (r (a 2 11)) 1)) (c (q 2 (i (= (sha256 1) (sha256 (q . "hunter2"))) (q 4 1 (strlen 1)) (q 8 (q . "assertion failed at path_bindings.rue:47:5"))) 1) 1))
   solution: (("ab" . 2) "wrong")
   byte_cost: 1128000
   clvm_error: clvm raise ()
-  debug_clvm_error: clvm raise "assertion failed at path_bindings.rue:43:5"
+  debug_clvm_error: clvm raise "assertion failed at path_bindings.rue:47:5"
 - name: more_bindings_than_are_measured
   program: (+ (* 4 4) (* 10 10) (* 22 22) (* 46 46) (* 94 94) (* -66 -66) (* 382 382) (* 766 766) (* 1534 1534) (* 3070 3070))
   debug_program: (a (q 16 (+ (+ (+ (+ (+ (+ (+ (+ (* 16 16) (* 24 24)) (* 20 20)) (* 44 44)) (* 60 60)) (* 18 18)) (* 26 26)) (* 22 22)) (* 46 46)) (* 62 62)) (c (c (c (c (f 2) (f (r 2))) (c (f (r (r 2))) (c (f (r (r (r 2)))) (f (r (r (r (r 2)))))))) (c (c (f (r (r (r (r (r 2)))))) (f (r (r (r (r (r (r 2)))))))) (c (f (r (r (r (r (r (r (r 2)))))))) (c (f (r (r (r (r (r (r (r (r 2))))))))) (f (r (r (r (r (r (r (r (r (r 2)))))))))))))) 1))

@@ -72,16 +72,10 @@ pub fn find_project(path: &Path, debug: bool) -> Result<Option<Project>, Error> 
             options.std = false;
         }
 
-        if let Some(hard_fork_2) = manifest.compiler.hard_fork_2 {
-            options.hard_fork_2 = hard_fork_2;
-        }
-
-        // Hard fork 2 removes `LIMITS`, so `operand_limits` is off with it unless it's set too,
-        // which is an error (see `CompilerOptions::check_target`)
-        options.operand_limits = manifest
-            .compiler
-            .operand_limits
-            .unwrap_or(!options.hard_fork_2);
+        options.set_target(
+            manifest.compiler.operand_limits,
+            manifest.compiler.hard_fork_2.unwrap_or(options.hard_fork_2),
+        );
 
         let problems = manifest.apply_lints(&mut options.lints);
 

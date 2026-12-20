@@ -1,3 +1,7 @@
+// Compiled without `operand_limits` (see `captured_values.yaml`), so a product or quotient can't
+// fail for a long operand, and the optimizations these tests cover apply to it. With
+// `operand_limits`, which is the default, it's kept where it's written.
+
 // A binding or constant that's only referenced once is evaluated where it's referenced, unless
 // that can be evaluated more than once for each time the value would be if it were bound: in a
 // lambda that's called for each item of a list, or in a function that calls itself. Then it's

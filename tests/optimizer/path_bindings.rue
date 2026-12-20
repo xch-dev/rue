@@ -1,3 +1,7 @@
+// Compiled without `operand_limits` (see `path_bindings.yaml`), so a product or quotient can't fail
+// for a long operand, and the optimizations these tests cover apply to it. With `operand_limits`,
+// which is the default, it's kept where it's written.
+
 // A binding whose value is only a path into the environment, such as a field of a parameter, is
 // read where it's referenced rather than bound, if that isn't larger.
 

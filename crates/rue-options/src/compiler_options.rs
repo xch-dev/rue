@@ -59,11 +59,12 @@ pub struct CompilerOptions {
     ///
     /// It can be turned off with `operand_limits = false` in `Rue.toml`, which some programs are
     /// smaller and cheaper with, at the risks below. The compiler then targets CLVM without
-    /// `LIMITS`, which mainnet only does after hard fork 2. Operands of any length are treated as allowed, so `*` can't fail, and `/`, `%` and
-    /// `divmod` only fail for a zero divisor. A program compiled this way can pass its tests and
-    /// succeed in debug builds, yet fail on mainnet today when an operand exceeds a limit. The
-    /// optimizer can also change whether it fails under `LIMITS`, in either direction, so a release
-    /// build can succeed where the debug build fails, or fail where it succeeds:
+    /// `LIMITS`, which mainnet only does after hard fork 2. Operands of any length are treated as
+    /// allowed, so `*` can't fail, and `/`, `%` and `divmod` only fail for a zero divisor. A
+    /// program compiled this way can pass its tests and succeed in debug builds, yet fail on
+    /// mainnet today when an operand exceeds a limit. The optimizer can also change whether it
+    /// fails under `LIMITS`, in either direction, so a release build can succeed where the debug
+    /// build fails, or fail where it succeeds:
     ///
     /// - It removes such failures, such as by compiling `x % 2 == 1` to `logand`, which doesn't
     ///   limit `x`, or by dropping or moving a product or quotient that it treats as unable to fail.
@@ -164,6 +165,14 @@ impl CompilerOptions {
     /// [`operand_limits`](Self::operand_limits) until hard fork 2.
     pub fn enforces_operand_limits(&self) -> bool {
         self.operand_limits && !self.hard_fork_2
+    }
+
+    /// Sets the options that choose the target, as `Rue.toml` and test snapshots do. Hard fork 2
+    /// removes `LIMITS`, so with it, `operand_limits` is off unless it's set too, which
+    /// [`check_target`](Self::check_target) rejects. Otherwise it's kept, which is on by default.
+    pub fn set_target(&mut self, operand_limits: Option<bool>, hard_fork_2: bool) {
+        self.hard_fork_2 = hard_fork_2;
+        self.operand_limits = operand_limits.unwrap_or(self.operand_limits && !hard_fork_2);
     }
 
     /// Checks that the options that choose the target don't conflict. `operand_limits` has no

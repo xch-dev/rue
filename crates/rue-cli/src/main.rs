@@ -103,8 +103,8 @@ pub struct TestArgs {
 pub struct TargetArgs {
     /// Target CLVM with the `LIMITS` flag that mainnet enforces until hard fork 2, which rejects
     /// some long operands of `*`, `/`, `%`, `divmod`, `modpow`, `g1_multiply` and `g2_multiply`.
-    /// This is the default. It's the same as `operand_limits = true` in `Rue.toml`, and turns it on
-    /// if it's off there
+    /// This is the default, except with hard fork 2, which it can't be combined with. It's the same
+    /// as `operand_limits = true` in `Rue.toml`, and turns it on if it's off there
     #[clap(long)]
     operand_limits: bool,
     /// Target mainnet as it will be after hard fork 2, which allows `modpow`, `keccak256` and

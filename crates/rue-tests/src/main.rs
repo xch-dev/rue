@@ -768,10 +768,9 @@ fn main_programs(
 
 /// The release and debug compilers for a snapshot, with the target it sets by hand.
 fn compilers(file: &TestFile) -> Result<(Compiler, Compiler)> {
-    let target = |options: CompilerOptions| CompilerOptions {
-        operand_limits: file.operand_limits.unwrap_or(!file.hard_fork_2),
-        hard_fork_2: file.hard_fork_2,
-        ..options
+    let target = |mut options: CompilerOptions| {
+        options.set_target(file.operand_limits, file.hard_fork_2);
+        options
     };
     let options = target(CompilerOptions::default());
     options.check_target()?;

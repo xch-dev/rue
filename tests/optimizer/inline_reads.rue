@@ -1,3 +1,7 @@
+// Compiled without `operand_limits` (see `inline_reads.yaml`), so a product or quotient can't fail
+// for a long operand, and the optimizations these tests cover apply to it. With `operand_limits`,
+// which is the default, it's kept where it's written.
+
 // A reference in a value that's substituted wherever it's referenced, such as a part of a
 // destructured value, reads what it refers to as many times as the value is read. So a call that's
 // destructured is still only made once, however many times one of its parts is used, as it is

@@ -1,3 +1,7 @@
+// Compiled without `operand_limits` (see `odd_check.yaml`), so a product or quotient can't fail for
+// a long operand, and the optimizations these tests cover apply to it. With `operand_limits`, which
+// is the default, it's kept where it's written (see `tests/operand_limits/odd_check.rue`).
+
 fn main(x: Int) -> List<Bool> {
     [x % 2 == 1, 1 == x % 2, x % 2 == 0x0001 as Int, 0x0001 as Int == x % 2]
 }
