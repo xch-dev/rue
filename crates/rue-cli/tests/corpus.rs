@@ -200,6 +200,13 @@ fn check_json(
             Some("debug") if record["location"].is_string() && record["value"].is_string() => {
                 Ok(())
             }
+            Some("test_summary")
+                if record["tests"].is_u64()
+                    && record["failed"].is_u64()
+                    && record["failed"].as_u64().unwrap() <= record["tests"].as_u64().unwrap() =>
+            {
+                Ok(())
+            }
             _ => Err("unknown record".to_string()),
         };
 

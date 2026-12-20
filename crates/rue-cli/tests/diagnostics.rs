@@ -606,7 +606,7 @@ fn json_format_lists_candidates_for_symbols_types_and_imports() {
     assert_eq!(candidates("E0033"), serde_json::json!(["Config"]));
 }
 
-/// `rue init` also writes an `AGENTS.md` pointing agents at the Rue skill, and `rue explain`
+/// `rue init` also writes an `AGENTS.md` pointing agents at the Rue skill, and `rue explain-code`
 /// prints the cause and fix for a code or lint name, from the same source as the skill's
 /// reference tables.
 #[test]
@@ -625,19 +625,19 @@ fn init_writes_agents_md_and_explain_prints_the_table_row() {
     // The project init creates builds and tests
     assert_eq!(code(&run(dir.path(), &["test"])), 0);
 
-    let output = run(dir.path(), &["explain", "E0066"]);
+    let output = run(dir.path(), &["explain-code", "E0066"]);
     assert_eq!(code(&output), 0);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("E0066: Unknown field"), "stdout: {stdout}");
     assert!(stdout.contains("Cause:"), "stdout: {stdout}");
 
-    let output = run(dir.path(), &["explain", "unused_binding"]);
+    let output = run(dir.path(), &["explain-code", "unused_binding"]);
     assert_eq!(code(&output), 0);
     assert!(String::from_utf8_lossy(&output.stdout).contains("unused_binding (lint"));
 
     // An unknown code is a wrong call, with each suggestion listed once (the lint variant of
     // DiagnosticKind has a lint name as its code, which must not be suggested twice)
-    let output = run(dir.path(), &["explain", "unused_functio"]);
+    let output = run(dir.path(), &["explain-code", "unused_functio"]);
     assert_eq!(code(&output), 2);
     let stderr = stderr(&output);
     assert!(
@@ -649,7 +649,7 @@ fn init_writes_agents_md_and_explain_prints_the_table_row() {
         1,
         "duplicate suggestion: {stderr}"
     );
-    assert_eq!(code(&run(dir.path(), &["explain", "E9999"])), 2);
+    assert_eq!(code(&run(dir.path(), &["explain-code", "E9999"])), 2);
 }
 
 /// `rue init` keeps an existing `AGENTS.md` instead of overwriting it.

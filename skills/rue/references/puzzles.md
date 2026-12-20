@@ -56,7 +56,7 @@ values and return the list.
 
 *Prevents:* spends that don't do what the puzzle promised — assertions about coin IDs, amounts
 and announcements are checked by the blockchain against the spend. `AggSigMe { public_key,
-message }` signs whatever `message` is (plus this coin's parent coin ID), so set `message` to
+message }` signs `message` followed by this coin's own ID and the network's `AGG_SIG_ME` data, so set `message` to
 `tree_hash(conditions)` to sign the spend's conditions:
 
 ```rue

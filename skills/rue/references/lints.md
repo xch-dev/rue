@@ -11,7 +11,7 @@ reading it whole.
 | `unused_function` | warn | Functions that are never used |
 | `unused_constant` | warn | Constants that are never used |
 | `unused_binding` | warn | Let bindings that are never used |
-| `unused_parameter` | warn | Function parameters that are never used |
+| `unused_parameter` | warn | Function parameters that are never used — often a curried-in value that a dropped condition no longer needs; run `rue build -D unused` before calling a puzzle finished |
 | `unused_struct` | warn | Structs that are never used |
 | `unused_type_alias` | warn | Type aliases that are never used |
 | `unused_enum` | warn | Enums that are never used |

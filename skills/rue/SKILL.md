@@ -16,20 +16,26 @@ source directory; a single `.rue` file can be built directly.
    `severity`, `file`, `range`, `message`, `notes`, `suggestions` (with their edits) and, when
    the diagnostic names a misspelled name, a `candidates` array of what it might have meant —
    copy a candidate, never guess a name. `test_failure`, `debug` and `error` records have their
-   own shapes; `code` exists only on diagnostics.
+   own shapes; `code` exists only on diagnostics. The compiled puzzle is permanent: once a
+   coin references its hash, only that exact program can spend it, so commit the built hex
+   and the puzzle hash next to the source, and recompute them after every compiler upgrade —
+   a compiler change can alter the program, and so the hash, without touching the source.
 3. `rue test` — runs every `test fn` in the project (same `--format json`). A test fails if it
    raises or returns anything but `nil`; there is no expected-failure marker, so to test a
    rejection, put the check in a helper returning `Bool` and assert on that, then confirm the
    rejection with `rue debug "$(rue build puzzle.rue)" "(solution)"`. With no tests, `rue test`
-   prints nothing and exits 0 — green can mean nothing ran. Use `--max-cost <n>` to fail a
+   prints `0 tests ran, 0 failed` and exits 0 — green can mean nothing ran. Use `--max-cost <n>` to fail a
    test that runs over budget; in the rue repo each test's cost is also recorded in its `.yaml`
    snapshot.
-4. Read the diagnostics, fix, repeat. `rue fmt` formats (it skips files with syntax errors).
+4. Read the diagnostics, fix, repeat — and before calling a puzzle finished, run
+   `rue build -D unused`: a condition you dropped can leave a curried-in parameter or constant
+   unused, and unused code still ships in the puzzle. `rue fmt` formats (it skips files with
+   syntax errors).
 5. Exit codes: `0` accepted, `1` refused (errors or failed tests), `2` wrong call (bad flags,
    no project, version-pinned `Rue.toml`), `3` a budget ran out. In scripts, tell "false" (1)
    from "ran out of budget" (3).
 
-`rue explain <code>` prints the cause and fix, where known, for one error code or lint name
+`rue explain-code <code>` prints the cause and fix, where known, for one error code or lint name
 (with lint groups); unknown codes get a "did you mean" suggestion. `references/errors.md` is the
 full table of all 121 codes; `references/lints.md` lists all 55 lints and the groups, with
 examples.
@@ -107,6 +113,11 @@ fn main() -> Any {
 ```
 - **Every byte and operator costs.** The puzzle runs on every node; keep puzzles small, avoid
   big literals and repeated work, and bound the cost with `rue test --max-cost`.
+- **Hard fork 2 operators shrink puzzles but change the puzzle hash.** `sha256tree` and
+  `keccak256_verify` compile to cheaper operators after hard fork 2, but on mainnet they are
+  refused without `hard_fork_2 = true` in `Rue.toml` (or `--hard-fork-2`), and using them
+  produces a different program — and so a different puzzle hash — than the portable
+  equivalents (`tree_hash`, manual `keccak256` comparison).
 - **Declared types on solution values are not checked at run time.** A `main(solution: MyType)`
   trusts the caller. Guard what you rely on: `assert`, `if ... is T`, or `match`.
 - No reassignment: `let` binds once. Use a new name or a function.
@@ -139,7 +150,7 @@ without your own review.
 
 | You want | Read |
 | --- | --- |
-| An error message | `references/errors.md` (121 rows; search by message word, don't read whole) or `rue explain <code>` |
+| An error message | `references/errors.md` (121 rows; search by message word, don't read whole) or `rue explain-code <code>` |
 | A lint | `references/lints.md` (55 lints + groups + examples; same) or `rue lints` |
 | Puzzle and standard-library patterns | `references/puzzles.md` |
 | Standard-library sources | `crates/rue-compiler/src/std/*.rue` in the rue repo |

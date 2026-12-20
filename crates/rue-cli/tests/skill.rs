@@ -187,7 +187,7 @@ fn lints_md_examples_trigger_their_lint() {
     let lints_md = fs::read_to_string(repo().join("skills/rue/references/lints.md")).unwrap();
     let mut checked = 0;
 
-    // The examples come from `lint_example`, the same source as `rue explain`, and the table must
+    // The examples come from `lint_example`, the same source as `rue explain-code`, and the table must
     // contain each one verbatim, so the docs can't drift from the CLI
     for lint in rue_diagnostic::Lint::ALL {
         let Some((bad, fixed)) = rue_diagnostic::lint_example(*lint) else {

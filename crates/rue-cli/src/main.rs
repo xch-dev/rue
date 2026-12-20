@@ -21,8 +21,8 @@ use rue_clvm::{assemble_for, disassemble_program_for, disassemble_value};
 use rue_compiler::{CompiledExport, CompiledTest, Compiler, FileTree, clvm_target, normalize_path};
 use rue_diagnostic::{
     Diagnostic, DiagnosticKind, DiagnosticSeverity, ForbiddenBy, JsonCliError, JsonDebug,
-    JsonDiagnostic, JsonTestFailure, Lint, LintGroup, LintLevel, LintLevels, LintName, Source,
-    SourceKind, SrcLoc,
+    JsonDiagnostic, JsonTestFailure, JsonTestSummary, Lint, LintGroup, LintLevel, LintLevels,
+    LintName, Source, SourceKind, SrcLoc,
 };
 use rue_lir::{ClvmTarget, DebugDialect};
 use rue_options::{CompilerOptions, Manifest, Project, find_project};
@@ -49,7 +49,7 @@ pub enum Command {
     /// List every lint and lint group, along with each lint's default level
     Lints,
     /// Print the cause and fix for an error code (such as `E0066`) or a lint name
-    Explain(ExplainArgs),
+    ExplainCode(ExplainArgs),
 }
 
 #[derive(Debug, Parser)]
@@ -498,7 +498,7 @@ fn run(args: Command) -> Result<()> {
             lints();
             Ok(())
         }
-        Command::Explain(ref args) => explain(args),
+        Command::ExplainCode(ref args) => explain(args),
     }
 }
 
@@ -807,9 +807,15 @@ fn init(args: InitArgs) -> Result<()> {
     if agents_path.try_exists()? {
         eprintln!("{}", "Kept the existing AGENTS.md".yellow());
     } else {
+        // The skill is linked at the tag of this compiler version, since the project pins its
+        // compiler version and the skill on `main` may describe newer commands
         fs::write(
             agents_path,
-            "# AGENTS.md\n\nThis project is written in Rue. An agent skill for Rue lives in the rue\nrepository: `skills/rue/SKILL.md` (https://github.com/xch-dev/rue/tree/main/skills/rue).\nLoad it for the working loop (`rue build`, `rue test`, read diagnostics), a minimal\nproject, and \"Rue is not Rust\" (lists are walked, not indexed; every byte and operator\ncosts; declared types on solution values are not checked at run time).\n\n| To write / do X | Read Y |\n| --- | --- |\n| An error message | `rue explain <code>` in the project, or `skills/rue/references/errors.md` in the rue repo |\n| A lint | `rue lints`, or `skills/rue/references/lints.md` |\n| A puzzle pattern | `skills/rue/references/puzzles.md` |\n",
+            concat!(
+                "# AGENTS.md\n\nThis project is written in Rue. An agent skill for Rue lives in the rue\nrepository: `skills/rue/SKILL.md` (https://github.com/xch-dev/rue/tree/",
+                env!("CARGO_PKG_VERSION"),
+                "/skills/rue).\nLoad it for the working loop (`rue build`, `rue test`, read diagnostics), a minimal\nproject, and \"Rue is not Rust\" (lists are walked, not indexed; every byte and operator\ncosts; declared types on solution values are not checked at run time).\n\n| To write / do X | Read Y |\n| --- | --- |\n| An error message | `rue explain-code <code>` in the project, or `skills/rue/references/errors.md` in the rue repo |\n| A lint | `rue lints`, or `skills/rue/references/lints.md` |\n| A puzzle pattern | `skills/rue/references/puzzles.md` |\n",
+            ),
         )?;
     }
 
@@ -1363,6 +1369,7 @@ fn test(args: TestArgs) -> Result<()> {
     let len = tests.len();
 
     let mut failed = false;
+    let mut failed_count = 0;
     let mut budget_ran_out = false;
 
     for (i, test) in tests.iter().enumerate() {
@@ -1427,8 +1434,25 @@ fn test(args: TestArgs) -> Result<()> {
                 budget_ran_out = true;
             } else {
                 failed = true;
+                failed_count += 1;
             }
         }
+    }
+
+    // Say how many tests ran, so that green doesn't mean "nothing ran": with no tests this prints
+    // `0 tests` and still exits 0, and `--format json` gets one `test_summary` record on stderr
+    if args.format.format == OutputFormat::Json {
+        let json = JsonTestSummary::new(len, failed_count);
+        // Serializing these plain data types can't fail
+        eprintln!(
+            "{}",
+            serde_json::to_string(&json).expect("a test summary serializes to JSON")
+        );
+    } else {
+        println!(
+            "{len} test{} ran, {failed_count} failed",
+            if len == 1 { "" } else { "s" }
+        );
     }
 
     if failed {

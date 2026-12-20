@@ -3,7 +3,7 @@
 Every error `rue build` and `rue test` can report, with its stable code. Search this
 file by the words in the message you saw. The `candidates` in a diagnostic's note or
 JSON `candidates` array list the names that were meant, so you copy one instead of guessing.
-`rue explain <code>` prints the same row for one code. Lint diagnostics use the lint's
+`rue explain-code <code>` prints the same row for one code. Lint diagnostics use the lint's
 name as their code; see [lints.md](lints.md).
 
 Size note: this file is a reference table. Search it by heading or message word instead of

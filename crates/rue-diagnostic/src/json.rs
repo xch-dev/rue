@@ -127,6 +127,29 @@ impl JsonTestFailure {
     }
 }
 
+/// A summary of a `rue test` run, printed once at the end in `--format json`, so that an agent can
+/// tell "all tests passed" from "no tests ran" (which also exits 0).
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct JsonTestSummary {
+    /// Always `"test_summary"`, so a consumer can tell records apart.
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// How many tests ran.
+    pub tests: usize,
+    /// How many of them failed.
+    pub failed: usize,
+}
+
+impl JsonTestSummary {
+    pub fn new(tests: usize, failed: usize) -> Self {
+        Self {
+            kind: "test_summary",
+            tests,
+            failed,
+        }
+    }
+}
+
 /// A `debug` statement's output, as a JSON object that `rue test --format json` prints on stderr
 /// instead of the human text.
 #[derive(Debug, Clone, Serialize)]

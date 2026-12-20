@@ -87,7 +87,7 @@ The [docs](https://rue-lang.com) are the reference for the language, the standar
 | `rue fmt [paths...] [--check]`   | Format Rue source files, or check that they're already formatted. |
 | `rue debug <program> [solution]` | Run a CLVM program against a solution and print the result.       |
 | `rue lints`                      | List every lint and its default level, and the lint groups.       |
-| `rue explain <code>`             | Print the cause and fix for an error code or lint name.          |
+| `rue explain-code <code>`        | Print the cause and fix for an error code or lint name.          |
 
 Run `rue <command> --help` for its flags, or see the [CLI](https://rue-lang.com/docs/cli) page.
 

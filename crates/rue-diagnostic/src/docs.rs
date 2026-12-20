@@ -1,5 +1,5 @@
 //! Generated documentation for the agent skill (`skills/rue/references/`), so that the skill's
-//! error and lint tables and `rue explain <code>` all come from the same source as the codes:
+//! error and lint tables and `rue explain-code <code>` all come from the same source as the codes:
 //! [`DiagnosticKind::ALL`] for the codes and variants, the `#[error("...")]` attributes in
 //! `kind.rs` for the message templates, and [`Lint::ALL`]/[`LintGroup::ALL`] for the lints.
 //! The pin tests at the bottom regenerate the files and compare them, so a change to any of
@@ -401,7 +401,7 @@ pub fn errors_md() -> String {
     );
     out.push_str("JSON `candidates` array list the names that were meant, so you copy one instead of guessing.\n");
     out.push_str(
-        "`rue explain <code>` prints the same row for one code. Lint diagnostics use the lint's\n",
+        "`rue explain-code <code>` prints the same row for one code. Lint diagnostics use the lint's\n",
     );
     out.push_str("name as their code; see [lints.md](lints.md).\n\n");
     out.push_str("Size note: this file is a reference table. Search it by heading or message word instead of\n");
