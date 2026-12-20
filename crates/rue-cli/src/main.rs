@@ -41,6 +41,10 @@ pub enum Command {
     Init(InitArgs),
     /// Compile a file, or the project
     Build(BuildArgs),
+    /// Check a file, or the project: compile it and report diagnostics, without generating code.
+    /// Holes (`?`) are errors, unless `--allow-holes` reports them as warnings that print the
+    /// expected type and what's in scope
+    Check(CheckArgs),
     /// Run the tests of a file, or of the project
     Test(TestArgs),
     /// Run a compiled program with a solution, and print its output
@@ -165,6 +169,22 @@ pub struct BuildArgs {
     /// Print help
     #[clap(long, action = clap::ArgAction::Help)]
     help: Option<bool>,
+}
+
+#[derive(Debug, Parser)]
+pub struct CheckArgs {
+    file: Option<String>,
+    /// Report holes (`?`) as warnings that print the expected type and what's in scope, instead of
+    /// errors. Only `rue check` allows holes: `rue build` and `rue test` always refuse programs
+    /// with holes, and holes never reach generated code either way
+    #[clap(long)]
+    allow_holes: bool,
+    #[clap(flatten)]
+    lints: LintArgs,
+    #[clap(flatten)]
+    target: TargetArgs,
+    #[clap(flatten)]
+    format: FormatArgs,
 }
 
 #[derive(Debug, Parser)]
@@ -548,6 +568,7 @@ impl Command {
     fn output_format(&self) -> OutputFormat {
         match self {
             Command::Build(args) => args.format.format,
+            Command::Check(args) => args.format.format,
             Command::Test(args) => args.format.format,
             Command::Info(args) => args.format.format,
             Command::Type(args) => args.format.format,
@@ -562,6 +583,7 @@ fn run(args: Command) -> Result<()> {
     match args {
         Command::Init(args) => init(args),
         Command::Build(args) => build(args),
+        Command::Check(ref args) => check(args),
         Command::Test(args) => test(args),
         Command::Debug(args) => {
             println!("{}", debug(&args)?);
@@ -906,13 +928,15 @@ pub(crate) struct LoadedProject {
 
 /// Finds the project that `file` (or the current directory) is in, applies the lint and target
 /// flags to it, and compiles it. It exits if there's no project, the project is pinned to another
-/// compiler version, or there are errors, which it reports.
+/// compiler version, or there are errors, which it reports. `allow_holes` only ever comes from
+/// `rue check --allow-holes`: with it, holes (`?`) are warnings instead of errors.
 pub(crate) fn load_project(
     file: Option<&str>,
     debug: bool,
     lints: &LintArgs,
     target: TargetArgs,
     format: OutputFormat,
+    allow_holes: bool,
 ) -> Result<LoadedProject> {
     let search_path = &Path::new(file.unwrap_or("."))
         .canonicalize()
@@ -979,6 +1003,9 @@ pub(crate) fn load_project(
         .apply(&mut project.options)
         .map_err(|error| wrong_call(error.to_string()))?;
 
+    // Only `rue check --allow-holes` ever sets this; `rue build` and `rue test` refuse holes
+    project.options.allow_holes = allow_holes;
+
     let mut ctx = Compiler::new(project.options);
 
     let tree = FileTree::compile_path(&mut ctx, &project.entrypoint, &mut HashMap::new())?;
@@ -1007,6 +1034,21 @@ pub(crate) fn load_project(
         tree,
         base_path,
     })
+}
+
+/// Checks a file or the project: compiles it and reports diagnostics, like `rue build` but without
+/// generating code, so holes (`?`) can be inspected with `--allow-holes` without any risk of them
+/// reaching a program.
+fn check(args: &CheckArgs) -> Result<()> {
+    load_project(
+        args.file.as_deref(),
+        false,
+        &args.lints,
+        args.target,
+        args.format.format,
+        args.allow_holes,
+    )?;
+    Ok(())
 }
 
 /// The hex split into lines of 64 characters, as `--split` prints it.
@@ -1060,6 +1102,7 @@ fn build(args: BuildArgs) -> Result<()> {
         &args.lints,
         args.target,
         args.format.format,
+        false,
     )?;
 
     let file_kind = args
@@ -1430,6 +1473,7 @@ fn test(args: TestArgs) -> Result<()> {
         &args.lints,
         args.target,
         args.format.format,
+        false,
     )?;
 
     let tests = tree

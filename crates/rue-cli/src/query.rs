@@ -28,7 +28,7 @@ fn load(
     target: TargetArgs,
     format: OutputFormat,
 ) -> Result<LoadedProject> {
-    load_project(file, false, lints, target, format)
+    load_project(file, false, lints, target, format, false)
 }
 
 /// The file to query: the one given, or the project's `main.rue`, or its first file.

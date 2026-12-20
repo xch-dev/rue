@@ -449,6 +449,9 @@ pub enum DiagnosticKind {
         "`{0}` is ambiguous, since it was found outside of this module, but an import here brings in a different item with this name"
     )]
     AmbiguousOuterImport(String),
+
+    #[error("a hole `?`{0}")]
+    Hole(String),
 }
 
 impl DiagnosticKind {
@@ -578,6 +581,7 @@ impl DiagnosticKind {
             Self::ProjectAtEnd => "E0119",
             Self::AmbiguousImport(..) => "E0120",
             Self::AmbiguousOuterImport(..) => "E0121",
+            Self::Hole(..) => "E0122",
         }
     }
 
@@ -983,6 +987,7 @@ impl DiagnosticKind {
             "AmbiguousOuterImport",
             DiagnosticKind::AmbiguousOuterImport(String::new()),
         ),
+        ("Hole", DiagnosticKind::Hole(String::new())),
     ];
 
     /// The lint this diagnostic was reported by, if any. Diagnostics that aren't lints are errors.
@@ -1150,6 +1155,7 @@ mod tests {
             ("ProjectAtEnd", "E0119"),
             ("AmbiguousImport", "E0120"),
             ("AmbiguousOuterImport", "E0121"),
+            ("Hole", "E0122"),
         ];
 
         assert_eq!(DiagnosticKind::ALL.len(), expected.len());

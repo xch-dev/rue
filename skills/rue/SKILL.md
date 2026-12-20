@@ -26,7 +26,10 @@ source directory; a single `.rue` file can be built directly.
    test that runs over budget; in the rue repo each test's cost is also recorded in its `.yaml`
    snapshot.
 4. Read the diagnostics, fix, repeat. `rue fmt` formats (it skips files with syntax errors).
-   To ask the compiler a question instead of guessing: `rue info <file>:<line>:<col>` (what's at
+   To ask the compiler a question instead of guessing: `rue check --allow-holes` while sketching —
+   a `?` hole reports the type expected there and what's in scope as a warning, and `rue build`
+   and `rue test` always refuse holes, so one can never reach a built program. Also:
+   `rue info <file>:<line>:<col>` (what's at
    that position — type, signature, docs, definition), `rue type <file> <name>`,
    `rue eval <file> <constant>` (its value, as CLVM) and `rue doc <name>` (a standard-library
    item's signature and docs, e.g. `rue doc CreateCoin`). All take `--format json`; `rue doc`
@@ -37,7 +40,7 @@ source directory; a single `.rue` file can be built directly.
 
 `rue explain <code>` prints the cause and fix, where known, for one error code or lint name
 (with lint groups); unknown codes get a "did you mean" suggestion. `references/errors.md` is the
-full table of all 121 codes; `references/lints.md` lists all 55 lints and the groups, with
+full table of all 122 codes; `references/lints.md` lists all 55 lints and the groups, with
 examples.
 
 ## A minimal project
@@ -145,7 +148,7 @@ without your own review.
 
 | You want | Read |
 | --- | --- |
-| An error message | `references/errors.md` (121 rows; search by message word, don't read whole) or `rue explain <code>` |
+| An error message | `references/errors.md` (122 rows; search by message word, don't read whole) or `rue explain <code>` |
 | A lint | `references/lints.md` (55 lints + groups + examples; same) or `rue lints` |
 | Puzzle and standard-library patterns | `references/puzzles.md` |
 | Standard-library sources | `crates/rue-compiler/src/std/*.rue` in the rue repo |

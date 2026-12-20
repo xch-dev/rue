@@ -132,3 +132,4 @@ reading it whole.
 | E0119 | Cannot end path in `project` | — | — |
 | E0120 | `…` is ambiguous, since glob imports bring in different items with this name | Two imports bring in the same name | Qualify the use with the module path, or remove one import |
 | E0121 | `…` is ambiguous, since it was found outside of this module, but an import here brings in a different item with this name | — | — |
+| E0122 | a hole `?`… | A `?` hole left in the program | Replace it with a real expression of the expected type; holes never reach built code |

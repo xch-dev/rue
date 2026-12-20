@@ -170,6 +170,10 @@ pub fn explain(kind: &DiagnosticKind) -> Option<(&'static str, &'static str)> {
             "The program is nested too deeply to compile",
             "Split it into functions",
         ),
+        DiagnosticKind::Hole(_) => (
+            "A `?` hole left in the program",
+            "Replace it with a real expression of the expected type; holes never reach built code",
+        ),
         _ => return None,
     };
 

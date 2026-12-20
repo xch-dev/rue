@@ -498,6 +498,12 @@ impl Compiler {
         self.scope_stack.iter().map(|(_, scope)| *scope).collect()
     }
 
+    /// The scope outside the file being compiled, if a file is being compiled. The scopes below
+    /// it are the builtins and the prelude, rather than the program's own bindings.
+    pub fn file_outer_scope(&self) -> Option<ScopeId> {
+        self.file.map(|(_, scope)| scope)
+    }
+
     pub fn syntax_map(&self) -> &SyntaxMap {
         &self.syntax_map
     }
@@ -537,7 +543,10 @@ impl Compiler {
         // A diagnostic that shows a type with a part that couldn't be compiled only follows from
         // the error that was reported for that part, as long as there is one that doesn't
         if diagnostics.iter().any(is_root_error) {
-            diagnostics.retain(|diagnostic| !mentions_unresolved(diagnostic));
+            diagnostics.retain(|diagnostic| {
+                matches!(diagnostic.kind, DiagnosticKind::Hole(..))
+                    || !mentions_unresolved(diagnostic)
+            });
         }
 
         let mut files = HashMap::new();
@@ -957,7 +966,9 @@ impl Compiler {
         let start = self.uninferred_error(count).unwrap_or_else(|start| start);
 
         for error in &self.uninferred_errors[start..] {
+            // A hole is never only a consequence of another error
             if !error.settled
+                && !matches!(self.diagnostics[error.index].kind, DiagnosticKind::Hole(..))
                 && error
                     .generics
                     .iter()
@@ -2536,6 +2547,10 @@ struct NamedGeneric {
 /// Whether the diagnostic is an error that doesn't only follow from another one. A lint that's
 /// an error isn't one that a type couldn't be compiled because of.
 fn is_root_error(diagnostic: &Diagnostic) -> bool {
+    if matches!(diagnostic.kind, DiagnosticKind::Hole(..)) {
+        return true;
+    }
+
     diagnostic.severity == DiagnosticSeverity::Error
         && diagnostic.kind.lint().is_none()
         && !mentions_unresolved(diagnostic)
