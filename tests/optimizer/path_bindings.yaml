@@ -1,3 +1,4 @@
+operand_limits: false
 tests:
 - name: field_used_twice
   program: (+ (* 22 22) 5)

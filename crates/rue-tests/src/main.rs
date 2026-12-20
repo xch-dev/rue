@@ -76,9 +76,10 @@ fn matches_filter(filter: Option<&str>, name: &str) -> bool {
 #[serde(default)]
 struct TestFile {
     /// Whether the file is compiled with `operand_limits`, and run with `LIMITS`. Like a
-    /// `solution`, this is set by hand in the snapshot.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    operand_limits: bool,
+    /// `solution`, this is set by hand in the snapshot. If it isn't set, it's on, as it is by
+    /// default, unless the file is compiled with `hard_fork_2`, which removes `LIMITS`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operand_limits: Option<bool>,
 
     /// Whether the file is compiled with `hard_fork_2`, and run as it would be after hard fork 2.
     /// Like a `solution`, this is set by hand in the snapshot.
@@ -768,7 +769,7 @@ fn main_programs(
 /// The release and debug compilers for a snapshot, with the target it sets by hand.
 fn compilers(file: &TestFile) -> Result<(Compiler, Compiler)> {
     let target = |options: CompilerOptions| CompilerOptions {
-        operand_limits: file.operand_limits,
+        operand_limits: file.operand_limits.unwrap_or(!file.hard_fork_2),
         hard_fork_2: file.hard_fork_2,
         ..options
     };
@@ -1308,17 +1309,15 @@ mod tests {
         let source = "test fn product(x: Int, flag: Bool) -> Int {\n    let p = x * 3;\n    if flag {\n        p\n    } else {\n        0\n    }\n}\n";
         let solution = format!("(0x{} ())", "01".repeat(257));
 
-        for operand_limits in [false, true] {
+        // It's on unless the snapshot turns it off
+        for operand_limits in [None, Some(false), Some(true)] {
             fs::write(tests.join("product.rue"), source)?;
             fs::write(
                 tests.join("product.yaml"),
                 format!(
                     "{}tests:\n- name: product\n  solution: {solution}\n",
-                    if operand_limits {
-                        "operand_limits: true\n"
-                    } else {
-                        ""
-                    }
+                    operand_limits
+                        .map_or(String::new(), |value| format!("operand_limits: {value}\n"))
                 ),
             )?;
 
@@ -1332,10 +1331,10 @@ mod tests {
             assert_eq!(test.debug_clvm_error, None);
             assert_eq!(test.debug_output, None);
 
-            if operand_limits {
-                assert_eq!(test.clvm_error.as_deref(), Some("InvalidOperatorArg: *"));
-            } else {
+            if operand_limits == Some(false) {
                 assert_eq!(test.output.as_deref(), Some("()"));
+            } else {
+                assert_eq!(test.clvm_error.as_deref(), Some("InvalidOperatorArg: *"));
             }
         }
 

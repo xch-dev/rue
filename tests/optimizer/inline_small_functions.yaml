@@ -1,3 +1,4 @@
+operand_limits: false
 tests:
 - name: called_twice
   program: (+ 2 2 5 5)

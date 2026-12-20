@@ -1,3 +1,4 @@
+operand_limits: false
 tests:
 - name: lambda_called_in_a_loop
   program: (a (q 2 (q 2 (q 2 19 (c (c 19 (c (q . 2) (c (q 1 16 5 2) (c (c (q . 4) (c (c (q . 1) 2) (q 1))) ())))) 5)) (c (a 21 (c 21 2)) 1)) (c (a 14 (q 1 2 3 4 5 6 7 8)) 1)) (c (c (q 2 (i 3 (q 4 (a 6 (c 5 ())) (a 4 (c 2 7))) ()) 1) (c (q 2 (i 3 (q 16 5 (a 2 (c 2 7))) ()) 1) (q 2 (i (l 1) (q . 1) (q 2 (i 1 (q 8) (q . 1)) 1)) 1))) ()))

@@ -462,8 +462,17 @@ fn main(xs: List<Int>, ys: List<Int>) -> List<Int> { offset(ys, xs) }",
 
 /// A value that isn't written as something cheap, but is compiled to a constant, is substituted
 /// and folded with what uses it, so the program is the same as with the constant written out.
+/// This is without `operand_limits`, since with it, a product of values that aren't constants
+/// before they're folded can fail, so it's kept where it's written.
 #[test]
 fn value_that_folds_is_substituted() {
+    let program = |items: &str| {
+        let options = CompilerOptions {
+            operand_limits: false,
+            ..CompilerOptions::default()
+        };
+        compile_with_options(&source(items), options).main_program()
+    };
     let large = "((1 + 2) * (3 + 4) + (5 + 6) * (7 + 8)) * ((9 + 10) * (11 + 12) + 13)";
     let written = program("fn main(xs: List<Int>) -> List<Int> { map(xs, fn(x) => x + 83700) }");
 

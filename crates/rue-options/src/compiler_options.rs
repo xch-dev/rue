@@ -34,9 +34,11 @@ pub struct CompilerOptions {
     pub const_eval_max_cost: u64,
 
     /// Whether programs target CLVM with the `LIMITS` flag, which Chia mainnet enforces in both
-    /// the mempool and blocks until hard fork 2. Off by default. It has no effect with
-    /// [`hard_fork_2`](Self::hard_fork_2), which removes `LIMITS`, and setting both is an error in
-    /// the CLI and the test runner (see [`check_target`](Self::check_target)).
+    /// the mempool and blocks until hard fork 2. On by default, since that's what mainnet runs
+    /// today. It has no effect with [`hard_fork_2`](Self::hard_fork_2), which removes `LIMITS`, so
+    /// setting `hard_fork_2` in `Rue.toml`, on the command line or in a test snapshot turns it off
+    /// unless it's set there too, and setting both is an error in the CLI and the test runner (see
+    /// [`check_target`](Self::check_target)).
     ///
     /// `LIMITS` makes some operators fail when an operand is too long, counting any leading zero
     /// bytes:
@@ -52,12 +54,12 @@ pub struct CompilerOptions {
     /// the debug build does: the failure analysis treats `*`, `/`, `%` and `divmod` as able to fail
     /// unless every operand is a constant short enough to be allowed (and the divisor isn't zero),
     /// so their checks aren't moved, removed or skipped, and no optimization removes or adds a
-    /// failure caused by an operand's length. The test runner, `rue test`, and `rue debug` run in
-    /// the project then run programs with `LIMITS`, so they fail where mainnet would. `rue debug`
-    /// can also be passed `--operand-limits` to run a program with `LIMITS` outside of a project.
+    /// failure caused by an operand's length. The test runner, `rue test` and `rue debug` then run
+    /// programs with `LIMITS`, so they fail where mainnet would.
     ///
-    /// When it's off, the compiler targets CLVM without `LIMITS`, which mainnet only does after
-    /// hard fork 2. Operands of any length are treated as allowed, so `*` can't fail, and `/`, `%` and
+    /// It can be turned off with `operand_limits = false` in `Rue.toml`, which some programs are
+    /// smaller and cheaper with, at the risks below. The compiler then targets CLVM without
+    /// `LIMITS`, which mainnet only does after hard fork 2. Operands of any length are treated as allowed, so `*` can't fail, and `/`, `%` and
     /// `divmod` only fail for a zero divisor. A program compiled this way can pass its tests and
     /// succeed in debug builds, yet fail on mainnet today when an operand exceeds a limit. The
     /// optimizer can also change whether it fails under `LIMITS`, in either direction, so a release
@@ -87,7 +89,7 @@ pub struct CompilerOptions {
     /// or product of these operators can come near the limits, counting the values the program
     /// computes, the constants the optimizer folds together, and the products of operands it
     /// multiplies together. Typical puzzles are far from them: amounts are at most 8 bytes and
-    /// hashes are 32. Turn it on when operands could be that long, or to make release and debug
+    /// hashes are 32. Keep it on when operands could be that long, or to make release and debug
     /// builds agree exactly under `LIMITS`.
     ///
     /// Const expressions are evaluated at compile time without `LIMITS` either way, since they're
@@ -150,7 +152,7 @@ impl Default for CompilerOptions {
             debug_symbols: false,
             optimize_static_pairs: true,
             const_eval_max_cost: DEFAULT_CONST_EVAL_MAX_COST,
-            operand_limits: false,
+            operand_limits: true,
             hard_fork_2: false,
             lints: LintLevels::default(),
         }
@@ -215,7 +217,7 @@ mod tests {
                 debug_symbols: false,
                 optimize_static_pairs: true,
                 const_eval_max_cost: 11_000_000_000,
-                operand_limits: false,
+                operand_limits: true,
                 hard_fork_2: false,
                 lints: LintLevels::default(),
             }
@@ -246,7 +248,7 @@ mod tests {
     #[test]
     fn release_options_keep_the_target_and_turn_optimizations_on() {
         let options = CompilerOptions {
-            operand_limits: true,
+            operand_limits: false,
             std: false,
             ..CompilerOptions::debug()
         };
@@ -254,7 +256,7 @@ mod tests {
         assert_eq!(
             options.release(),
             CompilerOptions {
-                operand_limits: true,
+                operand_limits: false,
                 std: false,
                 ..CompilerOptions::default()
             }

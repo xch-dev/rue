@@ -1,3 +1,4 @@
+operand_limits: false
 tests:
 - name: bound
   program: (q . 21)

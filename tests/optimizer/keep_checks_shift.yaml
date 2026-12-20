@@ -1,3 +1,4 @@
+operand_limits: false
 tests:
 - name: left_shift_long_constant
   program: (a (q 2 (i 11 (q . 2) ()) 1) (c (ash 2 (q . 0x0000000001)) 1))

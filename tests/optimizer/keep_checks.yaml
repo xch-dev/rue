@@ -1,3 +1,4 @@
+operand_limits: false
 tests:
 - name: unused_argument
   program: (i () (a (i (> 2 (q . 10)) (q 8) (q . 2)) 1) (q . 5))

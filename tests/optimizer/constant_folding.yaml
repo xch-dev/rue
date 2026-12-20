@@ -1,3 +1,4 @@
+operand_limits: false
 tests:
 - name: add_num
   program: (q . 600)

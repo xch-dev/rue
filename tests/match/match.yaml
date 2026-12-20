@@ -7,13 +7,13 @@ tests:
   byte_cost: 108000
   total_cost: 108020
 - name: struct_argument
-  program: (a (i (= 4 (q . 1)) (q 18 10 10 (q . 3)) (q 2 (i (= 4 (q . 2)) (q 18 10 10) ()) 1)) 1)
+  program: (a (i (= 4 (q . 1)) (q 18 (* (q . 3) 10) 10) (q 2 (i (= 4 (q . 2)) (q 18 10 10) ()) 1)) 1)
   debug_program: (a (q 2 2 5) (c (q 2 (i (= (f 1) (q . 1)) (q 18 (* (q . 3) (f (r 1))) (f (r 1))) (q 2 (i (= (f 1) (q . 2)) (q 18 (f (r 1)) (f (r 1))) ()) 1)) 1) 1))
   solution: ((2 3))
   output: "9"
   runtime_cost: 1938
-  byte_cost: 804000
-  total_cost: 805938
+  byte_cost: 852000
+  total_cost: 853938
 - name: union_arms
   program: (i (= 4 (q . 1)) (q . 1) (q . 2))
   debug_program: (a (i (= (f 2) (q . 1)) (q 1 . 1) (q 1 . 2)) 1)

@@ -1,10 +1,10 @@
-program: (a (q 2 2 1) (c (q 2 (i 5 (q 16 (* 5 (q . 2)) (a 2 (c 2 (c (- 5 (q . 1)) ()))) (q . 1)) (q 1 . 5)) 1) 1))
+program: (a (q 2 2 1) (c (q 2 (q 2 (i 11 (q 16 2 (a 5 (c 5 (c (- 11 (q . 1)) ()))) (q . 1)) (q 1 . 5)) 1) (c (* 5 (q . 2)) 1)) 1))
 debug_program: (a (q 2 2 1) (c (q 2 (q 2 (q 2 (i (= 23 ()) (q 1 . 5) (q 2 2 (c (- 23 (q . 1)) ()))) 1) (c (c (q . 2) (c (c (q . 1) (q 16 (+ 5 (q . 1)) (a 2 (c 2 (c 11 ()))))) (c (c (q . 4) (c (c (q . 1) 5) (c (c (q . 4) (c (c (q . 1) 2) (c (q . 1) ()))) ()))) ()))) 1)) (c (* 5 (q . 2)) 1)) 1))
 solution: (3)
 output: "20"
-runtime_cost: 11459
-byte_cost: 1044000
-total_cost: 1055459
+runtime_cost: 13535
+byte_cost: 1212000
+total_cost: 1225535
 tests:
 - name: captured_parameter
   program: (a (q 2 2 (c 2 (q . 3))) (c (q 2 (i 3 (q 16 3 (a 2 (c 2 (- 3 (q . 1)))) (q . 1)) (q 1 . 5)) 1) ()))
@@ -14,12 +14,12 @@ tests:
   byte_cost: 972000
   total_cost: 980149
 - name: captured_binding
-  program: (a (q 2 2 (c 2 (q . 3))) (c (q 2 (i 3 (q 16 (* 3 (q . 2)) (a 2 (c 2 (- 3 (q . 1)))) (q . 1)) (q 1 . 5)) 1) ()))
+  program: (a (q 2 2 (c 2 (q . 3))) (c (q 2 (q 2 (i 7 (q 16 2 (a 5 (c 5 (- 7 (q . 1)))) (q . 1)) (q 1 . 5)) 1) (c (* 3 (q . 2)) 1)) ()))
   debug_program: (a (q 2 2 (c 2 (q . 3))) (c (q 2 (q 2 (q 2 (i (= 15 ()) (q 1 . 5) (q 2 2 (c (- 15 (q . 1)) ()))) 1) (c (c (q . 2) (c (c (q . 1) (q 16 (+ 5 (q . 1)) (a 2 (c 2 11)))) (c (c (q . 4) (c (c (q . 1) 5) (c (c (q . 4) (c (c (q . 1) 2) (c (q . 1) ()))) ()))) ()))) 1)) (c (* 3 (q . 2)) 1)) ()))
   output: "20"
-  runtime_cost: 11209
-  byte_cost: 1068000
-  total_cost: 1079209
+  runtime_cost: 13281
+  byte_cost: 1236000
+  total_cost: 1249281
 - name: captured_in_inline_if
   program: (a (q 2 2 (c 2 (q . 3))) (c (q 2 (q 2 (i 7 (q 16 (i (> 7 ()) (+ 2 (a 5 (c 5 (- 7 (q . 1)))) (q . 1)) ()) 2) (q 1 . 5)) 1) (c (* 3 (q . 2)) 1)) ()))
   debug_program: (a (q 2 2 (c 2 (q . 3))) (c (q 2 (q 2 (q 2 (i (= 15 ()) (q 1 . 5) (q 16 (a 2 (c 15 ())) 5)) 1) (c (c (q . 2) (c (c (q . 1) (q 3 (> 11 ()) (+ (+ 5 (q . 1)) (a 2 (c 2 (- 11 (q . 1))))) ())) (c (c (q . 4) (c (c (q . 1) 5) (c (c (q . 4) (c (c (q . 1) 2) (c (q . 1) ()))) ()))) ()))) 1)) (c (* 3 (q . 2)) 1)) ()))

@@ -31,13 +31,13 @@ pub struct ClvmTarget {
 
 #[cfg(test)]
 impl ClvmTarget {
-    /// Mainnet today, without `operand_limits`, which is the default.
+    /// Mainnet today, without `operand_limits`, which programs can turn off in `Rue.toml`.
     pub(crate) const TODAY: Self = Self {
         operand_limits: false,
         hard_fork_2: false,
     };
 
-    /// Mainnet today, with `operand_limits`.
+    /// Mainnet today, with `operand_limits`, which is the default.
     pub(crate) const TODAY_WITH_LIMITS: Self = Self {
         operand_limits: true,
         hard_fork_2: false,

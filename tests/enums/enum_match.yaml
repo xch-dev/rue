@@ -56,19 +56,19 @@ tests:
   byte_cost: 12000
   total_cost: 12044
 - name: variant_bindings
-  program: (a (i 4 (q 2 (i (= 4 (q . 1)) (q 18 10 10 (q . 3)) (q 18 10 22)) 1) ()) 1)
+  program: (a (i 4 (q 2 (i (= 4 (q . 1)) (q 18 (* (q . 3) 10) 10) (q 18 10 22)) 1) ()) 1)
   debug_program: (a (i (= (f 2) ()) () (q 2 (i (= (f 2) (q . 1)) (q 18 (* (q . 3) (f (r 2))) (f (r 2))) (q 18 (f (r 2)) (f (r (r 2))))) 1)) 1)
-  byte_cost: 708000
+  byte_cost: 756000
   clvm_error: path into atom
 - name: variant_fields
-  program: (a (i 4 (q 2 (i (= 4 (q . 1)) (q 18 10 10 (q . 3)) (q 18 10 22)) 1) ()) 1)
+  program: (a (i 4 (q 2 (i (= 4 (q . 1)) (q 18 (* (q . 3) 10) 10) (q 18 10 22)) 1) ()) 1)
   debug_program: (a (i (= (f 2) ()) () (q 2 (i (= (f 2) (q . 1)) (q 18 (* (q . 3) (f (r 2))) (f (r 2))) (q 18 (f (r 2)) (f (r (r 2))))) 1)) 1)
-  byte_cost: 708000
+  byte_cost: 756000
   clvm_error: path into atom
 - name: variant_lets
-  program: (a (i 4 (q 2 (i (= 4 (q . 1)) (q 18 10 10 (q . 3)) (q 18 10 22)) 1) ()) 1)
+  program: (a (i 4 (q 2 (i (= 4 (q . 1)) (q 18 (* (q . 3) 10) 10) (q 18 10 22)) 1) ()) 1)
   debug_program: (a (i (= (f 2) ()) () (q 2 (i (= (f 2) (q . 1)) (q 2 (q 18 (* (q . 3) (f (r 2))) (f (r 2))) (c 2 1)) (q 18 (f (r 2)) (f (r (r 2))))) 1)) 1)
-  byte_cost: 708000
+  byte_cost: 756000
   clvm_error: path into atom
 - name: match_variant_bindings
   program: ()
@@ -85,12 +85,12 @@ tests:
   byte_cost: 12000
   total_cost: 12044
 - name: variant_conditions
-  program: (a (i (a (i (= 4 (q . 1)) (q 21 10 (q . 10)) ()) 1) (q 18 10 (q . 2)) (q 2 (i (= 4 (q . 1)) (q . 10) (q 2 (i (a (i (= 4 (q . 10)) (q 9 10 22) ()) 1) (q . 10) (q 2 (i (= 4 (q . 10)) (q 18 10 22) ()) 1)) 1)) 1)) 1)
+  program: (a (i (a (i (= 4 (q . 1)) (q 21 10 (q . 10)) ()) 1) (q 18 (q . 2) 10) (q 2 (i (= 4 (q . 1)) (q . 10) (q 2 (i (a (i (= 4 (q . 10)) (q 9 10 22) ()) 1) (q . 10) (q 2 (i (= 4 (q . 10)) (q 18 10 22) ()) 1)) 1)) 1)) 1)
   debug_program: (a (i (a (i (= (f 2) (q . 1)) (q 21 (f (r 2)) (q . 10)) ()) 1) (q 18 (q . 2) (f (r 2))) (q 2 (i (= (f 2) (q . 1)) (q 5 (r 2)) (q 2 (i (a (i (= (f 2) (q . 10)) (q 9 (f (r 2)) (f (r (r 2)))) ()) 1) (q 5 (r 2)) (q 2 (i (= (f 2) (q . 10)) (q 18 (f (r 2)) (f (r (r 2)))) ()) 1)) 1)) 1)) 1)
   byte_cost: 1956000
   clvm_error: path into atom
 - name: variant_condition_chain
-  program: (a (i (a (i (= 4 (q . 1)) (q 21 10 (q . 10)) ()) 1) (q 18 10 (q . 2)) (q 2 (i (= 4 (q . 1)) (q . 10) (q 2 (i (a (i (= 4 (q . 10)) (q 9 10 22) ()) 1) (q . 10) (q 2 (i (= 4 (q . 10)) (q 18 10 22) ()) 1)) 1)) 1)) 1)
+  program: (a (i (a (i (= 4 (q . 1)) (q 21 10 (q . 10)) ()) 1) (q 18 (q . 2) 10) (q 2 (i (= 4 (q . 1)) (q . 10) (q 2 (i (a (i (= 4 (q . 10)) (q 9 10 22) ()) 1) (q . 10) (q 2 (i (= 4 (q . 10)) (q 18 10 22) ()) 1)) 1)) 1)) 1)
   debug_program: (a (i (a (i (= (f 2) (q . 1)) (q 21 (f (r 2)) (q . 10)) ()) 1) (q 18 (q . 2) (f (r 2))) (q 2 (i (= (f 2) (q . 1)) (q 5 (r 2)) (q 2 (i (a (i (= (f 2) (q . 10)) (q 9 (f (r 2)) (f (r (r 2)))) ()) 1) (q 5 (r 2)) (q 2 (i (= (f 2) (q . 10)) (q 18 (f (r 2)) (f (r (r 2)))) ()) 1)) 1)) 1)) 1)
   byte_cost: 1956000
   clvm_error: path into atom

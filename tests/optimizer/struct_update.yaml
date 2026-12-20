@@ -1,3 +1,4 @@
+operand_limits: false
 tests:
 - name: update_first
   program: (c 5 6)

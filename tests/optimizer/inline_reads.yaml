@@ -1,3 +1,4 @@
+operand_limits: false
 tests:
 - name: whole_binding
   program: (a (q 18 4 4 4) (c (a (i (> 2 (q . 5)) (q 4 2 (* 2 (q . 2))) (q 4 (* 2 (q . 3)) 2)) 1) 1))

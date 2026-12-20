@@ -28,12 +28,12 @@ tests:
   byte_cost: 3012000
   total_cost: 3041356
 - name: variants
-  program: (a (i (= (a (q 2 (i 4 (q 2 (i (= 4 (q . 1)) (q 18 6 6 (q . 3)) (q 2 (i (= 4 (q . 10)) (q 18 10 14) (q 18 10 22 30)) 1)) 1) ()) 1) (c (q 10 5 . 3) 1)) (q . 15)) () (q 8)) 1)
+  program: (a (i (= (a (q 2 (i 4 (q 2 (i (= 4 (q . 1)) (q 18 (* (q . 3) 6) 6) (q 2 (i (= 4 (q . 10)) (q 18 10 14) (q 18 (* 10 22) 30)) 1)) 1) ()) 1) (c (q 10 5 . 3) 1)) (q . 15)) () (q 8)) 1)
   debug_program: (a (q 2 (i (= (a 2 (c () ())) ()) (q 2 (i (= (a 2 (c (q . 1) (q . 2))) (q . 12)) (q 2 (i (= (a 2 (c (q . 10) (c (q . 2) (q . 3)))) (q . 6)) (q 2 (i (= (a 2 (c (q . 11) (c (q . 2) (c (q . 3) (q . 4))))) (q . 24)) (q 2 (q 2 (q 2 (i (= (a 11 2) (q . 15)) () (q 8 (q . "assertion failed at tree_structs.rue:130:5"))) 1) (c (c (q . 10) (c (q . 5) (r (r 2)))) 1)) (c (c (q . 10) (c (q . 2) (q . 3))) 1)) (q 8 (q . "assertion failed at tree_structs.rue:126:5"))) 1) (q 8 (q . "assertion failed at tree_structs.rue:125:5"))) 1) (q 8 (q . "assertion failed at tree_structs.rue:124:5"))) 1) (q 8 (q . "assertion failed at tree_structs.rue:123:5"))) 1) (c (q 2 (i (= (f 1) ()) () (q 2 (i (= (f 1) (q . 1)) (q 18 (* (q . 3) (r 1)) (r 1)) (q 2 (i (= (f 1) (q . 10)) (q 18 (f (r 1)) (r (r 1))) (q 18 (* (f (r 1)) (f (r (r 1)))) (r (r (r 1))))) 1)) 1)) 1) ()))
   output: ()
   runtime_cost: 2842
-  byte_cost: 1668000
-  total_cost: 1670842
+  byte_cost: 1764000
+  total_cost: 1766842
 - name: narrowing
   program: (a (i (= (a (q 2 (i (a (i 8 (q . 10) ()) 1) (q 16 16 26) (q 2 (i 10 (q 16 18 14) (q . 12)) 1)) 1) (c (q ((q) . 2) (() . 3) . 4) 1)) (q . 4)) () (q 8)) 1)
   debug_program: (a (q 2 (i (= (a 2 (c (c (c (q . 1) ()) (q . 2)) (c (c () (q . 3)) (q . 4)))) (q . 4)) (q 2 (i (= (a 2 (c (c () (q . 2)) (c (c (q . 3) ()) (q . 4)))) (q . 7)) (q 2 (i (= (a 2 (c (c (c (q . 1) ()) (q . 2)) (c () (q . 4)))) (q . 2)) () (q 8 (q . "assertion failed at tree_structs.rue:149:5"))) 1) (q 8 (q . "assertion failed at tree_structs.rue:148:5"))) 1) (q 8 (q . "assertion failed at tree_structs.rue:147:5"))) 1) (c (q 2 (i (a (i (not (not (f (f 1)))) (q 32 (not (f (r 1)))) ()) 1) (q 16 (f (f (f 1))) (r (f (r 1)))) (q 2 (i (not (not (f (r 1)))) (q 16 (f (f (r 1))) (r (r 1))) (q 6 (f 1))) 1)) 1) ()))

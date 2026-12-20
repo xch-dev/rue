@@ -33,12 +33,12 @@ tests:
   byte_cost: 84000
   total_cost: 84020
 - name: several_arms_continue_results
-  program: (c (a (q 1 . 5) (c (q 1 . 1000) (c 1 1))) (c (a (q 2 2 5) (c (q 1 . 1001) (c 1 1))) (c (a (q 2 2 5) (c (q 1 . 1004) (c 1 1))) ())))
+  program: (c (a (q 1 . 5) (c (q 16 (* () ()) (q . 1000)) (c 1 1))) (c (a (q 2 2 5) (c (q 1 . 1001) (c 1 1))) (c (a (q 2 2 5) (c (q 1 . 1004) (c 1 1))) ())))
   debug_program: (a (q 4 (a 2 (c () (c (q . 1) (c (q . 5) ())))) (c (a 2 (c (q . 1) (c (q . 2) (c (q . 1) ())))) (c (a 2 (c (q . 2) (c (q . 3) ()))) ()))) (c (q 2 (q 2 (i (= (f 15) (q . 1)) (q 5 (r 15)) (q 2 (i (= (f 15) (q . 2)) (q 2 (i (> 11 ()) (q 2 2 5) (q 8 (q . "assertion failed at control_statements.rue:94:13"))) 1) (q 2 (i (> 11 (q . 1)) (q 2 2 5) (q 8 (q . "assertion failed at control_statements.rue:97:13"))) 1)) 1)) 1) (c (q 16 (* 2 2) (q . 1000)) (c 1 1))) ()))
   output: (5 1001 1004)
   runtime_cost: 1602
-  byte_cost: 1332000
-  total_cost: 1333602
+  byte_cost: 1476000
+  total_cost: 1477602
 - name: several_arms_continue_fails
   program: (a (q 8) (c (q 1 . 1001) (c 1 1)))
   debug_program: (a (q 2 2 (c (q . 1) (c (q . 3) ()))) (c (q 2 (q 2 (i (= (f 15) (q . 1)) (q 5 (r 15)) (q 2 (i (= (f 15) (q . 2)) (q 2 (i (> 11 ()) (q 2 2 5) (q 8 (q . "assertion failed at control_statements.rue:94:13"))) 1) (q 2 (i (> 11 (q . 1)) (q 2 2 5) (q 8 (q . "assertion failed at control_statements.rue:97:13"))) 1)) 1)) 1) (c (q 16 (* 2 2) (q . 1000)) (c 1 1))) ()))
@@ -261,12 +261,12 @@ tests:
   print_messages:
   - "2"
 - name: lambda_statements_results
-  program: (c (a (q 1 . 7) (c () (c 1 1))) (c (a (q 2 2 5) (c (q 1 . 5) (c 1 1))) (c (a (q 2 2 5) (c (q 1 . 15) (c 1 1))) ())))
+  program: (c (a (q 1 . 7) (c (q 18 () (q . 5)) (c 1 1))) (c (a (q 2 2 5) (c (q 1 . 5) (c 1 1))) (c (a (q 2 2 5) (c (q 1 . 15) (c 1 1))) ())))
   debug_program: (a (q 4 (a 2 (c () (q . 5))) (c (a 2 (c (q . 1) (q . 5))) (c (a 2 (c (q . 3) (q . 5))) ()))) (c (q 2 (q 2 2 (c 5 (c 7 ()))) (c (c (q . 2) (c (c (q . 1) (q 2 (q 2 (i (= 11 ()) (q 1 . 7) (q 2 (i (= 11 (q . 1)) (q 2 (i (> 23 ()) (q 2 2 5) (q 8 (q . "assertion failed at control_statements.rue:663:17"))) 1) (q 2 (i ("debug_print" (q . "control_statements.rue:666:17") 23) () (q 2 2 5)) 1)) 1)) 1) (c (q 18 2 5) (c 1 1)))) (c (q . 1) ()))) 1)) ()))
   output: (7 5 15)
-  runtime_cost: 1626
-  byte_cost: 1212000
-  total_cost: 1213626
+  runtime_cost: 1602
+  byte_cost: 1332000
+  total_cost: 1333602
   print_messages:
   - "5"
 - name: inline_if_statement_result
