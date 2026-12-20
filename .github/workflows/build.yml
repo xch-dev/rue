@@ -91,8 +91,8 @@ jobs:
   # speed/ and the standard library once, without codegen or test runs — and fails when the PR's
   # run is much slower than the same command on main, checked out into a worktree below (roadmap
   # 0.7). Comparing against main in the same job removes runner-to-run hardware differences. The
-  # fast loop is what makes agent work cheap. Not gating yet: there is no long-lived baseline, so
-  # it reports and fails only on large regressions.
+  # fast loop is what makes agent work cheap. Not gating yet: until `--time` lands on main the job
+  # has nothing to compare against, so it is kept out of the required checks.
   speed:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -124,6 +124,11 @@ jobs:
           # share this runner's hardware
           git worktree add ../rue-main origin/main
           cd ../rue-main
+          # Until this branch's `--time` is on main, there is nothing to compare against: pass
+          if ! grep -q -- '--time' crates/rue-tests/src/main.rs; then
+            echo "speed budget: main has no --time yet, nothing to compare"
+            exit 0
+          fi
           CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target-main" \
             cargo run --locked --package rue-tests -- --time | tee "$GITHUB_WORKSPACE/speed-main.log"
           cd "$GITHUB_WORKSPACE"
