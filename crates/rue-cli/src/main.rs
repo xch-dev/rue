@@ -126,7 +126,7 @@ impl TargetArgs {
     fn apply(self, options: &mut CompilerOptions) -> Result<()> {
         if self.hard_fork_2 {
             // Hard fork 2 removes `LIMITS`, so this replaces the default of `operand_limits`, or
-            // what `Rue.toml` sets it to, unless `--operand-limits` is passed too
+            // what `Rue.toml` sets it to. Passing `--operand-limits` too is rejected below
             options.hard_fork_2 = true;
             options.operand_limits = false;
         }
