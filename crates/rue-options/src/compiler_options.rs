@@ -57,14 +57,14 @@ pub struct CompilerOptions {
     /// failure caused by an operand's length. The test runner, `rue test` and `rue debug` then run
     /// programs with `LIMITS`, so they fail where mainnet would.
     ///
-    /// It can be turned off with `operand_limits = false` in `Rue.toml`, which some programs are
-    /// smaller and cheaper with, at the risks below. The compiler then targets CLVM without
-    /// `LIMITS`, which mainnet only does after hard fork 2. Operands of any length are treated as
-    /// allowed, so `*` can't fail, and `/`, `%` and `divmod` only fail for a zero divisor. A
-    /// program compiled this way can pass its tests and succeed in debug builds, yet fail on
-    /// mainnet today when an operand exceeds a limit. The optimizer can also change whether it
-    /// fails under `LIMITS`, in either direction, so a release build can succeed where the debug
-    /// build fails, or fail where it succeeds:
+    /// Some programs are smaller and cheaper with it off, at the risks below. It can be turned off
+    /// with `operand_limits = false` in `Rue.toml`, or with `--no-operand-limits` on the command
+    /// line. The compiler then targets CLVM without `LIMITS`, which mainnet only does after hard
+    /// fork 2. Operands of any length are treated as allowed, so `*` can't fail, and `/`, `%` and
+    /// `divmod` only fail for a zero divisor. A program compiled this way can pass its tests and
+    /// succeed in debug builds, yet fail on mainnet today when an operand exceeds a limit. The
+    /// optimizer can also change whether it fails under `LIMITS`, in either direction, so a release
+    /// build can succeed where the debug build fails, or fail where it succeeds:
     ///
     /// - It removes such failures, such as by compiling `x % 2 == 1` to `logand`, which doesn't
     ///   limit `x`, or by dropping or moving a product or quotient that it treats as unable to fail.
