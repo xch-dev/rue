@@ -384,7 +384,7 @@ fn release_program_is_the_same_with_a_parameter_only_captured_for_the_message() 
 fn inline_argument_that_only_reaches_a_message_is_reported() {
     for message in [
         "let x = p;\n    assert c, x;",
-        "let x = p + 1;\n    let y = x * 2;\n    assert c, y;",
+        "let x = p + 1;\n    let y = x + 2;\n    assert c, y;",
         "let g = fn() => p;\n    assert c, g();",
         "assert c, p;",
         "assert c;",

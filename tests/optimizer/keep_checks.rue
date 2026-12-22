@@ -1,3 +1,7 @@
+// Compiled without `operand_limits` (see `keep_checks.yaml`), so a product or quotient can't fail
+// for a long operand, and the optimizations these tests cover apply to it. With `operand_limits`,
+// which is the default, it's kept where it's written (see `tests/operand_limits/keep_checks.rue`).
+
 // Auto-inlining must never drop a value that may fail, or move it somewhere that's only evaluated
 // some of the time. Unless they say otherwise, the tests below must fail for the given solution in
 // both debug and release builds.

@@ -180,7 +180,10 @@ export fn verify_hash() -> Bytes32 {{
 "
     );
 
-    let today = CompilerOptions::default();
+    let today = CompilerOptions {
+        operand_limits: false,
+        ..CompilerOptions::default()
+    };
     let operand_limits = CompilerOptions {
         operand_limits: true,
         ..today

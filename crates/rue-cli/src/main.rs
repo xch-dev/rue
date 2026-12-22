@@ -103,12 +103,14 @@ pub struct TestArgs {
 pub struct TargetArgs {
     /// Target CLVM with the `LIMITS` flag that mainnet enforces until hard fork 2, which rejects
     /// some long operands of `*`, `/`, `%`, `divmod`, `modpow`, `g1_multiply` and `g2_multiply`.
-    /// This is the same as `operand_limits = true` in `Rue.toml`, and turns it on if it's off there
+    /// This is the default, except with hard fork 2, which it can't be combined with. It's the same
+    /// as `operand_limits = true` in `Rue.toml`, and turns it on if it's off there
     #[clap(long)]
     operand_limits: bool,
     /// Target mainnet as it will be after hard fork 2, which allows `modpow`, `keccak256` and
-    /// `sha256tree`, and uses the new cost model. This is the same as `hard_fork_2 = true` in
-    /// `Rue.toml`, and turns it on if it's off there
+    /// `sha256tree`, uses the new cost model, and removes `LIMITS`. This is the same as
+    /// `hard_fork_2 = true` in `Rue.toml`, and turns it on if it's off there. It turns
+    /// `operand_limits` off, unless `--operand-limits` is passed too, which is an error
     #[clap(long)]
     hard_fork_2: bool,
 }
@@ -116,8 +118,15 @@ pub struct TargetArgs {
 impl TargetArgs {
     /// Applies the flags to the options, and returns an error if they set options that conflict.
     fn apply(self, options: &mut CompilerOptions) -> Result<()> {
-        options.operand_limits |= self.operand_limits;
-        options.hard_fork_2 |= self.hard_fork_2;
+        if self.hard_fork_2 {
+            // Hard fork 2 removes `LIMITS`, so this replaces the default of `operand_limits`, or
+            // what `Rue.toml` sets it to
+            options.hard_fork_2 = true;
+            options.operand_limits = self.operand_limits;
+        } else {
+            options.operand_limits |= self.operand_limits;
+        }
+
         Ok(options.check_target()?)
     }
 }
@@ -1864,18 +1873,19 @@ mod tests {
         // `%` limits its dividend to 256 bytes with `LIMITS`, and `logand` doesn't
         let solution = format!("(0x01{})", "00".repeat(299));
 
-        for program in ["(% 2 (q . 2))", "(logand 2 (q . 1))"] {
-            assert_eq!(run_debug(&[program, &solution]).unwrap(), "()");
+        // Outside of a project, `operand_limits` is on by default, and the flag changes nothing
+        for flag in [None, Some("--operand-limits")] {
+            let run = |program: &str| {
+                let mut args = vec![program, solution.as_str()];
+                args.extend(flag);
+                run_debug(&args)
+            };
+            let error = run("(% 2 (q . 2))").unwrap_err();
+            assert!(error.contains("mod"), "{error}");
+            assert_eq!(run("(logand 2 (q . 1))").unwrap(), "()");
         }
 
-        let error = run_debug(&["(% 2 (q . 2))", &solution, "--operand-limits"]).unwrap_err();
-        assert!(error.contains("mod"), "{error}");
-        assert_eq!(
-            run_debug(&["(logand 2 (q . 1))", &solution, "--operand-limits"]).unwrap(),
-            "()"
-        );
-
-        // In a project with `operand_limits` on, it's used without the flag
+        // In a project, `Rue.toml` can turn it off
         let project = TempProject::new("debug-operand-limits", "fn main() -> Int {\n    1\n}\n");
         let parse = |args: &[&str]| {
             let Ok(Command::Debug(args)) =
@@ -1892,7 +1902,8 @@ mod tests {
         // The project is found from any directory inside it, and the flag still turns `LIMITS` on
         // when the project leaves it off
         for (manifest, flag, fails) in [
-            ("[compiler]\n", false, false),
+            ("[compiler]\n", false, true),
+            ("[compiler]\noperand_limits = false\n", false, false),
             ("[compiler]\noperand_limits = false\n", true, true),
             ("[compiler]\noperand_limits = true\n", false, true),
         ] {
@@ -2085,7 +2096,7 @@ mod tests {
         let mut options = CompilerOptions::default();
         assert!(args.target.apply(&mut options).is_err());
 
-        // A flag combines with the option set elsewhere, such as in `Rue.toml`
+        // `--hard-fork-2` turns `operand_limits` off, whether it's on by default or in `Rue.toml`
         let Ok(Command::Test(args)) = Command::try_parse_from(["rue", "test", "--hard-fork-2"])
         else {
             panic!("expected test command");
@@ -2095,8 +2106,15 @@ mod tests {
         args.target.apply(&mut options).unwrap();
         assert!(options.hard_fork_2 && !options.operand_limits);
 
+        // `--operand-limits` combines with `hard_fork_2` set elsewhere, such as in `Rue.toml`
+        let Ok(Command::Test(args)) = Command::try_parse_from(["rue", "test", "--operand-limits"])
+        else {
+            panic!("expected test command");
+        };
+
         options = CompilerOptions {
-            operand_limits: true,
+            operand_limits: false,
+            hard_fork_2: true,
             ..CompilerOptions::default()
         };
         assert!(args.target.apply(&mut options).is_err());
@@ -2139,11 +2157,13 @@ mod tests {
             }
         }
 
-        // The flag turns the option on for `rue build` and `rue test`
+        // It's on by default, and the flag turns it on for `rue build` and `rue test` if
+        // `Rue.toml` turns it off
         let mut project = rue_options::find_project(&project.path, true)
             .unwrap()
             .unwrap();
-        assert!(!project.options.operand_limits);
+        assert!(project.options.operand_limits);
+        project.options.operand_limits = false;
         let Ok(Command::Build(args)) =
             Command::try_parse_from(["rue", "build", "--operand-limits"])
         else {

@@ -1,3 +1,4 @@
+operand_limits: false
 tests:
 - name: left_shift_long_constant
   program: (a (q 2 (i 11 (q . 2) ()) 1) (c (ash 2 (q . 0x0000000001)) 1))
@@ -73,32 +74,32 @@ tests:
   total_cost: 360329
 diagnostics:
 - |-
-  `0x0000000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:10:24
+  `0x0000000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:15:24
     help: Write the number `1` instead
 - |-
-  `0x0000000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:19:24
+  `0x0000000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:24:24
     help: Write the number `1` instead
 - |-
-  `0x0000000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:28:25
+  `0x0000000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:33:25
     help: Write the number `1` instead
 - |-
-  `0x0000000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:37:32
+  `0x0000000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:42:32
     help: Write the number `1` instead
 - |-
-  `0x0000000000` has a leading zero byte, so it isn't equal to the `Int` `0`, since integers are compared by their bytes at keep_checks_shift.rue:46:24
+  `0x0000000000` has a leading zero byte, so it isn't equal to the `Int` `0`, since integers are compared by their bytes at keep_checks_shift.rue:51:24
     help: Write the number `0` instead
 - |-
-  `0x0001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:55:24
+  `0x0001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:60:24
     help: Write the number `1` instead
 - |-
-  `0x00000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:64:24
+  `0x00000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:69:24
     help: Write the number `1` instead
 - |-
-  `0xffffffff` is the negative number `-1` as an `Int`, since integers are signed at keep_checks_shift.rue:73:24
+  `0xffffffff` is the negative number `-1` as an `Int`, since integers are signed at keep_checks_shift.rue:78:24
     help: Write the number `4294967295` instead
 - |-
-  `0x0000000000` has a leading zero byte, so it isn't equal to the `Int` `0`, since integers are compared by their bytes at keep_checks_shift.rue:86:24
+  `0x0000000000` has a leading zero byte, so it isn't equal to the `Int` `0`, since integers are compared by their bytes at keep_checks_shift.rue:91:24
     help: Write the number `0` instead
 - |-
-  `0x0000000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:95:24
+  `0x0000000001` has a leading zero byte, so it isn't equal to the `Int` `1`, since integers are compared by their bytes at keep_checks_shift.rue:100:24
     help: Write the number `1` instead

@@ -72,13 +72,10 @@ pub fn find_project(path: &Path, debug: bool) -> Result<Option<Project>, Error> 
             options.std = false;
         }
 
-        if let Some(operand_limits) = manifest.compiler.operand_limits {
-            options.operand_limits = operand_limits;
-        }
-
-        if let Some(hard_fork_2) = manifest.compiler.hard_fork_2 {
-            options.hard_fork_2 = hard_fork_2;
-        }
+        options.set_target(
+            manifest.compiler.operand_limits,
+            manifest.compiler.hard_fork_2.unwrap_or(options.hard_fork_2),
+        );
 
         let problems = manifest.apply_lints(&mut options.lints);
 
@@ -290,9 +287,24 @@ mod tests {
         let dir = TempDir::new();
         dir.write("Rue.toml", "[compiler]\n");
 
+        // It's on by default, but not with hard fork 2, which removes `LIMITS`
         for debug in [false, true] {
-            assert!(!find(dir.path(), debug).options.operand_limits);
+            assert!(find(dir.path(), debug).options.operand_limits);
         }
+
+        dir.write("Rue.toml", "[compiler]\nhard_fork_2 = true\n");
+
+        for debug in [false, true] {
+            let options = find(dir.path(), debug).options;
+            assert!(!options.operand_limits);
+            assert!(options.check_target().is_ok());
+        }
+
+        dir.write(
+            "Rue.toml",
+            "[compiler]\nhard_fork_2 = true\noperand_limits = true\n",
+        );
+        assert!(find(dir.path(), false).options.check_target().is_err());
 
         dir.write("Rue.toml", "[compiler]\noperand_limits = true\n");
 

@@ -1,3 +1,7 @@
+// Compiled without `operand_limits` (see `inline_known_lambdas.yaml`), so a product or quotient
+// can't fail for a long operand, and the optimizations these tests cover apply to it. With
+// `operand_limits`, which is the default, it's kept where it's written.
+
 // A call to a lambda that's known where it's called is inlined, rather than building the closure
 // and running it.
 

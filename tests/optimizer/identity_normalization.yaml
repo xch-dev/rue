@@ -1,3 +1,4 @@
+operand_limits: false
 tests:
 - name: mul_one
   program: (= (* 2) (q . 1))
