@@ -15,7 +15,7 @@ const MAX_IMPLIED_GUARD_SIZE: usize = 256;
 /// an atom.
 ///
 /// The nodes that are rebuilt around a dropped check keep the tags of the nodes they replace.
-pub(super) fn drop_implied_guards(
+pub fn drop_implied_guards(
     arena: &mut Arena<Lir>,
     lir: LirId,
     tags: &mut Option<&mut DebugTags>,
@@ -70,7 +70,8 @@ fn inherit(tags: &mut Option<&mut DebugTags>, from: LirId, to: LirId) {
 /// other than nil fails the same way, since the check passes for it and reading into the atom
 /// fails. A check that's `all` of several, as checks in a row are merged into (see
 /// `merge_checks`), drops the ones that are implied, since `B` is still only reached if the rest
-/// pass. Evaluating `x` can fail, but only where `B` would, since it evaluates `x` as well.
+/// pass. Evaluating `x` can fail too, but then `B` fails as well: every way through it evaluates
+/// `x`, reads a path below it, or raises.
 ///
 /// This changes which failure is raised, but not whether the program fails, and a release build
 /// has nothing to tell one failure from another: CLVM has no side effects, and the cost of a spend

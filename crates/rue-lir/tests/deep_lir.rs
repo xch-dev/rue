@@ -199,8 +199,8 @@ fn deeply_nested_checks() {
         const READ_DEPTH: usize = 200;
 
         let mut arena = Arena::new();
-        let checked = arena.alloc(Lir::Path(2u8.into()));
-        let read = arena.alloc(Lir::Path(4u8.into()));
+        let checked = path(&mut arena, 2);
+        let read = path(&mut arena, 4);
         let raise = arena.alloc(Lir::Raise(vec![]));
         let mut lir = nil(&mut arena);
 

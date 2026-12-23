@@ -1571,6 +1571,10 @@ fn test_guard_that_is_not_implied_is_kept() {
         LIST_ENVS,
         expect!["(a (i 2 (q 8) (q . 4)) 1)"],
     );
+
+    // The optimizer flips that `if`, but the check is kept even if it isn't flipped
+    let kept = drop_implied_guards(&mut arena, lir, &mut None);
+    assert_eq!(kept, lir);
 }
 
 #[test]
@@ -1611,6 +1615,17 @@ fn test_implied_checks_of_all_are_dropped() {
             "((1) 2 ())",
             "(5 2 3)",
         ],
+        expect!["(a (i (all 5 23) (q . 4) (q 8)) 1)"],
+    );
+
+    // The last one
+    let third = arena.alloc(Lir::If(listp, first, fail, false));
+    let second = arena.alloc(Lir::If(w, third, fail, false));
+    let lir = arena.alloc(Lir::If(y, second, fail, false));
+    check(
+        &mut arena,
+        lir,
+        &["((1) 2 3)", "(() 2 3)", "((1) () 3)", "((1) 2 ())"],
         expect!["(a (i (all 5 23) (q . 4) (q 8)) 1)"],
     );
 
@@ -1750,7 +1765,12 @@ fn generate_checked(arena: &mut Arena<Lir>, rng: &mut Rng, depth: u32) -> LirId 
                 check
             };
             let then = if rng.below(2) == 0 {
-                let read = arena.alloc(rng.pick(&[Lir::First, Lir::Rest])(a));
+                let read = if rng.below(2) == 0 {
+                    Lir::First(a)
+                } else {
+                    Lir::Rest(a)
+                };
+                let read = arena.alloc(read);
                 match rng.below(3) {
                     0 => read,
                     1 => arena.alloc(Lir::Cons(b, read)),
