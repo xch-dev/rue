@@ -2,7 +2,7 @@
 
 The ECDSA test vectors for P-384 (secp384r1) of [Project Wycheproof](https://github.com/C2SP/wycheproof),
 copied from `testvectors_v1` at revision `c0cfeee0654850a5f407628a00381e6e685227cd` without
-changes, under the Apache-2.0 license in `LICENSE`. `tests/p384.rs` runs `std::p384::verify`
+changes, under the Apache-2.0 license in `LICENSE`. `tests/p384.rs` runs `std::p384::p384_verify`
 against every one of them.
 
 | File | Hash | Signature encoding |
