@@ -1231,7 +1231,7 @@ impl<'c, 'a, 'i> Analysis<'c, 'a, 'i> {
             Hir::Guard(guard) => {
                 let checks_length = self.cx.known_atom_length(guard.ty).is_some()
                     && guard.value_uses() > 0
-                    && check_has_length(&guard.runtime_check());
+                    && check_has_length(&guard.runtime_check().check);
 
                 if checks_length {
                     self.flow(guard.value, false)
@@ -1529,12 +1529,16 @@ fn flatten_concat(db: &rue_hir::Database, hir: HirId, operands: &mut Vec<HirId>)
 }
 
 /// Whether a guard's runtime check rejects every atom of the wrong length, on every way it can
-/// pass.
+/// pass. A shared part is the check it shares. A call to a helper of the check's plan isn't
+/// followed, since the helper isn't part of the check, so it doesn't count, which can only report
+/// a value as unchecked.
 fn check_has_length(check: &Check) -> bool {
     match check {
         Check::Atom(_) | Check::Impossible => true,
         Check::And(checks) => checks.iter().any(check_has_length),
         Check::Or(checks) => checks.iter().all(check_has_length),
+        Check::Shared(shared) => check_has_length(shared.check()),
+        Check::Helper(_) => false,
         Check::None | Check::IsAtom { .. } | Check::IsPair { .. } | Check::Pair(..) => false,
     }
 }
@@ -1570,4 +1574,64 @@ fn translate_flow(flow: &Flow, translate: &impl Fn(&Origin) -> Flow) -> Flow {
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use rue_hir::Database;
+    use rue_types::{Atom, AtomRestriction, AtomSemantic, BuiltinTypes, Check, Pair, Type, Union};
+
+    use super::check_has_length;
+
+    /// The first part of the check that matches, not going into shared parts.
+    fn find(check: &Check, matches: fn(&Check) -> bool) -> Option<&Check> {
+        if matches(check) {
+            return Some(check);
+        }
+
+        check.children().find_map(|child| find(child, matches))
+    }
+
+    #[test]
+    fn shared_and_helper_checks() {
+        let mut db = Database::new();
+        let builtins = BuiltinTypes::new(db.types_mut());
+
+        // A pair of the same union of 32 byte values, whose check is large enough to be shared,
+        // and is used twice, so it becomes a helper
+        let values = (0..8u8)
+            .map(|value| {
+                db.alloc_type(Type::Atom(Atom::new(
+                    AtomSemantic::Bytes,
+                    Some(AtomRestriction::Value(Cow::Owned(vec![value; 32]))),
+                )))
+            })
+            .collect();
+        let hashes = db.alloc_type(Type::Union(Union::new(values)));
+        let pair = db.alloc_type(Type::Pair(Pair::new(hashes, hashes)));
+
+        let check = rue_types::check(db.types_mut(), &builtins, builtins.permissive_any, pair)
+            .expect("the check fits");
+
+        // A shared part is the check it shares, which rejects atoms of other lengths
+        let shared = find(&check, |check| matches!(check, Check::Shared(_)))
+            .expect("the repeated part is shared");
+        let Check::Shared(inner) = shared else {
+            unreachable!();
+        };
+        assert!(check_has_length(inner.check()));
+        assert!(check_has_length(shared));
+
+        // A call to a helper isn't followed, even though the helper checks the length
+        let plan = check.plan();
+        let helper = find(&plan.check, |check| matches!(check, Check::Helper(_)))
+            .expect("the shared part is a helper");
+        let Check::Helper(index) = helper else {
+            unreachable!();
+        };
+        assert!(check_has_length(&plan.helpers[*index]));
+        assert!(!check_has_length(helper));
+    }
 }
