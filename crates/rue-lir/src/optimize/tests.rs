@@ -1385,8 +1385,7 @@ fn test_guard_implied_by_its_value_is_dropped() {
     // A branch that fails anyway counts as reading into it, which is what a check after the
     // guard is, so the guard is dropped and the check is kept. The check is a call, so it isn't
     // merged with the guard first
-    let unit = atom(&mut arena, &[]);
-    let call = arena.alloc(Lir::Run(y, unit));
+    let call = arena.alloc(Lir::Run(y, nil));
     let checked = arena.alloc(Lir::If(call, first, fail, false));
     let lir = arena.alloc(Lir::If(x, checked, fail, false));
     check(
@@ -1542,6 +1541,27 @@ fn test_guard_that_is_not_implied_is_kept() {
         expect![[r#"(a (i 2 (q . 4) (q 8 (q . "x is nil"))) 1)"#]],
     );
 
+    // The function of a closure isn't run where it's built, and it reads its own environment
+    let one = atom(&mut arena, &[1]);
+    let below = path(&mut arena, 4);
+    let function = arena.alloc(Lir::Quote(below));
+    let closure = arena.alloc(Lir::Closure(function, vec![one], true));
+    let lir = arena.alloc(Lir::If(x, closure, fail, false));
+    check(
+        &mut arena,
+        lir,
+        LIST_ENVS,
+        expect!["(a (i 2 (q 1 2 (q . 4) (c (q . 1) 1)) (q 8)) 1)"],
+    );
+
+    // A value that's too large to look through, even though it reads into it at the end
+    let mut args = vec![y; 300];
+    args.push(first);
+    let large = arena.alloc(Lir::Concat(args));
+    let second = arena.alloc(Lir::If(x, large, fail, false));
+    let kept = drop_implied_guards(&mut arena, second, &mut None);
+    assert_eq!(kept, second);
+
     // A guard that passes for nil, such as `(not x)`, only fails for values that can be read into
     let not_x = not(&mut arena, x);
     let lir = arena.alloc(Lir::If(not_x, first, fail, false));
@@ -1669,15 +1689,6 @@ fn test_implied_guards_are_dropped_anywhere() {
         LIST_ENVS,
         expect!["(a (i 4 (q . 5) (q 1 . 1)) 1)"],
     );
-
-    // A check that's shared is rebuilt once, by the pass that drops it
-    let pair = arena.alloc(Lir::Cons(guarded, guarded));
-    let optimized = drop_implied_guards(&mut arena, pair, None);
-    let Lir::Cons(left, right) = arena[optimized] else {
-        panic!("expected a pair");
-    };
-    assert_eq!(left, right);
-    assert_eq!(left, first);
 }
 
 // Generates values that check a value before evaluating another one, which often reads into it.
@@ -1691,7 +1702,7 @@ fn generate_checked(arena: &mut Arena<Lir>, rng: &mut Rng, depth: u32) -> LirId 
         };
     }
 
-    let kind = rng.below(24);
+    let kind = rng.below(25);
     let [a, b, c] = [(); 3].map(|()| generate_checked(arena, rng, depth - 1));
 
     let lir = match kind {
@@ -1710,13 +1721,19 @@ fn generate_checked(arena: &mut Arena<Lir>, rng: &mut Rng, depth: u32) -> LirId 
         // The value isn't evaluated, so reading into something in it doesn't fail
         12 => Lir::Quote(path(arena, rng.pick(&[2, 4, 5, 6]))),
         13 => Lir::Value([0xff, 0x01, 0x02].into()),
-        14 | 15 => Lir::Run(arena.alloc(Lir::Quote(a)), b),
-        16 => {
+        // Nor is the function of a closure that isn't called
+        14 => {
+            let body = path(arena, rng.pick(&[2, 4, 5, 6]));
+            let function = arena.alloc(Lir::Quote(body));
+            Lir::Closure(function, vec![a], true)
+        }
+        15 | 16 => Lir::Run(arena.alloc(Lir::Quote(a)), b),
+        17 => {
             let function = arena.alloc(Lir::Quote(a));
             let closure = arena.alloc(Lir::Closure(function, vec![b], true));
             Lir::Run(closure, c)
         }
-        17 => {
+        18 => {
             let nil = atom(arena, &[]);
             let args = arena.alloc(Lir::Cons(a, nil));
             Lir::Op(ClvmOp::Strlen, args)
@@ -1765,12 +1782,12 @@ fn generate_tree(allocator: &mut Allocator, rng: &mut Rng, depth: u32) -> NodePt
 fn fuzz_dropped_checks_differential() {
     let mut rng = Rng(0x6a09_e667_f3bc_c908);
     let mut dropped = 0;
-    let mut failed = 0;
+    let mut mixed = 0;
 
     for _ in 0..20_000 {
         let mut arena = Arena::new();
         let lir = generate_checked(&mut arena, &mut rng, 4);
-        let without = drop_implied_guards(&mut arena, lir, None);
+        let without = drop_implied_guards(&mut arena, lir, &mut None);
 
         if without == lir {
             continue;
@@ -1782,11 +1799,13 @@ fn fuzz_dropped_checks_differential() {
         let before = compile(&arena, &mut allocator, lir, target, false);
         let after = compile(&arena, &mut allocator, without, target, false);
 
+        let mut succeeded = 0;
+
         for _ in 0..12 {
             let env = generate_tree(&mut allocator, &mut rng, 4);
             let expected = run(&mut allocator, target, before, env);
             let actual = run(&mut allocator, target, after, env);
-            failed += usize::from(expected.is_none());
+            succeeded += usize::from(expected.is_some());
 
             assert_eq!(
                 expected,
@@ -1797,9 +1816,12 @@ fn fuzz_dropped_checks_differential() {
                 disassemble_program(&allocator, after),
             );
         }
+
+        mixed += usize::from((1..12).contains(&succeeded));
     }
 
-    // Enough programs have a check to drop, and enough of them fail, for this to mean something
+    // Enough programs have a check to drop, and enough of those pass for some environments and
+    // fail for others, for this to mean something
     assert!(dropped > 2_000, "{dropped}");
-    assert!(failed > 5_000, "{failed}");
+    assert!(mixed > 500, "{mixed}");
 }

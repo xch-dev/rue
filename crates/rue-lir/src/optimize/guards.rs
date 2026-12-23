@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use id_arena::Arena;
 
 use crate::{DebugTags, Lir, LirId, is_below, optimize::same_value, stack::grow_stack};
@@ -20,65 +18,48 @@ const MAX_IMPLIED_GUARD_SIZE: usize = 256;
 pub(super) fn drop_implied_guards(
     arena: &mut Arena<Lir>,
     lir: LirId,
-    tags: Option<&mut DebugTags>,
+    tags: &mut Option<&mut DebugTags>,
 ) -> LirId {
-    let mut pass = Pass {
-        rebuilt: HashMap::new(),
-        tags,
-    };
-    pass.visit(arena, lir)
+    let result = grow_stack(|| drop_implied_guards_step(arena, lir, tags));
+    inherit(tags, lir, result);
+    result
 }
 
-struct Pass<'a> {
-    /// What each node that's been visited became, since a node can be shared.
-    rebuilt: HashMap<LirId, LirId>,
-    tags: Option<&'a mut DebugTags>,
+fn drop_implied_guards_step(
+    arena: &mut Arena<Lir>,
+    lir: LirId,
+    tags: &mut Option<&mut DebugTags>,
+) -> LirId {
+    let mut changed = false;
+    let mut node = arena[lir].clone().map_children(|child| {
+        let rebuilt = drop_implied_guards(arena, child, tags);
+        changed |= rebuilt != child;
+        rebuilt
+    });
+
+    // An inline `if` evaluates the raise either way, so its check can't be dropped
+    if let Lir::If(condition, then, otherwise, false) = &mut node
+        && matches!(&arena[*otherwise], Lir::Raise(args) if args.is_empty())
+    {
+        let Some(rest) = remaining_check(arena, *condition, *then) else {
+            return *then;
+        };
+
+        if rest != *condition {
+            inherit(tags, *condition, rest);
+            *condition = rest;
+            changed = true;
+        }
+    }
+
+    if changed { arena.alloc(node) } else { lir }
 }
 
-impl Pass<'_> {
-    fn visit(&mut self, arena: &mut Arena<Lir>, lir: LirId) -> LirId {
-        if let Some(&rebuilt) = self.rebuilt.get(&lir) {
-            return rebuilt;
-        }
-
-        let result = grow_stack(|| self.visit_step(arena, lir));
-        self.rebuilt.insert(lir, result);
-        self.inherit(lir, result);
-        result
-    }
-
-    fn inherit(&mut self, from: LirId, to: LirId) {
-        if from != to
-            && let Some(tags) = self.tags.as_deref_mut()
-        {
-            tags.inherit(from, to);
-        }
-    }
-
-    fn visit_step(&mut self, arena: &mut Arena<Lir>, lir: LirId) -> LirId {
-        let mut changed = false;
-        let mut node = arena[lir].clone().map_children(|child| {
-            let rebuilt = self.visit(arena, child);
-            changed |= rebuilt != child;
-            rebuilt
-        });
-
-        // An inline `if` evaluates the raise either way, so its check can't be dropped
-        if let Lir::If(condition, then, otherwise, false) = &mut node
-            && matches!(&arena[*otherwise], Lir::Raise(args) if args.is_empty())
-        {
-            let Some(rest) = remaining_check(arena, *condition, *then) else {
-                return *then;
-            };
-
-            if rest != *condition {
-                self.inherit(*condition, rest);
-                *condition = rest;
-                changed = true;
-            }
-        }
-
-        if changed { arena.alloc(node) } else { lir }
+fn inherit(tags: &mut Option<&mut DebugTags>, from: LirId, to: LirId) {
+    if from != to
+        && let Some(tags) = tags
+    {
+        tags.inherit(from, to);
     }
 }
 
@@ -95,7 +76,7 @@ impl Pass<'_> {
 /// has nothing to tell one failure from another: CLVM has no side effects, and the cost of a spend
 /// that fails doesn't matter. The raise of a debug build has a message, so it's kept there.
 fn remaining_check(arena: &mut Arena<Lir>, condition: LirId, then: LirId) -> Option<LirId> {
-    let implied = |arena: &Arena<Lir>, check: LirId| {
+    let implied = |check: LirId| {
         let guarded = match arena[check] {
             Lir::Listp(value) => value,
             _ => check,
@@ -105,23 +86,20 @@ fn remaining_check(arena: &mut Arena<Lir>, condition: LirId, then: LirId) -> Opt
         fails_on_atom(arena, then, guarded, &mut budget)
     };
 
-    let checks = match &arena[condition] {
+    let mut checks = match &arena[condition] {
         Lir::All(checks) => checks.clone(),
         _ => vec![condition],
     };
 
-    let rest: Vec<LirId> = checks
-        .iter()
-        .copied()
-        .filter(|&check| !implied(arena, check))
-        .collect();
+    let count = checks.len();
+    checks.retain(|&check| !implied(check));
 
-    match rest.as_slice() {
+    match checks.as_slice() {
+        _ if checks.len() == count => Some(condition),
         [] => None,
-        _ if rest.len() == checks.len() => Some(condition),
         // `all` of one value has its truthiness, which is all that an `if` looks at
         [only] => Some(*only),
-        _ => Some(arena.alloc(Lir::All(rest))),
+        _ => Some(arena.alloc(Lir::All(checks))),
     }
 }
 
@@ -137,8 +115,7 @@ fn fails_on_atom(arena: &Arena<Lir>, value: LirId, guarded: LirId, budget: &mut 
     };
     *budget = rest;
 
-    // The budget bounds how deep this goes
-    let mut fails = |value: LirId| fails_on_atom(arena, value, guarded, budget);
+    let mut fails = |value: LirId| grow_stack(|| fails_on_atom(arena, value, guarded, budget));
 
     match &arena[value] {
         Lir::Path(path) => matches!(&arena[guarded], Lir::Path(guarded) if is_below(path, guarded)),

@@ -28,7 +28,7 @@ use crate::{ClvmTarget, DebugTags, Lir, LirId, SpanScopes, stack::grow_stack};
 /// the other rewrites rely on those checks being there.
 pub fn optimize(arena: &mut Arena<Lir>, lir: LirId, target: ClvmTarget) -> LirId {
     let optimized = optimize_node(arena, lir, target, &mut None);
-    drop_implied_guards(arena, optimized, None)
+    drop_implied_guards(arena, optimized, &mut None)
 }
 
 /// Optimizes the LIR like [`optimize`], and carries its tags over to the optimized LIR. A node
@@ -48,7 +48,7 @@ pub fn optimize_with_tags(
     };
     let result = optimize_node(arena, lir, target, &mut Some(&mut trace));
     trace.scopes.apply(arena, start, &mut trace.tags.spans);
-    drop_implied_guards(arena, result, Some(tags))
+    drop_implied_guards(arena, result, &mut Some(tags))
 }
 
 /// What the optimizer keeps track of to carry tags over to the nodes it generates.

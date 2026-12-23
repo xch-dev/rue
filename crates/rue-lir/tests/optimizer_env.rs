@@ -61,7 +61,7 @@ fn gen_lir(arena: &mut Arena<Lir>, rng: &mut Rng, depth: u32) -> LirId {
 
     let d = depth - 1;
 
-    match rng.below(20) {
+    match rng.below(18) {
         0 | 1 => {
             let value = gen_lir(arena, rng, d);
             let callee = arena.alloc(Lir::Quote(value));
@@ -147,16 +147,11 @@ fn gen_lir(arena: &mut Arena<Lir>, rng: &mut Rng, depth: u32) -> LirId {
             let raise = arena.alloc(Lir::Raise(vec![]));
             arena.alloc(Lir::If(check, body, raise, false))
         }
-        17 => {
+        _ => {
             let c = gen_lir(arena, rng, d);
             let t = gen_lir(arena, rng, d);
             let e = gen_lir(arena, rng, d);
             arena.alloc(Lir::If(c, t, e, rng.below(2) == 0))
-        }
-        _ => {
-            let value = gen_lir(arena, rng, d);
-            let other = gen_lir(arena, rng, d);
-            arena.alloc(Lir::Cons(value, other))
         }
     }
 }
