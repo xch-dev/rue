@@ -40,10 +40,16 @@
 // a dividend of `%` until hard fork 2.
 
 /// The prime of the field that the coordinates are in.
-export const P: Int = 0x00fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff as Int;
+export const P384_PRIME: Int = P;
 
 /// The order of the generator, which is prime, and is the order of the whole group.
-export const N: Int = 0x00ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973 as Int;
+export const P384_ORDER: Int = N;
+
+/// `P384_PRIME`, named P as in the formulas.
+const P: Int = 0x00fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff as Int;
+
+/// `P384_ORDER`, named N as in the formulas.
+const N: Int = 0x00ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973 as Int;
 
 /// The constant of the curve y^2 = x^3 - 3x + B.
 const B: Int = 0x00b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef as Int;
@@ -55,17 +61,17 @@ const TWO_192: Int = 0x01000000000000000000000000000000000000000000000000 as Int
 /// types here start with P384, like the built-in `K1PublicKey` and `R1PublicKey`, so that they
 /// don't shadow other types when they're imported.
 export struct P384PublicKey {
-    /// The x coordinate, from 0 to P - 1.
+    /// The x coordinate, from 0 to `P384_PRIME` - 1.
     x: Int,
-    /// The y coordinate, from 0 to P - 1.
+    /// The y coordinate, from 0 to `P384_PRIME` - 1.
     y: Int,
 }
 
 /// An ECDSA signature on P-384.
 export struct P384Signature {
-    /// The x coordinate of the point R modulo N, from 1 to N - 1.
+    /// The x coordinate of the point R modulo `P384_ORDER`, from 1 to `P384_ORDER` - 1.
     r: Int,
-    /// From 1 to N - 1.
+    /// From 1 to `P384_ORDER` - 1.
     s: Int,
 }
 
@@ -73,14 +79,15 @@ export struct P384Signature {
 /// anything. It can be computed from the signature, the hash and the public key alone, and a wrong
 /// hint makes `p384_verify` return false, never true.
 export struct P384Hint {
-    /// Any number from 1 to N - 1, which the equation that's checked is multiplied by. Any of them
-    /// gives the same answer, and the cost is lowest when t * r and t * s modulo N are both about
-    /// 192 bits long, in absolute value.
+    /// Any number t from 1 to `P384_ORDER` - 1, which the equation that's checked is multiplied
+    /// by. Any of them gives the same answer, and the cost is lowest when t * r and t * s modulo
+    /// `P384_ORDER` are both about 192 bits long, in absolute value.
     multiplier: Int,
     /// The y coordinate of the point R = (e / s) G + (r / s) Q.
     y: Int,
-    /// Whether the x coordinate of R is r + N, rather than r. The x coordinate is below P, which is
-    /// larger than N, so this can happen, but only for about one signature in 2^194.
+    /// Whether the x coordinate of R is r + `P384_ORDER`, rather than r. The x coordinate is below
+    /// `P384_PRIME`, which is larger than `P384_ORDER`, so this can happen, but only for about one
+    /// signature in 2^194.
     x_is_r_plus_n: Bool,
 }
 

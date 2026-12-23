@@ -552,6 +552,11 @@ fn constants() {
     ]);
     assert_eq!(constants, expected);
 
+    // The exported names are the same values as P and N.
+    let source = include_str!("../../rue-compiler/src/std/p384.rue");
+    assert!(source.contains("export const P384_PRIME: Int = P;"));
+    assert!(source.contains("export const P384_ORDER: Int = N;"));
+
     // G is a point of the curve of order N.
     assert!(is_on_curve(&G));
     assert_eq!(multiply(&(n() - 1), &G), negate(&G));

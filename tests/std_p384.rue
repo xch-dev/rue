@@ -1,7 +1,7 @@
 // `std::p384::p384_verify`, which `crates/rue-tests/tests/p384.rs` tests in depth. The main program is
 // the verifier alone, and its solution is the valid signature below, so that the snapshot records
 // what a verification costs.
-import std::p384::{N, P, P384Hint, P384PublicKey, P384Signature, p384_verify};
+import std::p384::{P384Hint, P384PublicKey, P384Signature, P384_ORDER, P384_PRIME, p384_verify};
 
 fn main(public_key: P384PublicKey, hash: Bytes, signature: P384Signature, hint: P384Hint) -> Bool {
     p384_verify(public_key, hash, signature, hint)
@@ -44,7 +44,7 @@ test fn refuses_another_hash() {
 }
 
 test fn refuses_another_key() {
-    let key = P384PublicKey { x: KEY.x, y: P - KEY.y };
+    let key = P384PublicKey { x: KEY.x, y: P384_PRIME - KEY.y };
     assert !p384_verify(
         runtime(key),
         runtime(sha256("hello rue")),
@@ -54,7 +54,11 @@ test fn refuses_another_key() {
 }
 
 test fn refuses_a_wrong_hint() {
-    let other_y = P384Hint { multiplier: HINT.multiplier, y: P - HINT.y, x_is_r_plus_n: false };
+    let other_y = P384Hint {
+        multiplier: HINT.multiplier,
+        y: P384_PRIME - HINT.y,
+        x_is_r_plus_n: false,
+    };
     let r_plus_n = P384Hint { multiplier: HINT.multiplier, y: HINT.y, x_is_r_plus_n: true };
     let zero = P384Hint { multiplier: 0, y: HINT.y, x_is_r_plus_n: false };
     let hash = sha256("hello rue");
@@ -65,15 +69,15 @@ test fn refuses_a_wrong_hint() {
 
 test fn refuses_scalars_out_of_range() {
     let hash = sha256("hello rue");
-    let s_plus_n = P384Signature { r: SIGNATURE.r, s: SIGNATURE.s + N };
-    let r_plus_n = P384Signature { r: SIGNATURE.r + N, s: SIGNATURE.s };
+    let s_plus_n = P384Signature { r: SIGNATURE.r, s: SIGNATURE.s + P384_ORDER };
+    let r_plus_n = P384Signature { r: SIGNATURE.r + P384_ORDER, s: SIGNATURE.s };
     let zero = P384Signature { r: 0, s: SIGNATURE.s };
     assert !p384_verify(runtime(KEY), runtime(hash), runtime(s_plus_n), runtime(HINT));
     assert !p384_verify(runtime(KEY), runtime(hash), runtime(r_plus_n), runtime(HINT));
     assert !p384_verify(runtime(KEY), runtime(hash), runtime(zero), runtime(HINT));
 
-    // With the flag, the x of R would be r again, but r - N isn't a scalar.
-    let r_minus_n = P384Signature { r: SIGNATURE.r - N, s: SIGNATURE.s };
+    // With the flag, the x of R would be r again, but r - P384_ORDER isn't a scalar.
+    let r_minus_n = P384Signature { r: SIGNATURE.r - P384_ORDER, s: SIGNATURE.s };
     let flagged = P384Hint { multiplier: HINT.multiplier, y: HINT.y, x_is_r_plus_n: true };
     assert !p384_verify(runtime(KEY), runtime(hash), runtime(r_minus_n), runtime(flagged));
 }
