@@ -82,10 +82,6 @@ pub(crate) struct Checkpoint {
 pub struct Compiler {
     options: CompilerOptions,
     source: Source,
-    /// The main file of the tree being compiled: the file itself for a single file, or `main.rue`
-    /// at the top of a project's entrypoint directory. Only its exports are entrypoints whose
-    /// parameters can be marked `#[curried]`.
-    main_file: Option<SourceKind>,
     diagnostics: Vec<Diagnostic>,
     db: Database,
     syntax_map: SyntaxMap,
@@ -389,7 +385,6 @@ impl Compiler {
         let mut ctx = Self {
             options,
             source: Source::new(Arc::from(""), SourceKind::Std("<placeholder>".to_string())),
-            main_file: None,
             diagnostics: Vec::new(),
             db,
             syntax_map: SyntaxMap::new(),
@@ -458,15 +453,6 @@ impl Compiler {
 
     pub fn source(&self) -> &Source {
         &self.source
-    }
-
-    /// The kind of the main file of the tree being compiled, if the tree has one.
-    pub fn main_file(&self) -> Option<&SourceKind> {
-        self.main_file.as_ref()
-    }
-
-    pub(crate) fn set_main_file(&mut self, kind: Option<SourceKind>) {
-        self.main_file = kind;
     }
 
     /// What the programs are compiled for, which decides the flags they're run with.
@@ -602,7 +588,6 @@ impl Compiler {
             // Settings, and what doesn't depend on the code being compiled
             options: _,
             source: _,
-            main_file: _,
             builtins: _,
             cancel: _,
             external_programs: _,
@@ -1932,13 +1917,14 @@ impl Compiler {
         &mut self,
         documents: Vec<(&Source, &AstDocument)>,
         entrypoints: &HashSet<Declaration>,
+        solution_entrypoints: &HashSet<SymbolId>,
     ) {
         let input = LintInput::new(
             mem::take(&mut self.lint_sites),
             documents,
             entrypoints,
+            solution_entrypoints,
             self.has_errors(),
-            self.main_file.clone(),
             &self.options,
         );
 

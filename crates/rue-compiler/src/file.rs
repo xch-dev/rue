@@ -16,8 +16,9 @@ use rue_diagnostic::{
     Diagnostic, DiagnosticKind, DiagnosticSeverity, Name, Source, SourceKind, SrcLoc,
 };
 use rue_hir::{
-    Declaration, DependencyGraph, Environment, Lowerer, MAX_LOWERING_DEPTH, ModuleDeclarations,
-    ModuleSymbol, Namespace, Scope, ScopeId, Symbol, SymbolId, has_reachable_unresolved,
+    Declaration, DependencyGraph, Environment, Item, Lowerer, MAX_LOWERING_DEPTH,
+    ModuleDeclarations, ModuleSymbol, Namespace, Scope, ScopeId, Symbol, SymbolId,
+    has_reachable_unresolved,
 };
 use rue_lexer::Lexer;
 use rue_lir::CodegenOptions;
@@ -338,8 +339,6 @@ impl FileTree {
     /// Compiles every file in the tree. If `lint` is false (such as for the standard library),
     /// recursion isn't checked and lints aren't run.
     pub(crate) fn compile_impl(&self, ctx: &mut Compiler, lint: bool) {
-        ctx.set_main_file(self.main_file_kind());
-
         let mut cache = ImportCache::default();
 
         let modules = self.all_modules().into_iter().collect::<Vec<_>>();
@@ -383,22 +382,23 @@ impl FileTree {
             check_recursion(ctx);
 
             let entrypoints = self.entrypoints(ctx);
+            let solution_entrypoints = self.solution_entrypoints(ctx);
             let documents = self
                 .all_files()
                 .into_iter()
                 .map(|file| (&file.source, &file.document))
                 .collect();
 
-            ctx.run_lints(documents, &entrypoints);
+            ctx.run_lints(documents, &entrypoints, &solution_entrypoints);
         } else {
             ctx.discard_lint_sites();
         }
     }
 
     /// The kind of the main file of the tree: the file itself for a single file, or `main.rue` at
-    /// the top of a project's entrypoint directory, if there is one. Only the main file's
-    /// exports are entrypoints whose parameters can be marked `#[curried]`; the exports of other
-    /// files are library functions.
+    /// the top of a project's entrypoint directory, if there is one. The main file's exports are
+    /// entrypoints alongside every file's `main`; an export of another file is an entrypoint
+    /// when the main file re-exports it (see [`solution_entrypoints`](Self::solution_entrypoints)).
     pub fn main_file_kind(&self) -> Option<SourceKind> {
         match self {
             Self::File(file) => Some(file.source.kind.clone()),
@@ -409,6 +409,35 @@ impl FileTree {
                 _ => None,
             }),
         }
+    }
+
+    /// The functions whose parameters the solution provides: every file's `main` (each file can
+    /// be built on its own, `rue build puzzles/vault.rue`, and `rue build --all` builds them
+    /// all), and the main file's exports, with re-exports resolved to the declaration they name
+    /// (a scope binds an imported name to the underlying symbol, so a re-exported function
+    /// appears here as the function itself, whatever file its body is in). Unlike
+    /// [`entrypoints`](Self::entrypoints), which lists everything live for the unused lints,
+    /// this is what a built program's arguments bind to. Exported constants are included as
+    /// their symbols; the passes that need the function follow the constant's value.
+    pub fn solution_entrypoints(&self, ctx: &Compiler) -> HashSet<SymbolId> {
+        let mut entrypoints = HashSet::new();
+        // Every file's `main` can be built (`rue build puzzles/vault.rue`, `rue build --all`)
+        for file in self.all_files() {
+            if let Some(main) = ctx.scope(file.module(ctx).scope).symbol("main") {
+                entrypoints.insert(main);
+            }
+        }
+        if let Some(file) = self.main_file_kind().and_then(|kind| self.find(&kind)) {
+            for (_, item) in ctx
+                .scope(file.module(ctx).scope)
+                .exported_items(Namespace::Value)
+            {
+                if let Item::Value(symbol) = item {
+                    entrypoints.insert(symbol);
+                }
+            }
+        }
+        entrypoints
     }
 
     pub fn entrypoints(&self, ctx: &Compiler) -> HashSet<Declaration> {

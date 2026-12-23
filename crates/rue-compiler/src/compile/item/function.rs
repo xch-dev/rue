@@ -59,20 +59,20 @@ pub fn declare_function(ctx: &mut Compiler, function: &AstFunctionItem, symbol: 
 
     // `#[curried]` marks the parameters whose values are fixed when the coin is created, so it's
     // only meaningful on an entrypoint: a `main` function at the top level of a file, or an
-    // exported function at the top level of the main file, with a body. Every other parameter of
-    // an entrypoint is chosen by whoever provides the solution. The marker is recorded on the
-    // parameter's symbol and never changes the compiled program.
-    let in_main_file = ctx
-        .main_file()
-        .is_some_and(|kind| kind == &ctx.source().kind);
+    // exported function, with a body. An export is accepted in any file, since the main file of
+    // a project can re-export it and build it as the program (see
+    // `FileTree::solution_entrypoints`); on a function that isn't built as an entrypoint the
+    // marker is inert. Every other parameter of an entrypoint is chosen by whoever provides the
+    // solution. The marker is recorded on the parameter's symbol and never changes the compiled
+    // program.
     let is_entrypoint = function.source_path().is_none()
         && function.test().is_none()
-        && function
-            .syntax()
-            .parent()
-            .is_some_and(|parent| parent.kind() == SyntaxKind::Document)
-        && (in_main_file && function.export().is_some()
-            || function.name().is_some_and(|name| name.text() == "main"));
+        && (function.export().is_some()
+            || (function
+                .syntax()
+                .parent()
+                .is_some_and(|parent| parent.kind() == SyntaxKind::Document)
+                && function.name().is_some_and(|name| name.text() == "main")));
 
     // Currying fills the parameter list from the left, so the marked parameters must be a prefix
     // of the list; a marked spread parameter would claim the solution is fixed too

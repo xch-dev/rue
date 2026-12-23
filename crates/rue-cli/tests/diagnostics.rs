@@ -298,7 +298,7 @@ fn curried_marker_does_not_change_the_program_and_is_validated() {
 }
 
 #[test]
-fn curried_is_only_allowed_on_the_main_files_entrypoints() {
+fn curried_is_allowed_on_any_export_and_on_main() {
     // An export of the main file is an entrypoint: the marker is fine there
     let dir = tempfile::tempdir().unwrap();
     write_project(
@@ -308,7 +308,8 @@ fn curried_is_only_allowed_on_the_main_files_entrypoints() {
     let output = run(dir.path(), &["build"]);
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
 
-    // An export of another file is a library function: the marker is an error there
+    // An export of another file is accepted too: the main file can re-export it and
+    // build it as the program, and on a function that isn't the marker is inert
     let dir = tempfile::tempdir().unwrap();
     write_project(
         dir.path(),
@@ -319,6 +320,20 @@ fn curried_is_only_allowed_on_the_main_files_entrypoints() {
         "export fn pay(#[curried] target: Bytes32, owner: Bytes32) -> List<Condition> {\n    [CreateCoin { puzzle_hash: target, amount: 1 }]\n}\n",
     )
     .unwrap();
+    let output = run(dir.path(), &["build", "--format", "json"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert!(
+        !stderr(&output).contains("\"code\":\"E0123\""),
+        "stderr: {}",
+        stderr(&output)
+    );
+
+    // A private helper is still an error: it can't be built as the program
+    let dir = tempfile::tempdir().unwrap();
+    write_project(
+        dir.path(),
+        "fn helper(#[curried] x: Int) -> Int { x }\nfn main() -> Int { helper(1) }\n",
+    );
     let output = run(dir.path(), &["build", "--format", "json"]);
     assert_eq!(code(&output), 1);
     assert!(
@@ -337,6 +352,46 @@ fn curried_is_only_allowed_on_the_main_files_entrypoints() {
     .unwrap();
     let output = run(dir.path(), &["build"]);
     assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+}
+
+#[test]
+fn unchecked_shape_checks_every_files_main_in_a_project() {
+    // One directory per puzzle is a normal layout: each file's `main` can be built on its own
+    // (`rue build src/vault.rue`, `rue build --all`), so the solution binds to its parameters
+    // and the lint must check it, whatever file the project's main file is.
+    let dir = tempfile::tempdir().unwrap();
+    write_project(dir.path(), "fn main() -> Int { 1 }\n");
+    fs::write(
+        dir.path().join("src/vault.rue"),
+        "fn main(amount: Int) -> Int {\n    if amount == 0 { 1 } else { 2 }\n}\n",
+    )
+    .unwrap();
+
+    let output = run(dir.path(), &["check"]);
+    assert_eq!(code(&output), 0, "stderr: {}", stderr(&output));
+    assert_eq!(
+        stderr(&output).matches("Warning[unchecked_shape]").count(),
+        1,
+        "stderr: {}",
+        stderr(&output)
+    );
+
+    let output = run(dir.path(), &["build", "src/vault.rue"]);
+    assert_eq!(
+        stderr(&output).matches("Warning[unchecked_shape]").count(),
+        1,
+        "stderr: {}",
+        stderr(&output)
+    );
+
+    // A deny gate in CI fails the build
+    fs::write(
+        dir.path().join("Rue.toml"),
+        "[compiler]\nentrypoint = \"src\"\n[lints]\nunchecked_shape = \"deny\"\n",
+    )
+    .unwrap();
+    let output = run(dir.path(), &["build", "src/vault.rue"]);
+    assert_eq!(code(&output), 1, "stderr: {}", stderr(&output));
 }
 
 #[test]

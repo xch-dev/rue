@@ -17,8 +17,12 @@
 //! recognized as nil), and a nil check such as a `match` arm on a nil pattern (which the compiler
 //! generates as a truthiness test too), where the other side derives from an unmarked
 //! (`#[curried]`-less) parameter of an entrypoint whose declared type is an atom type. The
-//! entrypoints are the same ones `#[curried]` accepts: `main` of any file and the functions of
-//! the main file, excluding tests. Positions where the comparison's truthiness is observed are
+//! entrypoints are the functions the solution's arguments bind to: any file's `main` (each file
+//! can be built on its own), and the main file's exports, with re-exports resolved to the
+//! declaration they name, so a function re-exported from another file is checked whatever file
+//! its body is in, and an exported constant that names a function is followed to it through
+//! casts and constant aliases (a constant whose value is a block, an `if` or a field access
+//! isn't). Tests are excluded. Positions where the comparison's truthiness is observed are
 //! branch and `assert` conditions, the operands of `&&`, `||`, `&` and `|`, the operands of
 //! `!` and of a nil comparison (the rewrite turns `(= x ())` into `not x`, so the other side's
 //! truthiness is observed too), the branches of an `if` whose own value is observed, and
@@ -58,7 +62,11 @@
 //! produced by constant arithmetic or a call (`amount == 1 - 1`, `const Q: Int = 5 - 5`,
 //! `a == Q`) isn't recognized, nor is a nil read from a struct field (`a == c.zero`), generic
 //! type aliases aren't looked through, fields of an `if` result or a block aren't resolved, a
-//! destructured binding whose components can't be resolved through a visible constructor (a
+//! function reached only through an exported constant can't itself be marked `#[curried]` (it
+//! isn't an export) — export the function directly to mark it — and an export of a non-main
+//! file that no file re-exports isn't checked, even when built directly (`rue build v.rue
+//! --export spend`), since the lint can't know which export will be built, a destructured
+//! binding whose components can't be resolved through a visible constructor (a
 //! list pattern, or a pattern over an `if` result or a call) names every parameter it may
 //! derive from, and the right operand of `&&`/`||` is reported even when the lowering keeps it as a branch
 //! value that still fails on a pair (whether it's evaluated either way is the lowering's
@@ -78,8 +86,8 @@ use std::collections::{HashMap, HashSet};
 
 use rue_diagnostic::{Lint, Note, SrcLoc};
 use rue_hir::{
-    BinaryOp, Block, Declaration, DependencyGraph, FieldKind, FunctionKind, FunctionSymbol, Hir,
-    HirId, Statement, Symbol, SymbolId, UnaryOp,
+    BinaryOp, Block, DependencyGraph, FieldKind, FunctionKind, FunctionSymbol, Hir, HirId,
+    Statement, Symbol, SymbolId, UnaryOp,
 };
 use rue_types::{AtomRestriction, Check, Type};
 
@@ -155,37 +163,53 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
 
     let tests: HashSet<SymbolId> = cx.db().tests().map(|test| test.symbol).collect();
 
-    // The entrypoints `#[curried]` accepts: `main` of any file, and the functions of the main
-    // file, excluding tests and external functions. Exports of other files are left out: their
-    // parameters can't be marked `#[curried]`, so the advice wouldn't compile there.
+    // The functions the solution's arguments bind to: every file's `main` (each file can be
+    // built on its own) and the main file's exports, with re-exports resolved to the declaration
+    // they name, so a function re-exported from another file is checked whatever file its body
+    // is in. Tests and external functions are excluded. An exported constant that names a
+    // function is built as that function (see `entrypoint()`), so it's followed to the function,
+    // through constant aliases.
     let mut functions = Vec::new();
-    for declaration in input.entrypoints {
-        let Declaration::Symbol(symbol) = declaration else {
-            continue;
-        };
-        if tests.contains(symbol) {
+    for &symbol in input.solution_entrypoints {
+        if tests.contains(&symbol) {
             continue;
         }
-        let Symbol::Function(function) = cx.db().symbol(*symbol) else {
-            continue;
-        };
-        if function.kind == FunctionKind::External {
-            continue;
+        match cx.db().symbol(symbol) {
+            Symbol::Function(function) => {
+                if function.kind == FunctionKind::External {
+                    continue;
+                }
+                functions.push((symbol, function.clone()));
+            }
+            Symbol::Constant(constant) => {
+                let mut value = constant.value.hir;
+                let mut seen = HashSet::from([symbol]);
+                loop {
+                    if let Hir::Cast(inner) = cx.db().hir(value) {
+                        value = *inner;
+                    } else if let Hir::Reference(next) = cx.db().hir(value)
+                        && let Symbol::Constant(c) = cx.db().symbol(*next)
+                        && seen.insert(*next)
+                    {
+                        value = c.value.hir;
+                    } else {
+                        break;
+                    }
+                }
+                if let Hir::Reference(function) | Hir::Lambda(function) = cx.db().hir(value)
+                    && let Symbol::Function(f) = cx.db().symbol(*function)
+                    && f.kind != FunctionKind::External
+                    && !tests.contains(function)
+                {
+                    functions.push((*function, f.clone()));
+                }
+            }
+            _ => {}
         }
-        let in_main_file = input.main_file.is_some()
-            && cx
-                .db()
-                .hir_srcloc(function.body)
-                .is_some_and(|srcloc| Some(&srcloc.source.kind) == input.main_file.as_ref());
-        let is_main = function
-            .name
-            .as_ref()
-            .is_some_and(|name| name.text() == "main");
-        if !is_main && !in_main_file {
-            continue;
-        }
-        functions.push((*symbol, function.clone()));
     }
+
+    let mut seen = HashSet::new();
+    functions.retain(|(symbol, _)| seen.insert(*symbol));
 
     // Report in source order, so the diagnostics don't depend on hash iteration order
     functions.sort_by_key(|(_, function)| {

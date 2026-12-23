@@ -56,11 +56,12 @@ values and return the list.
 
 *Prevents:* spends that don't do what the puzzle promised — assertions about coin IDs, amounts
 and announcements are checked by the blockchain against the spend. `AggSigMe { public_key,
-message }` signs whatever `message` is (plus this coin's parent coin ID), so set `message` to
-`tree_hash(conditions)` to sign the spend's conditions:
+message }` signs whatever `message` is, followed by this coin's ID and the network's `AGG_SIG_ME`
+data (the parent coin ID belongs to `AggSigParent`), so set `message` to `tree_hash(conditions)`
+to sign the spend's conditions:
 
 ```rue
-fn main(public_key: PublicKey, ...solution: Any) -> List<Condition> {
+fn main(#[curried] public_key: PublicKey, ...solution: Any) -> List<Condition> {
     let conditions = [CreateCoin { puzzle_hash: sha256("dest"), amount: 1 }];
     [AggSigMe { public_key, message: tree_hash(conditions) }, ...conditions]
 }

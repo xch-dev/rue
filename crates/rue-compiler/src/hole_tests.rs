@@ -308,3 +308,74 @@ fn a_shadowed_name_is_listed_once_with_the_inner_binding() {
         "the shadowed binding must not be listed: {note}"
     );
 }
+
+/// A hole as an operand of `&&`, `||`, `&` or `|` doesn't drop the other operand's narrowing:
+/// the result is still a Bool (the resolved operand decides the overload for `&` and `|`), and
+/// a truthy `&&` result still implies both operands held, so the branches keep the guard.
+#[test]
+fn a_hole_in_a_logic_operator_keeps_the_other_operands_narrowing() {
+    for (operator, branch) in [
+        ("&&", "if x is (Int, Int) && ? { x.first } else { 0 }"),
+        ("&", "if x is (Int, Int) & ? { x.first } else { 0 }"),
+    ] {
+        let source = format!("fn main(x: Int | (Int, Int)) -> Int {{\n    {branch}\n}}\n");
+        let compiled = compile(&source, true);
+        assert!(
+            !compiled.has_errors(),
+            "{operator}: {}",
+            compiled.errors().join("\n")
+        );
+        assert_eq!(holes(&compiled).len(), 1, "{operator}");
+    }
+
+    // `||` and `|` keep the else narrowing: a falsy result implies both operands were falsy
+    for (operator, branch) in [
+        ("||", "if !(x is (Int, Int)) || ? { return 0; } x.first"),
+        ("|", "if !(x is (Int, Int)) | ? { return 0; } x.first"),
+    ] {
+        let source = format!("fn main(x: Int | (Int, Int)) -> Int {{\n    {branch}\n}}\n");
+        let compiled = compile(&source, true);
+        assert!(
+            !compiled.has_errors(),
+            "{operator}: {}",
+            compiled.errors().join("\n")
+        );
+        assert_eq!(holes(&compiled).len(), 1, "{operator}");
+    }
+}
+
+/// The operands of `&&` and `||` are always Bools, so a hole there is reported with that
+/// expected type rather than "nothing constrains the type here".
+#[test]
+fn a_hole_in_a_logic_operator_is_expected_to_be_a_bool() {
+    let compiled = compile(
+        "fn main(x: Int | (Int, Int)) -> Int {\n    if x is (Int, Int) && ? { x.first } else { 0 }\n}\n",
+        true,
+    );
+    let holes = holes(&compiled);
+    assert_eq!(holes.len(), 1);
+    assert_eq!(
+        holes[0].kind.to_string(),
+        "a hole `?`, expected a value of type `Bool`"
+    );
+}
+
+/// A hole on both sides still leaves the expression unresolved, and a resolved operand that
+/// isn't a Bool still makes the operator an error.
+#[test]
+fn a_hole_in_a_logic_operator_does_not_hide_type_errors() {
+    let compiled = compile(
+        "fn main() -> Int {\n    if ? && ? { 1 } else { 0 }\n}\n",
+        true,
+    );
+    assert_eq!(holes(&compiled).len(), 2);
+
+    // `5 && ?`: the resolved operand isn't a Bool, so the operator doesn't apply. The error
+    // mentions the unresolved type and is filtered like any diagnostic that does; the hole
+    // itself is still reported.
+    let compiled = compile(
+        "fn main() -> Int {\n    if 5 && ? { 1 } else { 0 }\n}\n",
+        true,
+    );
+    assert_eq!(holes(&compiled).len(), 1);
+}

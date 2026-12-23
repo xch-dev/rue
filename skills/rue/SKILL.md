@@ -79,9 +79,10 @@ test fn says_hello() {
 
 A puzzle's `main` takes curried values and solution values in one parameter list. Mark the curried
 ones with `#[curried]` — they are fixed when the coin is created — so every unmarked parameter is
-treated as chosen by whoever provides the solution. The marker is allowed only on `main` (in
-any file) and on functions the main file exports — the main file is `main.rue` at the top of the
-project, or the file itself when it's compiled alone. Marked parameters must come first (currying
+treated as chosen by whoever provides the solution. The marker is allowed on `main` at the top
+level of any file and on any exported function, in any file — the main file of a project
+(`main.rue` at the top, or the file itself when compiled alone) can re-export an export and build
+it as the program. Marked parameters must come first (currying
 fills the parameter list from the left), and a spread parameter can't be marked. The marker
 never changes the compiled program, but analyses use it to draw the trust boundary. A puzzle's `main`
 often takes the solution as a spread parameter (`...solution: Any`). Declared types on the
@@ -124,7 +125,11 @@ fn main() -> Any {
 - **Every byte and operator costs.** The puzzle runs on every node; keep puzzles small, avoid
   big literals and repeated work, and bound the cost with `rue test --max-cost`.
 - **Declared types on solution values are not checked at run time.** A `main(solution: MyType)`
-  trusts the caller. Guard what you rely on: `assert`, `if ... is T`, or `match`.
+  trusts the caller, and a guard that only repeats the declared type (`assert amount is Int` on
+  an `Int`) compiles to nothing — the declaration is trusted. Make the check real by casting
+  through `Any`: `assert (amount as Any) is Int` fails the spend on a malformed value. The
+  `unchecked_shape` lint warns when a solution value is compared against nil without such a
+  guard, because that comparison is compiled to a truthiness test a pair passes.
 - No reassignment: `let` binds once. Use a new name or a function.
 - Errors are values you `raise`; coins are created with conditions (`CreateCoin` etc.).
 

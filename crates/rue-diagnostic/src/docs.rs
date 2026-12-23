@@ -175,8 +175,8 @@ pub fn explain(kind: &DiagnosticKind) -> Option<(&'static str, &'static str)> {
             "Replace it with a real expression of the expected type; holes never reach built code",
         ),
         DiagnosticKind::MisplacedCurried => (
-            "`#[curried]` was used somewhere other than a parameter of `main`, or of an exported function at the top level of the main file",
-            "Move it to such a parameter, or remove it; every other parameter of an entrypoint is part of the solution. The main file is `main.rue` at the top of the project's entrypoint directory, or the file itself when it's compiled alone",
+            "`#[curried]` was used somewhere other than a parameter of `main` or of an exported function",
+            "Move it to such a parameter, or remove it; every other parameter of an entrypoint is part of the solution. An export is accepted in any file, since the main file of a project (`main.rue` at the top of the entrypoint directory, or the file itself when it's compiled alone) can re-export it and build it as the program",
         ),
         DiagnosticKind::CurriedAttributeArguments => (
             "`#[curried]` was given arguments",

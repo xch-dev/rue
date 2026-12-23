@@ -453,9 +453,7 @@ pub enum DiagnosticKind {
     #[error("a hole `?`{0}")]
     Hole(String),
 
-    #[error(
-        "`#[curried]` can only be used on a parameter of `main`, or of an exported function at the top level of the main file"
-    )]
+    #[error("`#[curried]` can only be used on a parameter of `main`, or of an exported function")]
     MisplacedCurried,
 
     #[error("`#[curried]` takes no arguments")]

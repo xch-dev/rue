@@ -22,8 +22,8 @@ pub use visit::*;
 use std::{cell::OnceCell, collections::HashSet};
 
 use rue_ast::AstDocument;
-use rue_diagnostic::{Diagnostic, DiagnosticSeverity, LintLevels, Source, SourceKind};
-use rue_hir::{Database, Declaration, FailureAnalysis};
+use rue_diagnostic::{Diagnostic, DiagnosticSeverity, LintLevels, Source};
+use rue_hir::{Database, Declaration, FailureAnalysis, SymbolId};
 use rue_options::CompilerOptions;
 use rue_types::BuiltinTypes;
 
@@ -36,13 +36,15 @@ pub struct LintInput<'a> {
     pub documents: Vec<(&'a Source, &'a AstDocument)>,
     /// The declarations that are used externally, such as `main`, tests and exports.
     pub entrypoints: &'a HashSet<Declaration>,
+    /// The functions whose parameters the solution provides: every file's `main` and the main
+    /// file's exports, with re-exports resolved to the declaration they name (see
+    /// `FileTree::solution_entrypoints`).
+    pub solution_entrypoints: &'a HashSet<SymbolId>,
     /// Whether compilation reported any errors. Code that failed to compile may not have recorded
     /// all of its sites, so `expect` attributes aren't checked, as in Rust.
     pub has_errors: bool,
     /// Whether the program is compiled for after hard fork 2.
     pub hard_fork_2: bool,
-    /// The kind of the main file of the tree, whose exports are entrypoints alongside `main`.
-    pub main_file: Option<SourceKind>,
     /// The options the program is compiled with.
     pub options: CompilerOptions,
     /// The declarations that are live, which are computed the first time a pass needs them.
@@ -56,17 +58,17 @@ impl<'a> LintInput<'a> {
         sites: LintSites,
         documents: Vec<(&'a Source, &'a AstDocument)>,
         entrypoints: &'a HashSet<Declaration>,
+        solution_entrypoints: &'a HashSet<SymbolId>,
         has_errors: bool,
-        main_file: Option<SourceKind>,
         options: &CompilerOptions,
     ) -> Self {
         Self {
             sites,
             documents,
             entrypoints,
+            solution_entrypoints,
             has_errors,
             hard_fork_2: options.hard_fork_2,
-            main_file,
             options: *options,
             live: OnceCell::new(),
             failures: FailureAnalysis::new(options.enforces_operand_limits()),

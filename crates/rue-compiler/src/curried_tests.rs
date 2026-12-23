@@ -70,7 +70,7 @@ fn curried_on_a_helper_function_is_an_error() {
 #[test]
 fn curried_on_a_main_in_a_nested_module_is_an_error() {
     let compiled = compile(
-        "mod m {\n    export fn main(#[curried] x: Int) -> Int { x }\n}\nfn main() -> Int { m::main(1) }",
+        "mod m {\n    fn main(#[curried] x: Int) -> Int { x }\n}\nfn main() -> Int { m::main(1) }",
     );
     assert!(
         compiled
@@ -80,6 +80,25 @@ fn curried_on_a_main_in_a_nested_module_is_an_error() {
         "diagnostics: {:?}",
         compiled.errors()
     );
+}
+
+#[test]
+fn curried_on_an_exported_function_in_a_nested_module_is_recorded() {
+    // An export is accepted in any file and at any nesting, since the main file of a project
+    // can re-export it and build it as the program; on a function that isn't re-exported the
+    // marker is inert
+    let compiled = compile(
+        "mod m {\n    export fn spend(#[curried] x: Int) -> Int { x }\n}\nfn main() -> Int { m::spend(1) }",
+    );
+    assert!(
+        !compiled
+            .diagnostics
+            .iter()
+            .any(|d| matches!(d.kind, DiagnosticKind::MisplacedCurried)),
+        "diagnostics: {:?}",
+        compiled.errors()
+    );
+    assert_eq!(curried_flags(&compiled, "m::spend"), vec![true]);
 }
 
 #[test]
