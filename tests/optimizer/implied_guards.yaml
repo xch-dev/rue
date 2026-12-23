@@ -1,0 +1,120 @@
+tests:
+- name: reads_a_struct
+  program: (+ 4 10)
+  debug_program: (a (q 2 2 5) (c (q 2 (i (not (not 1)) (q 16 (f 1) (f (r 1))) (q 8 (q . "assertion failed at implied_guards.rue:11:5"))) 1) 1))
+  solution: ((1 2))
+  output: "3"
+  runtime_cost: 864
+  byte_cost: 84000
+  total_cost: 84864
+- name: reads_nil
+  program: (+ 4 10)
+  debug_program: (a (q 2 2 5) (c (q 2 (i (not (not 1)) (q 16 (f 1) (f (r 1))) (q 8 (q . "assertion failed at implied_guards.rue:11:5"))) 1) 1))
+  solution: (())
+  byte_cost: 84000
+  clvm_error: path into atom
+  debug_clvm_error: clvm raise "assertion failed at implied_guards.rue:11:5"
+- name: reads_a_pair
+  program: "4"
+  debug_program: (a (q 2 2 5) (c (q 2 (i (l 1) (q 5 1) (q 8 (q . "assertion failed at implied_guards.rue:16:5"))) 1) 1))
+  solution: ((1 . 2))
+  output: "1"
+  runtime_cost: 52
+  byte_cost: 12000
+  total_cost: 12052
+- name: reads_an_atom
+  program: "4"
+  debug_program: (a (q 2 2 5) (c (q 2 (i (l 1) (q 5 1) (q 8 (q . "assertion failed at implied_guards.rue:16:5"))) 1) 1))
+  solution: (5)
+  byte_cost: 12000
+  clvm_error: path into atom
+  debug_clvm_error: clvm raise "assertion failed at implied_guards.rue:16:5"
+- name: reads_in_both_branches
+  program: (a (i 5 (q . 4) (q . 6)) 1)
+  debug_program: (a (q 2 2 (c 5 11)) (c (q 2 (i (l 2) (q 2 (i 3 (q 5 2) (q 6 2)) 1) (q 8 (q . "assertion failed at implied_guards.rue:21:5"))) 1) 1))
+  solution: ((1 . 2) ())
+  output: "2"
+  runtime_cost: 313
+  byte_cost: 228000
+  total_cost: 228313
+- name: reads_in_both_branches_of_an_atom
+  program: (a (i 5 (q . 4) (q . 6)) 1)
+  debug_program: (a (q 2 2 (c 5 11)) (c (q 2 (i (l 2) (q 2 (i 3 (q 5 2) (q 6 2)) 1) (q 8 (q . "assertion failed at implied_guards.rue:21:5"))) 1) 1))
+  solution: (5 1)
+  byte_cost: 228000
+  clvm_error: path into atom
+  debug_clvm_error: clvm raise "assertion failed at implied_guards.rue:21:5"
+- name: reads_in_one_branch
+  program: (a (i (l 2) (q 2 (i 5 (q . 4) ()) 1) (q 8)) 1)
+  debug_program: (a (q 2 2 (c 5 11)) (c (q 2 (i (l 2) (q 2 (i 3 (q 5 2) ()) 1) (q 8 (q . "assertion failed at implied_guards.rue:36:5"))) 1) 1))
+  solution: ((1 . 2) ())
+  output: ()
+  runtime_cost: 606
+  byte_cost: 492000
+  total_cost: 492606
+- name: keeps_the_check_in_the_other_branch
+  program: (a (i (l 2) (q 2 (i 5 (q . 4) ()) 1) (q 8)) 1)
+  debug_program: (a (q 2 2 (c 5 11)) (c (q 2 (i (l 2) (q 2 (i 3 (q 5 2) ()) 1) (q 8 (q . "assertion failed at implied_guards.rue:36:5"))) 1) 1))
+  solution: (5 ())
+  byte_cost: 492000
+  clvm_error: clvm raise ()
+  debug_clvm_error: clvm raise "assertion failed at implied_guards.rue:36:5"
+- name: reads_a_pair_twice
+  program: (c 4 6)
+  debug_program: (a (q 4 (a 6 5) (a 4 5)) (c (c (q 2 (i (l 1) (q 6 1) (q 8 (q . "assertion failed at implied_guards.rue:30:5"))) 1) (q 2 (i (l 1) (q 5 1) (q 8 (q . "assertion failed at implied_guards.rue:16:5"))) 1)) 1))
+  solution: ((1 . 2))
+  output: (1 . 2)
+  runtime_cost: 155
+  byte_cost: 84000
+  total_cost: 84155
+- name: reads_an_atom_twice
+  program: (c 4 6)
+  debug_program: (a (q 4 (a 6 5) (a 4 5)) (c (c (q 2 (i (l 1) (q 6 1) (q 8 (q . "assertion failed at implied_guards.rue:30:5"))) 1) (q 2 (i (l 1) (q 5 1) (q 8 (q . "assertion failed at implied_guards.rue:16:5"))) 1)) 1))
+  solution: (5)
+  byte_cost: 84000
+  clvm_error: path into atom
+  debug_clvm_error: clvm raise "assertion failed at implied_guards.rue:30:5"
+- name: reads_a_checked_struct
+  program: (a (i (a (i (l 2) (q 2 (i (l 4) () (q 2 (i (= (strlen 4) (q . 32)) (q 2 (i (l 6) (q 2 (i (l 10) () (q 32 14)) 1) ()) 1) ()) 1)) 1) ()) 1) (q . 10) (q 8)) 1)
+  debug_program: (a (q 2 2 5) (c (q 2 (i (a (i (l 1) (q 2 (i (a (i (not (l (f 1))) (q 9 (strlen (f 1)) (q . 32)) ()) 1) (q 2 (i (l (r 1)) (q 2 (i (not (l (f (r 1)))) (q 2 (i (not (l (r (r 1)))) (q 9 (r (r 1)) ()) ()) 1) ()) 1) ()) 1) ()) 1) ()) 1) (q 5 (r 1)) (q 8 (q . "assertion failed at implied_guards.rue:100:5"))) 1) 1))
+  solution: ((0x1111111111111111111111111111111111111111111111111111111111111111 5))
+  output: "5"
+  runtime_cost: 2383
+  byte_cost: 1596000
+  total_cost: 1598383
+- name: keeps_the_length_check
+  program: (a (i (a (i (l 2) (q 2 (i (l 4) () (q 2 (i (= (strlen 4) (q . 32)) (q 2 (i (l 6) (q 2 (i (l 10) () (q 32 14)) 1) ()) 1) ()) 1)) 1) ()) 1) (q . 10) (q 8)) 1)
+  debug_program: (a (q 2 2 5) (c (q 2 (i (a (i (l 1) (q 2 (i (a (i (not (l (f 1))) (q 9 (strlen (f 1)) (q . 32)) ()) 1) (q 2 (i (l (r 1)) (q 2 (i (not (l (f (r 1)))) (q 2 (i (not (l (r (r 1)))) (q 9 (r (r 1)) ()) ()) 1) ()) 1) ()) 1) ()) 1) ()) 1) (q 5 (r 1)) (q 8 (q . "assertion failed at implied_guards.rue:100:5"))) 1) 1))
+  solution: ((0x11 5))
+  byte_cost: 1596000
+  clvm_error: clvm raise ()
+  debug_clvm_error: clvm raise "assertion failed at implied_guards.rue:100:5"
+- name: reads_a_struct_with_shared_checks
+  program: (a (i (a (q 2 (i (l 3) (q 2 (i (a 2 (c 2 5)) (q 2 (i (l 7) (q 2 (i (a 2 (c 2 11)) (q 32 15) ()) 1) ()) 1) ()) 1) ()) 1) (c (q 2 (i (l 3) (q 2 (i (l 5) () (q 2 (i (= (strlen 5) (q . 32)) (q 2 (i (l 7) (q 2 (i (l 11) () (q 32 15)) 1) ()) 1) ()) 1)) 1) ()) 1) 2)) (q 16 20 42) (q 8)) 1)
+  debug_program: (a (q 2 2 5) (c (q 2 (i (a (q 2 (i (l 3) (q 2 (i (a 2 (c 2 (f 3))) (q 2 (i (l (r 3)) (q 2 (i (a 2 (c 2 (f (r 3)))) (q 2 (i (not (l (r (r 3)))) (q 9 (r (r 3)) ()) ()) 1) ()) 1) ()) 1) ()) 1) ()) 1) (c (q 2 (i (l 3) (q 2 (i (a (i (not (l (f 3))) (q 9 (strlen (f 3)) (q . 32)) ()) 1) (q 2 (i (l (r 3)) (q 2 (i (not (l (f (r 3)))) (q 2 (i (not (l (r (r 3)))) (q 9 (r (r 3)) ()) ()) 1) ()) 1) ()) 1) ()) 1) ()) 1) 1)) (q 16 (f (r (f 1))) (f (r (f (r 1))))) (q 8 (q . "assertion failed at implied_guards.rue:105:5"))) 1) 1))
+  solution: (((0x1111111111111111111111111111111111111111111111111111111111111111 5) (0x2222222222222222222222222222222222222222222222222222222222222222 7)))
+  output: "12"
+  runtime_cost: 7468
+  byte_cost: 3060000
+  total_cost: 3067468
+- name: keeps_the_shared_checks
+  program: (a (i (a (q 2 (i (l 3) (q 2 (i (a 2 (c 2 5)) (q 2 (i (l 7) (q 2 (i (a 2 (c 2 11)) (q 32 15) ()) 1) ()) 1) ()) 1) ()) 1) (c (q 2 (i (l 3) (q 2 (i (l 5) () (q 2 (i (= (strlen 5) (q . 32)) (q 2 (i (l 7) (q 2 (i (l 11) () (q 32 15)) 1) ()) 1) ()) 1)) 1) ()) 1) 2)) (q 16 20 42) (q 8)) 1)
+  debug_program: (a (q 2 2 5) (c (q 2 (i (a (q 2 (i (l 3) (q 2 (i (a 2 (c 2 (f 3))) (q 2 (i (l (r 3)) (q 2 (i (a 2 (c 2 (f (r 3)))) (q 2 (i (not (l (r (r 3)))) (q 9 (r (r 3)) ()) ()) 1) ()) 1) ()) 1) ()) 1) ()) 1) (c (q 2 (i (l 3) (q 2 (i (a (i (not (l (f 3))) (q 9 (strlen (f 3)) (q . 32)) ()) 1) (q 2 (i (l (r 3)) (q 2 (i (not (l (f (r 3)))) (q 2 (i (not (l (r (r 3)))) (q 9 (r (r 3)) ()) ()) 1) ()) 1) ()) 1) ()) 1) ()) 1) 1)) (q 16 (f (r (f 1))) (f (r (f (r 1))))) (q 8 (q . "assertion failed at implied_guards.rue:105:5"))) 1) 1))
+  solution: (((0x1111111111111111111111111111111111111111111111111111111111111111 5) (0x22 7)))
+  byte_cost: 3060000
+  clvm_error: clvm raise ()
+  debug_clvm_error: clvm raise "assertion failed at implied_guards.rue:105:5"
+- name: keeps_the_check_after_a_dropped_one
+  program: (a (i (= (strlen 4) (q . 32)) (q . 4) (q 8)) 1)
+  debug_program: (a (q 2 2 5) (c (q 2 (i (not (not 1)) (q 2 (i (= (strlen (f 1)) (q . 32)) (q 5 1) (q 8 (q . "assertion failed at implied_guards.rue:112:5"))) 1) (q 8 (q . "assertion failed at implied_guards.rue:111:5"))) 1) 1))
+  solution: ((0x11 5))
+  byte_cost: 396000
+  clvm_error: clvm raise ()
+  debug_clvm_error: clvm raise "assertion failed at implied_guards.rue:112:5"
+- name: reads_nil_before_a_kept_check
+  program: (a (i (= (strlen 4) (q . 32)) (q . 4) (q 8)) 1)
+  debug_program: (a (q 2 2 5) (c (q 2 (i (not (not 1)) (q 2 (i (= (strlen (f 1)) (q . 32)) (q 5 1) (q 8 (q . "assertion failed at implied_guards.rue:112:5"))) 1) (q 8 (q . "assertion failed at implied_guards.rue:111:5"))) 1) 1))
+  solution: (())
+  byte_cost: 396000
+  clvm_error: path into atom
+  debug_clvm_error: clvm raise "assertion failed at implied_guards.rue:111:5"
