@@ -1,6 +1,10 @@
 //! Narrowing: the type a value has at each place it's used, after type guards in conditions,
 //! early returns and assertions.
 
+use std::fmt::Write;
+
+use rue_types::count_steps;
+
 use crate::test_utils::compile;
 
 /// Compiles a function `main` with the given parameters, return type and body, and returns the
@@ -271,6 +275,54 @@ fn guarding_a_struct_field_narrows_the_whole_value() {
             "`point`: Point { x: (Int, Int), y: Int }",
         ]
     );
+}
+
+/// A struct with `count` fields that's narrowed by a guard whose type repeats the rest of the
+/// fields in a union at each of them, and then the given body.
+fn narrowed_by_nested_unions(count: usize, body: &str) -> String {
+    let mut source = String::from("type G0 = nil;\n");
+
+    for i in 1..=count {
+        let rest = i - 1;
+        writeln!(source, "type G{i} = (Bytes, G{rest}) | (Bytes, G{rest});").unwrap();
+    }
+
+    let fields: String = (0..count)
+        .map(|i| format!("    f{i}: Bytes | (Int, Int),\n"))
+        .collect();
+
+    format!(
+        "{source}
+struct Fields {{
+{fields}}}
+
+fn main(x: Fields) -> Int {{
+    if x is G{count} {{
+        {body}
+    }}
+    0
+}}
+"
+    )
+}
+
+#[test]
+fn fields_after_nested_unions_are_read_and_narrowed_in_few_steps() {
+    let steps = |count: usize| {
+        let last = count - 1;
+        let source = narrowed_by_nested_unions(
+            count,
+            &format!("if x.f{last} is Bytes32 {{ return x.f{last}.length; }}"),
+        );
+        let (compiled, steps) = count_steps(|| compile(&source));
+        compiled.assert_no_errors();
+        steps
+    };
+
+    // Doubling the number of unions on the way to the field would square the steps if they were
+    // exponential, but they're about quadratic, from substituting the type at each level
+    let (few, many) = (steps(7), steps(14));
+    assert!(many < few * 6, "took {few} steps, then {many}");
 }
 
 #[test]

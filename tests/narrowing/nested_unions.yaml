@@ -1,0 +1,70 @@
+tests:
+- name: field_after_the_union
+  program: (a (q 2 (i (= (a 6 (c 4 (q 1 (i . 4) 5))) (q . 105)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c 4 (q 6))))) (q . 206)) (q 2 (i (a 6 (c 4 (q 2 (i . 4) 6))) (q 8) ()) 1) (q 8)) 1) (q 8)) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (= 5 (q . 1)) (q 1 . 1) (q 32 (l 11))) 1) (q 16 (* 5 (q . 100)) 23) ()) 1)) ()))
+  debug_program: (a (q 2 (i (= (a 6 (c 4 (c (q . 1) (c (c (q . 3) (q . 4)) (c (q . 5) ()))))) (q . 105)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c 4 (c (q . 6) ()))))) (q . 206)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c (c (q . 3) (q . 4)) (c (q . 6) ()))))) ()) () (q 8 (q . "assertion failed at nested_unions.rue:45:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:44:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:43:5"))) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (= (f (r 1)) (q . 1)) (q 1 . 1) (q 32 (l (f (r (r 1)))))) 1) (q 16 (* (f (r 1)) (q . 100)) (f (r (r (r 1))))) ()) 1)) ()))
+  output: ()
+  runtime_cost: 8565
+  byte_cost: 3276000
+  total_cost: 3284565
+- name: field_in_the_union
+  program: (a (q 2 (i (= (a 6 (c 4 (q 1 (pubkey_for_exp . 4) 5))) (q . 35)) (q 2 (i (= (a 6 (c 4 (q 2 (pubkey_for_exp . 4) 6))) (q . 36)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c 4 (q 7))))) (q . 7)) (q 2 (i (a 6 (c 4 (c (q . 1) (c 4 (q 7))))) (q 8) ()) 1) (q 8)) 1) (q 8)) 1) (q 8)) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (a (i (= 5 (q . 1)) (q 7 11) ()) 1) (q 1 . 1) (q 9 5 (q . 2))) 1) (q 2 (i (l 11) (q 16 19 23) (q . 23)) 1) ()) 1)) ()))
+  debug_program: (a (q 2 (i (= (a 6 (c 4 (c (q . 1) (c (c (q . 30) (q . 4)) (c (q . 5) ()))))) (q . 35)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c (c (q . 30) (q . 4)) (c (q . 6) ()))))) (q . 36)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c 4 (c (q . 7) ()))))) (q . 7)) (q 2 (i (= (a 6 (c 4 (c (q . 1) (c 4 (c (q . 7) ()))))) ()) () (q 8 (q . "assertion failed at nested_unions.rue:65:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:64:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:63:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:62:5"))) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (a (i (= (f (r 1)) (q . 1)) (q 7 (f (r (r 1)))) ()) 1) (q 1 . 1) (q 9 (f (r 1)) (q . 2))) 1) (q 2 (i (l (f (r (r 1)))) (q 16 (f (f (r (r 1)))) (f (r (r (r 1))))) (q 5 (r (r (r 1))))) 1) ()) 1)) ()))
+  output: ()
+  runtime_cost: 10048
+  byte_cost: 4356000
+  total_cost: 4366048
+- name: field_with_the_same_type_in_every_member
+  program: (a (q 2 (i (= (a 2 (q 0x0101010101010101010101010101010101010101010101010101010101010101 2 (i . 4) 5)) (q . 7)) (q 2 (i (a 2 (q (q . 2) 2 (i . 4) 5)) (q 8) ()) 1) (q 8)) 1) (c (q 2 (i (l 2) () (q 2 (i (a (i (a (i (= 5 (q . 1)) (q 7 11) ()) 1) (q 1 . 1) (q 2 (i (= 5 (q . 2)) (q 7 11) ()) 1)) 1) (q 16 19 27) ()) 1)) 1) ()))
+  debug_program: (a (q 2 (i (= (a 4 (c 6 (c (q . 2) (c (c (q . 3) (q . 4)) (c (q . 5) ()))))) (q . 7)) (q 2 (i (= (a 4 (c (c (q . 1) (q . 2)) (c (q . 2) (c (c (q . 3) (q . 4)) (c (q . 5) ()))))) ()) () (q 8 (q . "assertion failed at nested_unions.rue:79:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:78:5"))) 1) (c (c (q 2 (i (a (i (not (l (f 1))) (q 2 (i (a (i (= (f (r 1)) (q . 1)) (q 7 (f (r (r 1)))) ()) 1) (q 1 . 1) (q 2 (i (= (f (r 1)) (q . 2)) (q 7 (f (r (r 1)))) ()) 1)) 1) ()) 1) (q 16 (f (f (r (r 1)))) (r (f (r (r 1))))) ()) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)) ()))
+  output: ()
+  runtime_cost: 4104
+  byte_cost: 3012000
+  total_cost: 3016104
+- name: unions_at_more_than_one_level
+  program: (a (q 2 (i (= (a 6 (c 4 (q 1 (i . 4) 6))) (q . 6)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c 4 (q 7))))) (q . 7)) (q 2 (i (= (a 6 (c 4 (q 2 (i . 4) 5))) (q . 5)) (q 2 (i (= (a 6 (q (q . 2) 2 (i . 4) 8)) (q . 8)) (q 2 (i (a 6 (c 4 (q 2 (i . 4) 6))) (q 8) ()) 1) (q 8)) 1) (q 8)) 1) (q 8)) 1) (q 8)) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (l 2) () (q 2 (i (= 5 (q . 1)) (q 1 . 1) (q 32 (l 11))) 1)) 1) (q . 23) (q 2 (i (l 2) (q . 23) ()) 1)) 1)) ()))
+  debug_program: (a (q 2 (i (= (a 6 (c 4 (c (q . 1) (c (c (q . 3) (q . 4)) (c (q . 6) ()))))) (q . 6)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c 4 (c (q . 7) ()))))) (q . 7)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c (c (q . 3) (q . 4)) (c (q . 5) ()))))) (q . 5)) (q 2 (i (= (a 6 (c (c (q . 1) (q . 2)) (c (q . 2) (c (c (q . 3) (q . 4)) (c (q . 8) ()))))) (q . 8)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c (c (q . 3) (q . 4)) (c (q . 6) ()))))) ()) () (q 8 (q . "assertion failed at nested_unions.rue:96:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:95:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:94:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:93:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:92:5"))) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (a (i (not (l (f 1))) (q 2 (i (= (f (r 1)) (q . 1)) (q 1 . 1) (q 32 (l (f (r (r 1)))))) 1) ()) 1) (q 1 . 1) (q 7 (f 1))) 1) (q 5 (r (r (r 1)))) ()) 1)) ()))
+  byte_cost: 4764000
+  clvm_error: clvm raise ()
+  debug_clvm_error: clvm raise "assertion failed at nested_unions.rue:94:5"
+- name: tree_fields
+  program: (a (q 2 (q 2 (i (= (a 13 (c (c (c 9 24) 12) (c (c 9 26) 14))) (q . 4321)) (q 2 (i (= (a 13 (c (c 8 (c 9 28)) (c 10 (c (q . 7) 30)))) (q . 4321)) (q 2 (i (a 13 (c (c (c 9 24) 12) 6)) (q 8) (q 2 (i (a 13 (c 4 (c 10 (c (q . 7) 30)))) (q 8) ()) 1)) 1) (q 8)) 1) (q 8)) 1) (c (q (((q . 2) . 1) (q . 2) . 20) ((q . 2) . 300) () . 4000) 1)) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (l 8) (q 32 (l 10)) (q 1 . 1)) 1) (q 2 (i (a (i (l 9) (q 9 11 (q . 7)) (q 1 . 1)) 1) (q 16 12 14 13 15) ()) 1) ()) 1)) ()))
+  debug_program: (a (q 2 (q 2 (i (= (a 13 (c (c (c 9 (r (f (f 2)))) (c (f (r (f 2))) (r (r (f 2))))) (c (c 9 (r (f (r 2)))) (c (f (r (r 2))) (r (r (r 2))))))) (q . 4321)) (q 2 (i (= (a 13 (c (c (c (f (f (f 2))) (r (f (f 2)))) (c 9 (r (r (f 2))))) (c (c (f (f (r 2))) (r (f (r 2)))) (c (q . 7) (r (r (r 2))))))) (q . 4321)) (q 2 (i (= (a 13 (c (c (c 9 (r (f (f 2)))) (c (f (r (f 2))) (r (r (f 2))))) (c (c (f (f (r 2))) (r (f (r 2)))) (c (f (r (r 2))) (r (r (r 2))))))) ()) (q 2 (i (= (a 13 (c (c (c (f (f (f 2))) (r (f (f 2)))) (c (f (r (f 2))) (r (r (f 2))))) (c (c (f (f (r 2))) (r (f (r 2)))) (c (q . 7) (r (r (r 2))))))) ()) () (q 8 (q . "assertion failed at nested_unions.rue:116:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:115:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:114:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:113:5"))) 1) (c (c (c (c (c (q . 1) (q . 2)) (q . 1)) (c (c (q . 1) (q . 2)) (q . 20))) (c (c (c (q . 1) (q . 2)) (q . 300)) (c () (q . 4000)))) 1)) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (a (i (not (l (f (f (f 1))))) (q 1 . 1) (q 32 (l (f (r (f 1)))))) 1) (q 2 (i (not (l (f (f (r 1))))) (q 1 . 1) (q 9 (f (r (r 1))) (q . 7))) 1) ()) 1) (q 16 (+ (+ (r (f (f 1))) (r (r (f 1)))) (r (f (r 1)))) (r (r (r 1)))) ()) 1)) ()))
+  output: ()
+  runtime_cost: 12182
+  byte_cost: 5100000
+  total_cost: 5112182
+- name: spread_field_after_the_union
+  program: (a (q 2 (i (= (a 4 (c (q . 1) (c 6 (q (q . 2) . 3)))) (q . 3)) (q 2 (i (= (a 4 (c (q . 1) (c (q 1 . 2) (c 6 (q . 4))))) (q . 4)) (q 2 (i (a 4 (q 1 (q . 2) (q . 2) . 4)) (q 8) ()) 1) (q 8)) 1) (q 8)) 1) (c (c (q 2 (i (l 5) (q 2 (i (l 5) (q 2 (i (l 11) () (q . 15)) 1) ()) 1) (q . 15)) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)) ()))
+  debug_program: (a (q 2 (i (= (a 4 (c (q . 1) (c 6 (c (c (q . 1) (q . 2)) (q . 3))))) (q . 3)) (q 2 (i (= (a 4 (c (q . 1) (c (c (q . 1) (q . 2)) (c 6 (q . 4))))) (q . 4)) (q 2 (i (= (a 4 (c (q . 1) (c (c (q . 1) (q . 2)) (c (c (q . 1) (q . 2)) (q . 4))))) ()) () (q 8 (q . "assertion failed at nested_unions.rue:130:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:129:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:128:5"))) 1) (c (c (q 2 (i (a (i (not (l (f (r 1)))) (q 1 . 1) (q 2 (i (l (f (r 1))) (q 32 (l (f (r (r 1))))) ()) 1)) 1) (q 6 (r (r 1))) ()) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)) ()))
+  output: ()
+  runtime_cost: 4407
+  byte_cost: 3228000
+  total_cost: 3232407
+- name: field_narrowed_again
+  program: (a (q 2 (i (= (a 6 (c 4 (c (q . 1) (c 4 (q 5))))) (q . 1)) (q 2 (i (= (a 6 (c 4 (q 2 (pubkey_for_exp . 400) 5))) (q . 435)) (q 2 (i (a 6 (c 4 (q 3 (pubkey_for_exp . 400) 5))) (q 8) ()) 1) (q 8)) 1) (q 8)) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (= 5 (q . 1)) (q 1 . 1) (q 9 5 (q . 2))) 1) (q 2 (i (l 11) (q 16 19 27 23) (q . 5)) 1) ()) 1)) ()))
+  debug_program: (a (q 2 (i (= (a 6 (c 4 (c (q . 1) (c 4 (c (q . 5) ()))))) (q . 1)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c (c (q . 30) (q . 400)) (c (q . 5) ()))))) (q . 435)) (q 2 (i (= (a 6 (c 4 (c (q . 3) (c (c (q . 30) (q . 400)) (c (q . 5) ()))))) ()) () (q 8 (q . "assertion failed at nested_unions.rue:149:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:148:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:147:5"))) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (= (f (r 1)) (q . 1)) (q 1 . 1) (q 9 (f (r 1)) (q . 2))) 1) (q 2 (i (not (l (f (r (r 1))))) (q 5 (r 1)) (q 16 (+ (f (f (r (r 1)))) (r (f (r (r 1))))) (f (r (r (r 1)))))) 1) ()) 1)) ()))
+  output: ()
+  runtime_cost: 6490
+  byte_cost: 3516000
+  total_cost: 3522490
+- name: destructure_and_update
+  program: (a (q 2 (i (= (a 6 (c 4 (q 1 (i . 4) 100))) (q . 211)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c 4 (q 100))))) (q . 212)) () (q 8)) 1) (q 8)) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (= 5 (q . 1)) (q 1 . 1) (q 32 (l 11))) 1) (q 2 (q 16 11 47 10 46) (c (c 2 (c (q . 10) 7)) 1)) ()) 1)) ()))
+  debug_program: (a (q 2 (i (= (a 6 (c 4 (c (q . 1) (c (c (q . 3) (q . 4)) (c (q . 100) ()))))) (q . 211)) (q 2 (i (= (a 6 (c 4 (c (q . 2) (c 4 (c (q . 100) ()))))) (q . 212)) () (q 8 (q . "assertion failed at nested_unions.rue:165:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:164:5"))) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (a (i (= (f (r 1)) (q . 1)) (q 1 . 1) (q 32 (l (f (r (r 1)))))) 1) (q 2 (q 16 (+ (+ (f (r 4)) (f (r (r (r 4))))) (f (r 6))) (f (r (r (r 6))))) (c (c 1 (c (f 1) (c (q . 10) (r (r 1))))) 1)) ()) 1)) ()))
+  output: ()
+  runtime_cost: 7498
+  byte_cost: 3084000
+  total_cost: 3091498
+- name: enum_variant_field
+  program: (a (q 2 (i (= (a 4 (c () (c 6 (q (q . 2) 5)))) (q . 5)) (q 2 (i (= (a 4 (c () (c (q 1 . 2) (c 6 (q 6))))) (q . 6)) (q 2 (i (a 4 (q () (q . 2) (q . 2) 7)) (q 8) (q 2 (i (= (a 4 (q 1 8)) (q . 8)) () (q 8)) 1)) 1) (q 8)) 1) (q 8)) 1) (c (c (q 2 (i 2 (q . 5) (q 2 (i (l 5) (q 2 (i (l 11) () (q . 23)) 1) (q . 23)) 1)) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)) ()))
+  debug_program: (a (q 2 (i (= (a 4 (c () (c 6 (c (c (q . 1) (q . 2)) (c (q . 5) ()))))) (q . 5)) (q 2 (i (= (a 4 (c () (c (c (q . 1) (q . 2)) (c 6 (c (q . 6) ()))))) (q . 6)) (q 2 (i (= (a 4 (c () (c (c (q . 1) (q . 2)) (c (c (q . 1) (q . 2)) (c (q . 7) ()))))) ()) (q 2 (i (= (a 4 (c (q . 1) (c (q . 8) ()))) (q . 8)) () (q 8 (q . "assertion failed at nested_unions.rue:183:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:182:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:181:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:180:5"))) 1) (c (c (q 2 (i (= (f 1) ()) (q 2 (i (a (i (not (l (f (r 1)))) (q 1 . 1) (q 32 (l (f (r (r 1)))))) 1) (q 5 (r (r (r 1)))) ()) 1) (q 5 (r 1))) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)) ()))
+  output: ()
+  runtime_cost: 5445
+  byte_cost: 3708000
+  total_cost: 3713445
+- name: example_from_the_issue
+  program: ()
+  debug_program: (a (q 2 (i (= (a 2 (c (q . 1) (c () (c (q . 3) (c (q . 4) ()))))) (q . 4)) (q 2 (i (= (a 2 (c (q . 1) (c (q . 2) (c () (c (q . 5) ()))))) (q . 5)) (q 2 (i (= (a 2 (c (q . 1) (c (q . 2) (c (q . 3) (c (q . 5) ()))))) ()) () (q 8 (q . "assertion failed at nested_unions.rue:205:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:204:5"))) 1) (q 8 (q . "assertion failed at nested_unions.rue:203:5"))) 1) (c (q 2 (i (a (i (a (i (a (i (not (l (f (r 1)))) (q 9 (f (r 1)) ()) ()) 1) (q 32 (l (f (r (r 1))))) ()) 1) (q 1 . 1) (q 2 (i (not (l (f (r 1)))) (q 2 (i (not (l (f (r (r 1))))) (q 9 (f (r (r 1))) ()) ()) 1) ()) 1)) 1) (q 5 (r (r (r 1)))) ()) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
