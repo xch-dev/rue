@@ -30,8 +30,7 @@ use rue_lir::ClvmTarget;
 use rue_options::CompilerOptions;
 use rue_parser::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 use rue_types::{
-    CallSolver, Check, CheckError, Comparison, Inference, TooComplex, Type, TypeId,
-    contains_function_or_generic,
+    CallSolver, Check, CheckError, Comparison, Inference, TooComplex, Type, TypeId, function_values,
 };
 
 use crate::{
@@ -1064,13 +1063,15 @@ impl Compiler {
         &mut self,
         node: &impl GetTextRange,
         generics: HashMap<TypeId, TypeId>,
-        recursive: HashSet<TypeId>,
+        args: Option<TextRange>,
+        recursive: Vec<TypeId>,
     ) {
         if !generics.is_empty() {
             let srcloc = self.srcloc(node);
             self.generic_guards.push_instantiation(Instantiation {
                 srcloc,
                 generics,
+                args: args.map(|range| range.start().into()..range.end().into()),
                 recursive,
             });
         }
@@ -1989,7 +1990,11 @@ impl Compiler {
     ) -> Option<Check> {
         let error = match rue_types::check(self.db.types_mut(), &self.builtins.types, from, to) {
             Ok(check) => {
-                if check != Check::None && contains_function_or_generic(self.db.types_mut(), from) {
+                if check != Check::None
+                    && !function_values(self.db.types_mut(), from)
+                        .generics
+                        .is_empty()
+                {
                     let srcloc = self.srcloc(node);
                     self.generic_guards
                         .push_guard(GenericGuard { srcloc, from, to });

@@ -543,7 +543,8 @@ pub fn is_uninhabited(arena: &mut Arena<Type>, id: TypeId) -> bool {
     !inhabited.contains(&root)
 }
 
-pub(crate) fn resolve_refs(arena: &Arena<Type>, mut id: TypeId) -> TypeId {
+/// The type that a reference, or a chain of them, is to.
+pub fn resolve_refs(arena: &Arena<Type>, mut id: TypeId) -> TypeId {
     while let Type::Ref(inner) = arena[id] {
         id = inner;
     }

@@ -92,6 +92,43 @@ test fn lambda_that_checks_its_parameter() -> Int {
     first_match([1, 2], fn(value) => value is 2, 3)
 }
 
+// The same for a lambda that's next to the value, whose parameter is left as `T`, including where
+// one call is inside the other
+fn check_own<T>(check: (fn(value: T) -> Bool, T)) -> Bool {
+    check.first(check.rest)
+}
+
+test fn separate_calls_with_lambdas_in_pairs() -> Bool {
+    check_own((fn(value) => value is 3, 3)) && check_own((fn(_f) => true, fn() => 4))
+}
+
+test fn call_inside_a_lambda_in_a_pair() -> Bool {
+    check_own((fn(_f) => check_own((fn(value) => value is 3, 3)), fn() => 4))
+}
+
+test fn call_with_a_function_inside_a_lambda_in_a_pair() -> Bool {
+    check_own((fn(value) => value is 3 && check_own((fn(_f) => true, fn() => 4)), 3))
+}
+
+struct Item {
+    value: Int,
+}
+
+mod functions {
+    export struct Item {
+        value: fn() -> Int,
+    }
+}
+
+// The types that a generic is instantiated as aren't confused if they have the same name
+fn is_zero_item<T>(value: (T, Int)) -> Bool {
+    value.rest is 0
+}
+
+test fn types_with_the_same_name() -> Bool {
+    is_zero_item((functions::Item { value: fn() => 1 }, 0)) && is_zero_item((Item { value: 1 }, 0))
+}
+
 test fn values_that_are_not_functions() -> Int {
     first_present([nil, 4], 5) + unwrap_or(nil, 6) + grow(2, 7)
 }

@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use log::debug;
+use rowan::TextRange;
 use rue_ast::{AstExpr, AstFunctionCallExpr, AstLambdaExpr, AstNode};
 use rue_diagnostic::{DiagnosticKind, Note, SpreadTarget};
 use rue_hir::{FunctionCall, Hir, Symbol, Value};
@@ -268,6 +269,9 @@ pub fn compile_function_call_expr(
         ctx.instantiate_generics(
             call.syntax(),
             instantiated,
+            args.iter()
+                .map(|arg| arg.syntax().text_range())
+                .reduce(TextRange::cover),
             renamed.values().copied().collect(),
         );
 
