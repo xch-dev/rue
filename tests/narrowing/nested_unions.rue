@@ -184,16 +184,20 @@ test fn enum_variant_field() {
     assert amount(Action::Burn { amount: 8 }) == 8;
 }
 
-// A guard on the whole value can leave a member of the union that can't have any values, once a
-// field was narrowed in it, which adds nothing to the types of the other fields
+// Narrowing `a` and then the whole value leaves a member of the union that can't have any values,
+// without a pair on the way to `b`, which adds nothing to the type of `b`
 fn impossible_member(value: Pairs) -> Int {
-    if value is ((Bytes32, Any), (1, Any)) | (((Int, Int), Any), Any) && value.a is (Any, Any) {
-        if value is ((Any, Bytes32), (Any, Bytes32)) {
+    if value is ((Bytes32, Any), Any) | (Any, (1, Any)) {
+        if value.a is Bytes32 {
             return 1;
         }
 
-        if value.b is Bytes32 {
+        if value is ((Any, (Any, Any)), (Any, Bytes32)) {
             return 2;
+        }
+
+        if value.b is Bytes32 {
+            return 3;
         }
 
         return value.b.first;
@@ -210,10 +214,11 @@ tree struct Pairs {
 }
 
 test fn member_without_values() {
-    assert impossible_member(Pairs { a: (1, 2), b: HASH, c: 1, d: HASH }) == 1;
-    assert impossible_member(Pairs { a: (1, 2), b: HASH, c: 1, d: (3, 4) }) == 2;
-    assert impossible_member(Pairs { a: (1, 2), b: (5, 6), c: 1, d: HASH }) == 5;
-    assert impossible_member(Pairs { a: HASH, b: HASH, c: 1, d: HASH }) == 0;
+    assert impossible_member(Pairs { a: HASH, b: HASH, c: 1, d: HASH }) == 1;
+    assert impossible_member(Pairs { a: (1, 2), b: (5, 6), c: 1, d: HASH }) == 2;
+    assert impossible_member(Pairs { a: (1, 2), b: HASH, c: 1, d: HASH }) == 3;
+    assert impossible_member(Pairs { a: (1, 2), b: (5, 6), c: 1, d: (3, 4) }) == 5;
+    assert impossible_member(Pairs { a: (1, 2), b: (5, 6), c: 2, d: (3, 4) }) == 0;
 }
 
 // The example from the issue

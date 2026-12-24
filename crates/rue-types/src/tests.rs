@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use crate::test_types::Db;
 use crate::{
     AtomSemantic, BranchId, BuiltinTypes, CandidateKind, Choices, Comparison, Inference,
-    InferenceCandidates, MAX_SPLIT_PAIRS, Struct, Type, TypeId, Union, add_expected_bounds, check,
-    compare, extract_atoms, extract_functions, extract_pairs, extract_structs, infer_from_expected,
-    is_non_contractive, resolve_inference, resolve_inference_with_bounds,
-    resolve_inference_with_fallback, stringify, substitute, substitute_with_mappings, subtract,
-    subtract_detailed, unwrap_semantic,
+    InferenceCandidates, MAX_SPLIT_PAIRS, Struct, Type, TypeId, TypePath, Union,
+    add_expected_bounds, check, compare, extract_atoms, extract_functions, extract_pairs,
+    extract_structs, infer_from_expected, is_non_contractive, is_uninhabited, resolve_inference,
+    resolve_inference_with_bounds, resolve_inference_with_fallback, stringify, substitute,
+    substitute_with_mappings, subtract, subtract_detailed, type_at_path, unwrap_semantic,
 };
 
 mod functions {
@@ -768,6 +768,59 @@ mod structs {
         assert_eq!(db.cmp(node, other), Comparison::Cast);
         assert_eq!(db.cmp(node, int), Comparison::Invalid);
         assert_eq!(db.name(node), "Node");
+    }
+
+    #[test]
+    fn type_at_path_of_unions() {
+        let mut db = Db::new();
+        let b = db.builtins;
+        let path = [TypePath::Rest, TypePath::First];
+
+        let int_nil = db.pair(b.int, b.nil);
+        let bytes_nil = db.pair(b.bytes, b.nil);
+        let a = db.pair(b.nil, int_nil);
+        let c = db.pair(b.int, bytes_nil);
+
+        // The part is the union of what it is in each member, at any step
+        let union = db.union(&[a, c]);
+        let part = type_at_path(&mut db.arena, union, &path).unwrap();
+        assert_eq!(stringify(&mut db.arena, part), "Int | Bytes");
+
+        let inner = db.union(&[int_nil, bytes_nil]);
+        let nested = db.pair(b.nil, inner);
+        let part = type_at_path(&mut db.arena, nested, &path).unwrap();
+        assert_eq!(stringify(&mut db.arena, part), "Int | Bytes");
+
+        // If it's the same type in each of them, it isn't a union
+        let d = db.pair(b.int, int_nil);
+        let union = db.union(&[a, d]);
+        assert_eq!(type_at_path(&mut db.arena, union, &path), Some(b.int));
+
+        // A member without values adds nothing to it, on its own or at a later step
+        let union = db.union(&[a, b.never]);
+        assert_eq!(type_at_path(&mut db.arena, union, &path), Some(b.int));
+        let impossible = db.pair(b.int, b.never);
+        let union = db.union(&[impossible, a]);
+        assert_eq!(type_at_path(&mut db.arena, union, &path), Some(b.int));
+
+        // And if none of the members have values, neither does the part
+        let nevers = db.union(&[b.never, b.never]);
+        for ty in [b.never, nevers, impossible] {
+            let part = type_at_path(&mut db.arena, ty, &path).unwrap();
+            assert!(is_uninhabited(&mut db.arena, part));
+        }
+
+        // There's no part if the value could be something other than a pair on the way to it
+        let atom_rest = db.pair(b.int, b.nil);
+        let maybe_atom_rest = db.union(&[a, atom_rest]);
+        let maybe_atom = db.union(&[a, b.nil]);
+        let any_rest = db.pair(b.int, b.permissive_any);
+        for ty in [b.nil, atom_rest, maybe_atom_rest, maybe_atom, any_rest] {
+            assert_eq!(type_at_path(&mut db.arena, ty, &path), None);
+        }
+
+        // Without any steps, it's the type itself
+        assert_eq!(type_at_path(&mut db.arena, union, &[]), Some(union));
     }
 
     #[test]

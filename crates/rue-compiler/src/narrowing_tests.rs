@@ -327,6 +327,29 @@ fn fields_after_nested_unions_are_read_and_narrowed_in_few_steps() {
     assert!(many < few * 6, "took {few} steps, then {many}");
 }
 
+/// Each step of the path to a field used to substitute the rest of the struct again, which was
+/// quadratic in the number of fields.
+#[test]
+fn reading_a_field_substitutes_its_struct_once() {
+    let steps = |count: usize| {
+        let mut fields = String::new();
+
+        for i in 0..count {
+            writeln!(fields, "    f{i}: Int,").unwrap();
+        }
+
+        let last = count - 1;
+        let source =
+            format!("struct Fields {{\n{fields}}}\n\nfn main(x: Fields) -> Int {{ x.f{last} }}\n");
+        let (compiled, steps) = count_steps(|| compile(&source));
+        compiled.assert_no_errors();
+        steps
+    };
+
+    let (few, many) = (steps(100), steps(200));
+    assert!(many < few * 3, "took {few} steps, then {many}");
+}
+
 #[test]
 fn guards_between_types_that_do_not_overlap_are_errors() {
     let compiled = compile(

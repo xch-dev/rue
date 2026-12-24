@@ -5,7 +5,7 @@ use indexmap::{IndexSet, indexset};
 
 use crate::{
     AtomRestriction, FieldShape, FunctionType, Pair, Struct, Type, TypeId, TypePath, Union, Walk,
-    substitute, walk_leaves,
+    is_uninhabited, substitute, walk_leaves,
 };
 
 #[derive(Debug, Clone)]
@@ -91,7 +91,7 @@ pub fn type_at_path(arena: &mut Arena<Type>, id: TypeId, path: &[TypePath]) -> O
         let pairs = extract_pairs_impl(arena, id, true);
 
         if pairs.is_empty() {
-            return has_no_values(arena, id).then_some(id);
+            return is_uninhabited(arena, id).then_some(id);
         }
 
         let parts: IndexSet<TypeId> = pairs.into_iter().map(|pair| pair.part(step)).collect();
@@ -99,15 +99,6 @@ pub fn type_at_path(arena: &mut Arena<Type>, id: TypeId, path: &[TypePath]) -> O
     }
 
     Some(id)
-}
-
-/// Whether an already substituted type is `Never`, or a union of nothing else.
-fn has_no_values(arena: &Arena<Type>, id: TypeId) -> bool {
-    walk_leaves(arena, id, Walk::Leaves, |_, ty, _| match ty {
-        Type::Never => ControlFlow::Continue(()),
-        _ => ControlFlow::Break(()),
-    })
-    .is_continue()
 }
 
 /// The type of each field of a struct, which is the part of its inner type where its shape puts
