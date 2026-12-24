@@ -4,8 +4,8 @@ use id_arena::Arena;
 use indexmap::{IndexSet, indexset};
 
 use crate::{
-    AtomRestriction, FieldShape, FunctionType, Pair, Struct, Type, TypeId, Union, Walk, substitute,
-    walk_leaves,
+    AtomRestriction, FieldShape, FunctionType, Pair, Struct, Type, TypeId, Union, Walk,
+    for_each_leaf, substitute, walk_leaves,
 };
 
 #[derive(Debug, Clone)]
@@ -165,6 +165,21 @@ pub fn extract_functions(arena: &mut Arena<Type>, id: TypeId, strict: bool) -> V
         ControlFlow::Break(()) => Vec::new(),
         ControlFlow::Continue(()) => functions,
     }
+}
+
+/// The structs that the type is, or is a union of, along with anything else in the union, which
+/// is left out.
+pub fn extract_member_structs(arena: &mut Arena<Type>, id: TypeId) -> Vec<Struct> {
+    let id = substitute(arena, id);
+    let mut structs = Vec::new();
+
+    for_each_leaf(arena, id, Walk::ToStructs, |_, ty| {
+        if let Type::Struct(ty) = ty {
+            structs.push(ty.clone());
+        }
+    });
+
+    structs
 }
 
 /// If every variant of the type is an instance of the same struct (such as a struct and a

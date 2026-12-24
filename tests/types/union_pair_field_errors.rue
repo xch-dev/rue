@@ -1,0 +1,67 @@
+// A union of different structs doesn't have their fields, so `first` and `rest` would be the parts
+// of the pair that each struct is compiled to, rather than the fields that are called that
+
+struct Transfer {
+    kind: 0,
+    amount: Int,
+    ...rest: List<Int>,
+}
+
+struct Burn {
+    kind: 1,
+    ...rest: List<Int>,
+}
+
+struct Last {
+    kind: 2,
+    first: Int,
+}
+
+type Action = Transfer | Burn;
+
+fn main(action: Action, last: Transfer | Last, wrapped: (Int, Int) | Last, inline_action: Action) {
+    assert total(action.rest) == 0;
+
+    let { rest } = action;
+    assert total(rest) == 0;
+
+    let { rest: renamed } = inline_action;
+    assert total(renamed) == 0;
+
+    assert last.first is nil;
+    assert wrapped.first == 0;
+
+    if action is Burn {
+        // Once it's narrowed to one of them, it's that struct's field
+        assert total(action.rest) == 0;
+    }
+}
+
+fn generic<T>(action: Transfer | (Int, T)) -> List<Int> | T {
+    action.rest
+}
+
+fn total(values: List<Int>) -> Int {
+    if values is nil {
+        0
+    } else {
+        values.first + total(values.rest)
+    }
+}
+
+enum Step {
+    Pay { amount: Int, ...rest: List<Int> },
+    Skip { ...rest: List<Int> },
+    Stop,
+}
+
+test fn pattern_for_two_variants() {
+    let step: Step = Step::Pay { amount: 100, rest: [5, 6] };
+
+    let sum = match step {
+        Step::Pay | Step::Skip { rest } => total(rest),
+        Step::Stop => 0,
+    };
+
+    assert sum == 11;
+}

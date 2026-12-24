@@ -136,6 +136,12 @@ pub fn compile_field(ctx: &mut Compiler, expr: Value, name: &Field<'_>) -> Field
             }
         }
         Type::Pair(_) | Type::Union(_) => {
+            if let &Field::Named(name) = name
+                && is_field_of_member(ctx, ty, name)
+            {
+                return FieldResult::Unknown;
+            }
+
             let pairs = rue_types::extract_pairs(ctx.types_mut(), ty, true);
 
             match name {
@@ -208,6 +214,26 @@ pub fn compile_field(ctx: &mut Compiler, expr: Value, name: &Field<'_>) -> Field
             compile_struct_field(ctx, expr, &ty, name)
         }
     }
+}
+
+/// Whether a struct in the union declares a field called `first` or `rest` that isn't the same part
+/// of the value as the `first` or `rest` of the pair it's compiled to. The name could mean either
+/// one, such as `rest` in a union of two structs that each end with `...rest`, so it isn't a field
+/// of the union.
+fn is_field_of_member(ctx: &mut Compiler, ty: TypeId, name: &str) -> bool {
+    let step = match name {
+        "first" => TypePath::First,
+        "rest" => TypePath::Rest,
+        _ => return false,
+    };
+
+    rue_types::extract_member_structs(ctx.types_mut(), ty)
+        .iter()
+        .any(|ty| {
+            ty.fields
+                .get_index_of(name)
+                .is_some_and(|index| ty.shape().path(index) != Some(vec![step]))
+        })
 }
 
 fn compile_struct_field(

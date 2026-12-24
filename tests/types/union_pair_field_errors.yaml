@@ -1,0 +1,9 @@
+diagnostics:
+- Unknown field `rest` on type `Action` at union_pair_field_errors.rue:23:25
+- Unknown field `rest` on type `Action` at union_pair_field_errors.rue:25:11
+- Unknown field `rest` on type `Action` at union_pair_field_errors.rue:28:11
+- Unknown field `first` on type `Transfer | Last` at union_pair_field_errors.rue:31:17
+- Unknown field `first` on type `(Int, Int) | Last` at union_pair_field_errors.rue:32:20
+- Unused function `generic` at union_pair_field_errors.rue:40:4
+- Unknown field `rest` on type `Transfer | (Int, T)` at union_pair_field_errors.rue:41:12
+- Unknown field `rest` on type `Step::Pay | Step::Skip` at union_pair_field_errors.rue:62:34

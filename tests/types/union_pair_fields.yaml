@@ -1,0 +1,29 @@
+tests:
+- name: different_structs
+  program: (a (q 16 4 10) (c (q 1 2) 1))
+  debug_program: (a (q 2 (q 16 (f (a 5 (c 2 ()))) (f (r (a 5 (c 2 ()))))) (c (c (q . 1) (c (q . 2) ())) 1)) (c (q . 2) ()))
+  output: "3"
+  runtime_cost: 1090
+  byte_cost: 324000
+  total_cost: 325090
+- name: same_part
+  program: (a (q 2 (q 2 (i 2 (q 16 9 4) ()) 1) (c 6 1)) (c (q 3 4) 1))
+  debug_program: (a (q 2 (q 2 (q 2 (i (not 2) () (q 16 (f (a 11 (c 5 ()))) (f 2))) 1) (c (r (a 5 (c 2 ()))) 1)) (c (c (q . 3) (c (q . 4) ())) 1)) (c (q . 2) ()))
+  output: "7"
+  runtime_cost: 1629
+  byte_cost: 684000
+  total_cost: 685629
+- name: narrowed
+  program: (a (q 2 (q 2 (i 4 () (q 2 5 (c 5 14))) 1) (c (q () 100 5 6) 1)) (c (q 2 (i 3 (q 16 5 (a 2 (c 2 7))) ()) 1) ()))
+  debug_program: (a (q 2 (q 2 (q 2 (i (= (f 2) ()) (q 2 19 (c 19 (r (r 2)))) ()) 1) (c (a 13 (c 2 ())) 1)) (c (c () (c (q . 100) (c (q . 5) (c (q . 6) ())))) 1)) (c (c (q 2 (i (not 3) () (q 16 (f 3) (a 2 (c 2 (r 3))))) 1) (q . 2)) ()))
+  output: "11"
+  runtime_cost: 4119
+  byte_cost: 1236000
+  total_cost: 1240119
+- name: pair_pattern
+  program: (q . 1)
+  debug_program: (a (q 2 (q 2 (q 5 2) (c (a 5 (c 2 ())) 1)) (c (c (q . 1) (c (q . 5) (c (q . 6) ()))) 1)) (c (q . 2) ()))
+  output: "1"
+  runtime_cost: 20
+  byte_cost: 36000
+  total_cost: 36020

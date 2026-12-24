@@ -1,0 +1,77 @@
+// The unions in these tests overlap on purpose
+#![allow(indistinguishable_union_member)]
+
+// The `first` and `rest` of a union of pairs are the parts of the pair, which includes a struct that
+// doesn't have a field with that name, or whose field is that part of the pair
+
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+struct Cell {
+    first: Int,
+    ...rest: List<Int>,
+}
+
+struct Tagged {
+    first: Int,
+    second: Int,
+}
+
+test fn different_structs() -> Int {
+    let value: Point | Tagged = Point { x: 1, y: 2 };
+    identity(value).first + identity(value).rest.first
+}
+
+test fn same_part() -> Int {
+    let cell: Cell | (Int, List<Int>) = Cell { first: 3, rest: [4] };
+    let list = identity(cell).rest;
+
+    if list is nil {
+        0
+    } else {
+        identity(cell).first + list.first
+    }
+}
+
+test fn narrowed() -> Int {
+    let value: Transfer | Burn = Transfer { kind: 0, amount: 100, rest: [5, 6] };
+    let value = identity(value);
+
+    if value is Transfer {
+        total(value.rest)
+    } else {
+        0
+    }
+}
+
+test fn pair_pattern() -> Int {
+    // A pair pattern always takes the pair apart
+    let value: Transfer | Burn = Burn { kind: 1, rest: [5, 6] };
+    let (kind, _rest) = identity(value);
+    kind
+}
+
+struct Transfer {
+    kind: 0,
+    amount: Int,
+    ...rest: List<Int>,
+}
+
+struct Burn {
+    kind: 1,
+    ...rest: List<Int>,
+}
+
+fn total(values: List<Int>) -> Int {
+    if values is nil {
+        0
+    } else {
+        values.first + total(values.rest)
+    }
+}
+
+extern fn identity<T>(value: T) -> T {
+    value
+}
