@@ -5,15 +5,18 @@ use indexmap::IndexMap;
 use rue_diagnostic::{DiagnosticKind, Note, SrcLoc};
 use rue_types::{
     CheckError, FunctionValues, Type, TypeId, function_values, resolve_refs,
-    substitute_with_mappings,
+    substitute_with_mappings, unwrap_semantic,
 };
 
 use crate::Compiler;
 
-/// How many types with a function in them are followed from the call that instantiates a generic as
-/// one, through the calls that pass it on. A function that calls itself with a larger type each
-/// time has no end of them.
-const MAX_FUNCTION_TYPES: usize = 256;
+/// How many new types with a function in them are made from the one that a call instantiates a
+/// generic as, by following the calls that pass it on as a part of another type.
+const MAX_FUNCTION_TYPES: usize = 64;
+
+/// How many times the type can be made a part of another one. A function that calls itself with a
+/// larger type each time has no end of them.
+const MAX_FUNCTION_DEPTH: usize = 8;
 
 /// A type guard or `match` arm that checks a value of a type with generics in it at runtime.
 #[derive(Debug, Clone)]
@@ -151,7 +154,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
                 generics,
             } = function_values(ctx.types_mut(), ty);
             let instantiated = Instantiated { generic, ty, call };
-            let ty = resolve_refs(ctx.types_mut(), ty);
+            let ty = unwrap_semantic(ctx.types_mut(), ty, true);
             let is_function = matches!(ctx.ty(ty), Type::Function(_));
 
             calls_by_generic
@@ -222,12 +225,15 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
 /// Reports the guards that check a function that the call instantiates generics as, in one error.
 fn check_call(ctx: &mut Compiler, uses: &Uses<'_>, call: &SrcLoc, functions: Vec<Instantiated>) {
     let mut visited: HashSet<Instantiated> = functions.iter().copied().collect();
-    let mut queue = VecDeque::from(functions);
+    let mut queue: VecDeque<_> = functions
+        .into_iter()
+        .map(|function| (function, 0))
+        .collect();
     let mut types = 0;
     let mut checked = None;
     let mut guards: IndexMap<_, &SrcLoc> = IndexMap::new();
 
-    while let Some(function) = queue.pop_front() {
+    while let Some((function, depth)) = queue.pop_front() {
         let mappings = HashMap::from([(function.generic, function.ty)]);
 
         for &(guard, binding) in uses.guards.get(&function.generic).into_iter().flatten() {
@@ -251,18 +257,19 @@ fn check_call(ctx: &mut Compiler, uses: &Uses<'_>, call: &SrcLoc, functions: Vec
 
             // A generic that's passed on as it is stays the same type, so that calls which only do
             // that are followed once
-            let ty = if resolve_refs(ctx.types_mut(), outer.ty) == function.generic {
-                function.ty
-            } else if types == MAX_FUNCTION_TYPES {
+            let (ty, depth) = if resolve_refs(ctx.types_mut(), outer.ty) == function.generic {
+                (function.ty, depth)
+            } else if types == MAX_FUNCTION_TYPES || depth == MAX_FUNCTION_DEPTH {
                 continue;
             } else {
                 types += 1;
-                substitute_with_mappings(ctx.types_mut(), outer.ty, &mappings)
+                let ty = substitute_with_mappings(ctx.types_mut(), outer.ty, &mappings);
+                (ty, depth + 1)
             };
             let outer = Instantiated { ty, ..outer };
 
             if visited.insert(outer) {
-                queue.push_back(outer);
+                queue.push_back((outer, depth));
             }
         }
     }

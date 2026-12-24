@@ -46,6 +46,8 @@ fn matches_literals<T>(value: T) -> Int {
     }
 }
 
+type Callback = fn() -> Int;
+
 fn main(number: Int) -> Bool {
     let in_pair = check_own((fn(value) => value is 3, fn() => number));
     let other_call = check_own((fn(value) => value is 3, number));
@@ -53,11 +55,24 @@ fn main(number: Int) -> Bool {
         fn(_f) => check_own((fn(value) => value is 3, fn() => number)),
         fn() => number,
     ));
+    let callback: Callback = fn() => number;
+    let both_aliased = check_own((
+        fn(_f) => check_own((fn(value) => value is 3, callback)),
+        callback,
+    ));
     let passed_on = check_own((fn(value) => is_three(value), fn() => number));
     let rotated = rotate(4, 1, 2, 3, 4, fn() => number);
     let both = starts_with_three(Item { value: number })
         && starts_with_three(functions::Item { value: fn() => 1 });
     let in_target = second_is_two((fn() => 1, fn() => number));
     let in_match = matches_literals(fn() => number) == 30;
-    in_target && in_match && in_pair && other_call && both_nested && passed_on && rotated && both
+    in_target
+        && in_match
+        && in_pair
+        && other_call
+        && both_nested
+        && both_aliased
+        && passed_on
+        && rotated
+        && both
 }
