@@ -2,11 +2,24 @@ use std::ops::ControlFlow;
 
 use id_arena::Arena;
 
-use crate::{Check, FxHashSet, Type, TypeId, Walk, extract_pairs, substitute, walk_leaves};
+use crate::{
+    Check, FxHashSet, Type, TypeId, TypePath, Walk, extract_pairs, substitute, walk_leaves,
+};
 
 /// Whether a value of the type can have a function anywhere in it, including where the type
 /// doesn't say what the value is, such as in `Any` or a generic.
 pub fn may_contain_function(arena: &mut Arena<Type>, id: TypeId) -> bool {
+    contains_leaf(arena, id, |ty| {
+        matches!(
+            ty,
+            Type::Function(_) | Type::Any | Type::Generic(_) | Type::Unresolved
+        )
+    })
+}
+
+/// Whether the type of any part of a value of the type, that isn't made of other types itself, is
+/// one that's looked for.
+fn contains_leaf(arena: &mut Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) -> bool) -> bool {
     let mut stack = vec![substitute(arena, id)];
     let mut visited = FxHashSet::default();
 
@@ -16,8 +29,13 @@ pub fn may_contain_function(arena: &mut Arena<Type>, id: TypeId) -> bool {
         }
 
         match &arena[id] {
-            Type::Function(_) | Type::Any | Type::Generic(_) | Type::Unresolved => return true,
-            Type::Never | Type::Atom(_) => {}
+            ty if is_leaf(ty) => return true,
+            Type::Function(_)
+            | Type::Any
+            | Type::Generic(_)
+            | Type::Unresolved
+            | Type::Never
+            | Type::Atom(_) => {}
             Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
             Type::Union(union) => stack.extend(&union.types),
             Type::Struct(ty) => stack.push(ty.inner),
@@ -28,6 +46,40 @@ pub fn may_contain_function(arena: &mut Arena<Type>, id: TypeId) -> bool {
     }
 
     false
+}
+
+/// Whether there's a part of a value of the type that the type doesn't say anything about, since
+/// it's `Any` or a generic there.
+pub fn contains_opaque_value(arena: &mut Arena<Type>, id: TypeId) -> bool {
+    contains_leaf(arena, id, |ty| {
+        matches!(ty, Type::Any | Type::Generic(_) | Type::Unresolved)
+    })
+}
+
+/// Whether the type says that what's at the path in a value of it can be a function.
+pub fn is_function_at(arena: &mut Arena<Type>, id: TypeId, path: &[TypePath]) -> bool {
+    let mut types = vec![id];
+
+    for step in path {
+        types = types
+            .into_iter()
+            .flat_map(|ty| extract_pairs(arena, ty, false))
+            .map(|pair| match step {
+                TypePath::First => pair.first,
+                TypePath::Rest => pair.rest,
+            })
+            .collect();
+    }
+
+    types.into_iter().any(|ty| {
+        let ty = substitute(arena, ty);
+
+        walk_leaves(arena, ty, Walk::Leaves, |_, ty| match ty {
+            Type::Function(_) => ControlFlow::Break(()),
+            _ => ControlFlow::Continue(()),
+        })
+        .is_break()
+    })
 }
 
 /// Whether the check looks at a part of a value of the type that the type doesn't say anything

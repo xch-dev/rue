@@ -449,6 +449,22 @@ fn function_that_exposes_its_own_program_is_an_error() {
             export fn puzzle(x: Int) -> Bytes32 { hash(repeat(x, puzzle)) }",
         ),
         (
+            "a function that's an argument of the program",
+            "export fn puzzle(x: Int, inner: fn(value: Any) -> Bytes32) -> Bytes32 { inner(puzzle) }",
+        ),
+        (
+            "a rest argument of one",
+            "export fn puzzle(x: Int, inner: fn(...values: List<Any>) -> Bytes32) -> Bytes32 {
+                inner(...[x, puzzle])
+            }",
+        ),
+        (
+            "a list that's spread over the parameters of a function that doesn't expect one",
+            "fn second(a: Any, b: Any) -> Bytes32 { hash(b) }
+            fn apply(f: fn(...args: List<Any>) -> Bytes32, args: List<Any>) -> Bytes32 { f(...args) }
+            export fn puzzle(x: Int) -> Bytes32 { apply(unchecked_cast(second), [x, puzzle]) }",
+        ),
+        (
             "a function it returns from",
             "fn get() -> fn(x: Int) -> Bytes32 { puzzle }
             export fn puzzle(x: Int) -> Bytes32 { hash(get()) }",
@@ -583,6 +599,13 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
             "fn apply(f: fn(x: Int) -> Int, x: Int) -> Int { f(x) }
             export fn count(x: Int) -> Int {
                 if x > 0 { apply(fn(y) => count(y - 1), x) } else { 1 }
+            }",
+        ),
+        (
+            "a function that's an argument of the program and takes one to call",
+            "type Run = fn(f: fn(x: Int, run: Any) -> Int, x: Int) -> Int;
+            export fn count(x: Int, run: Any) -> Int {
+                if x > 0 { unchecked_cast::<Run>(run)(count, x - 1) } else { 0 }
             }",
         ),
         (
