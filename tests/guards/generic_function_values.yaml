@@ -1,0 +1,43 @@
+tests:
+- name: list_of_functions
+  program: (a (q 2 (a 6 (c 6 (c (c 4 ()) 4))) (q 1)) (c (c (q 16 2 (q . 1)) (q 2 (i 5 (q 2 2 (c 2 (c 13 9))) (q . 7)) 1)) ()))
+  debug_program: (a (q 2 (q 2 2 (c (q . 1) ())) (c (a 6 (c 6 (c (c 4 ()) 4))) 1)) (c (c (q 16 2 (q . 1)) (q 2 (i (not 5) (q . 7) (q 2 2 (c 2 (c (r 5) (f 5))))) 1)) ()))
+  output: "2"
+  runtime_cost: 2703
+  byte_cost: 1236000
+  total_cost: 1238703
+- name: struct_with_function
+  program: (a (f (a (q 2 (i 2 (q . 2) (q 4 (q 1 . 2) ())) 1) (c (c (q 1 . 1) ()) 1))) ())
+  debug_program: (a (q 2 (q 2 (q 2 2 ()) (c (f 2) 1)) (c (a 2 (c (c (c (q . 2) (c (c (q . 1) (q 1 . 1)) (c () ()))) ()) (c (c (q . 2) (c (c (q . 1) (q 1 . 2)) (c () ()))) ()))) 1)) (c (q 2 (i (a (i (not (l 2)) (q 9 2 ()) ()) 1) (q . 3) (q . 2)) 1) ()))
+  output: "1"
+  runtime_cost: 812
+  byte_cost: 756000
+  total_cost: 756812
+- name: pair_with_function
+  program: (a (q 32 2) (c (c (q 16 2 (q . 1)) (q . 1)) 1))
+  debug_program: (a (q 2 6 (c 4 (q . 1))) (c (c (q 16 2 (q . 1)) (q 2 (i (a (i (not (l 1)) (q 9 1 ()) ()) 1) (q 1 . 1) ()) 1)) ()))
+  output: ()
+  runtime_cost: 546
+  byte_cost: 444000
+  total_cost: 444546
+- name: function_that_is_called
+  program: (a (q 2 (a 6 (c 6 (c (c 4 ()) (c (q 9 (a 2 (q 1)) (q . 2)) 4)))) (q 2)) (c (c (q 16 2 (q . 1)) (q 2 (i 5 (q 2 (i (a 11 (c 9 ())) (q . 9) (q 2 2 (c 2 (c 13 7)))) 1) (q . 15)) 1)) ()))
+  debug_program: (a (q 2 (q 2 2 (c (q . 2) ())) (c (a 6 (c 6 (c (c 4 ()) (c (c (q . 2) (c (c (q . 1) (q 9 (a 2 (c (q . 1) ())) (q . 2))) (c (q . 1) ()))) 4)))) 1)) (c (c (q 16 2 (q . 1)) (q 2 (i (not 5) (q . 15) (q 2 (i (a 11 (c (f 5) ())) (q 5 5) (q 2 2 (c 2 (c (r 5) (c 11 15))))) 1)) 1)) ()))
+  output: "3"
+  runtime_cost: 3746
+  byte_cost: 1908000
+  total_cost: 1911746
+- name: lambda_that_checks_its_parameter
+  program: (a (q 2 2 (c 2 (c (q 1 2) (c (q 9 2 (q . 2)) (q . 3))))) (c (q 2 (i 5 (q 2 (i (a 11 (c 9 ())) (q . 9) (q 2 2 (c 2 (c 13 7)))) 1) (q . 15)) 1) ()))
+  debug_program: (a (q 2 2 (c 2 (c (c (q . 1) (c (q . 2) ())) (c (c (q . 2) (c (c (q . 1) (q 9 2 (q . 2))) (c (q . 1) ()))) (q . 3))))) (c (q 2 (i (not 5) (q . 15) (q 2 (i (a 11 (c (f 5) ())) (q 5 5) (q 2 2 (c 2 (c (r 5) (c 11 15))))) 1)) 1) ()))
+  output: "2"
+  runtime_cost: 2991
+  byte_cost: 1500000
+  total_cost: 1502991
+- name: values_that_are_not_functions
+  program: (a (q 16 (a 6 (c 6 (q (() 4) . 5))) (a 4 (c 4 (q 7 . 2))) (q . 6)) (c (c (q 2 (i (> 7 ()) (q 16 (a 2 (c 2 (c (c 5 5) (- 7 (q . 1))))) (a 2 (c 2 (c (c 5 (c 5 5)) (- 7 (q . 2)))))) (q 32 (not 5))) 1) (q 2 (i 5 (q 2 (i 9 (q . 9) (q 2 2 (c 2 (c 13 7)))) 1) (q . 7)) 1)) ()))
+  debug_program: (a (q 16 (+ (a 10 (c 10 (c (c () (c (q . 4) ())) (q . 5)))) (a 14 (c () (q . 6)))) (a 4 (c 4 (c (q . 7) (q . 2))))) (c (c (q 2 (i (> 7 ()) (q 16 (a 2 (c 2 (c (c 5 5) (- 7 (q . 1))))) (a 2 (c 2 (c (c 5 (c 5 5)) (- 7 (q . 2)))))) (q 2 (i (a (i (not (l 5)) (q 9 5 ()) ()) 1) () (q 1 . 1)) 1)) 1) (c (q 2 (i (not 5) (q . 7) (q 2 (q 2 (i (a (i (not (l 2)) (q 9 2 ()) ()) 1) (q 2 5 (c 5 (c (r 11) 15))) (q . 2)) 1) (c (f 5) 1))) 1) (q 2 (i (a (i (not (l 2)) (q 9 2 ()) ()) 1) (q . 3) (q . 2)) 1))) ()))
+  output: "13"
+  runtime_cost: 15607
+  byte_cost: 2796000
+  total_cost: 2811607

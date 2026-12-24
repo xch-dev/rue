@@ -1,0 +1,97 @@
+// Instantiating a generic as a function, or something with one in it, is fine if nothing that
+// checks the generic has to look at the function
+
+struct Hook {
+    run: fn() -> Int,
+}
+
+fn unwrap_or<T>(value: T | nil, default: T) -> T {
+    if value is nil {
+        default
+    } else {
+        value
+    }
+}
+
+fn is_nil<T>(value: T) -> Bool {
+    match value {
+        nil => true,
+        _ => false,
+    }
+}
+
+fn last<T>(values: List<T>, value: T) -> T {
+    if values is nil {
+        value
+    } else {
+        last(values.rest, values.first)
+    }
+}
+
+fn first_match<T>(values: List<T>, matches: fn(value: T) -> Bool, default: T) -> T {
+    if values is nil {
+        default
+    } else if matches(values.first) {
+        values.first
+    } else {
+        first_match(values.rest, matches, default)
+    }
+}
+
+fn first_present<T>(values: List<T | nil>, default: T) -> T {
+    if values is nil {
+        default
+    } else {
+        let value = values.first;
+        if value is nil {
+            first_present(values.rest, default)
+        } else {
+            value
+        }
+    }
+}
+
+// Each call makes `T` a larger type
+fn grow<T>(count: Int, value: T) -> Int {
+    if count > 0 {
+        grow(count - 1, (value, value)) + grow(count - 2, (value, (value, value)))
+    } else if value is nil {
+        0
+    } else {
+        1
+    }
+}
+
+fn add_one(value: Int) -> Int {
+    value + 1
+}
+
+test fn list_of_functions() -> Int {
+    let f: fn(value: Int) -> Int = last([add_one], add_one);
+    f(1)
+}
+
+test fn struct_with_function() -> Int {
+    let hook = unwrap_or(Hook { run: fn() => 1 }, Hook { run: fn() => 2 });
+    let run: fn() -> Int = hook.run;
+    run()
+}
+
+test fn pair_with_function() -> Bool {
+    is_nil((add_one, 1))
+}
+
+test fn function_that_is_called() -> Int {
+    let f: fn(value: Int) -> Int = first_match([add_one], fn(f) => f(1) == 2, add_one);
+    f(2)
+}
+
+// The parameter of each lambda is only what the call it's passed to makes it, so it isn't a function
+// in this one
+test fn lambda_that_checks_its_parameter() -> Int {
+    first_match([1, 2], fn(value) => value is 2, 3)
+}
+
+test fn values_that_are_not_functions() -> Int {
+    first_present([nil, 4], 5) + unwrap_or(nil, 6) + grow(2, 7)
+}

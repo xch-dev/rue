@@ -5,6 +5,7 @@ mod const_eval;
 pub mod debug_metadata;
 mod entrypoint;
 mod file;
+mod generic_guards;
 mod syntax_map;
 
 pub use check_recursion::*;
