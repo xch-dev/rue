@@ -26,8 +26,8 @@ use crate::{
     Compiler, EncodeError, ImportCache, SyntaxItemKind, build_debug_metadata, check_program_values,
     check_recursion, clvm_target, compile_default_items, compile_symbol_items, compile_type_items,
     const_eval::evaluate_const_exprs, declare_module_items, declare_symbol_items,
-    declare_type_items, entrypoint::entrypoint, recheck_contractive_types, resolve_imports,
-    resolve_pending_defaults,
+    declare_type_items, entrypoint::entrypoint, generic_guards::check_generic_guards,
+    recheck_contractive_types, resolve_imports, resolve_pending_defaults,
 };
 
 #[derive(Debug, Error)]
@@ -360,6 +360,7 @@ impl FileTree {
         if lint {
             check_recursion(ctx);
             check_program_values(ctx);
+            check_generic_guards(ctx);
 
             let entrypoints = self.entrypoints(ctx);
             let documents = self

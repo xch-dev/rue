@@ -258,6 +258,19 @@ pub fn compile_function_call_expr(
             generalized = generalize(ctx, function, expected_type, &mut mappings);
         }
 
+        // The renamed generics are the caller's own in the function that's called
+        let mut instantiated = mappings.clone();
+        instantiated.extend(
+            renamed
+                .iter()
+                .filter_map(|(copy, &generic)| Some((generic, *mappings.get(copy)?))),
+        );
+        ctx.instantiate_generics(
+            call.syntax(),
+            instantiated,
+            renamed.values().copied().collect(),
+        );
+
         // Inference only proposes types for the generics, so each argument must be checked
         // against the fully substituted parameter type. This catches arguments that constrain
         // a generic inconsistently, such as `(Int, fn(x: Bytes32) -> Bytes32)` being passed to

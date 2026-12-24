@@ -1,0 +1,71 @@
+// A guard on a generic is compiled without knowing whether it's a function, so instantiating it as
+// one is an error where it's called, the same as a guard on a function type is
+
+fn unwrap_or<T>(value: T | nil, default: T) -> T {
+    if value is nil {
+        default
+    } else {
+        value
+    }
+}
+
+fn through<U>(value: U | nil, default: U) -> U {
+    unwrap_or(value, default)
+}
+
+fn is_nil<T>(value: T) -> Bool {
+    match value {
+        nil => true,
+        _ => false,
+    }
+}
+
+fn first_match<T>(values: List<T>, matches: fn(value: T) -> Bool, default: T) -> T {
+    if values is nil {
+        default
+    } else if matches(values.first) {
+        values.first
+    } else {
+        first_match(values.rest, matches, default)
+    }
+}
+
+fn first_present<T>(values: List<T | nil>, default: T) -> T {
+    if values is nil {
+        default
+    } else {
+        let value = values.first;
+        if value is nil {
+            first_present(values.rest, default)
+        } else {
+            value
+        }
+    }
+}
+
+// Each call makes `T` a larger type
+fn grow<T>(count: Int, value: T) -> Int {
+    if count > 0 {
+        grow(count - 1, (value, value)) + grow(count - 2, (value, (value, value)))
+    } else if value is nil {
+        0
+    } else {
+        1
+    }
+}
+
+fn main(fallback: Int) -> Int {
+    let explicit = unwrap_or::<fn() -> Int>(fn() => 1, fn() => fallback);
+    let inferred = unwrap_or(fn() => 1, fn() => fallback);
+    let nested = through(fn() => 1, fn() => fallback);
+    let present = first_present([fn() => 1, nil], fn() => fallback);
+
+    // The lambda's parameter is a function, which is what `T` is for this call
+    let picked = first_match([fn() => 1], fn(f) => is_nil(f), fn() => fallback);
+
+    if is_nil(fn() => fallback) {
+        explicit() + inferred() + nested()
+    } else {
+        present() + picked() + grow(3, fn() => fallback)
+    }
+}

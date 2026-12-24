@@ -1,0 +1,22 @@
+diagnostics:
+- |-
+  Cannot use a function here, since checking if `fn() -> Int | nil` is `nil` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:58:20
+    note: The value is checked here at generic_function_values_errors.rue:5:8
+- |-
+  Cannot use a function here, since checking if `fn() -> Int | nil` is `nil` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:59:20
+    note: The value is checked here at generic_function_values_errors.rue:5:8
+- |-
+  Cannot use a function here, since checking if `fn() -> Int | nil` is `nil` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:60:18
+    note: The value is checked here at generic_function_values_errors.rue:5:8
+- |-
+  Cannot use a function here, since checking if `fn() -> Int | nil` is `nil` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:61:19
+    note: The value is checked here at generic_function_values_errors.rue:38:12
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `nil` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:64:52
+    note: The value is checked here at generic_function_values_errors.rue:18:9
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `nil` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:66:8
+    note: The value is checked here at generic_function_values_errors.rue:18:9
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `nil` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:69:32
+    note: The value is checked here at generic_function_values_errors.rue:50:15

@@ -29,11 +29,16 @@ use rue_lint::{
 use rue_lir::ClvmTarget;
 use rue_options::CompilerOptions;
 use rue_parser::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
-use rue_types::{CallSolver, Check, CheckError, Comparison, Inference, TooComplex, Type, TypeId};
+use rue_types::{
+    CallSolver, Check, CheckError, Comparison, Inference, TooComplex, Type, TypeId,
+    contains_function_or_generic,
+};
 
 use crate::{
     DeferredLambda, ElementLambda, FileTree, LambdaParameter, LiteralValue, SyntaxItem,
-    SyntaxItemKind, SyntaxMap, narrowed_with_references,
+    SyntaxItemKind, SyntaxMap,
+    generic_guards::{GenericGuard, GenericGuards, Instantiation},
+    narrowed_with_references,
 };
 
 /// How the type expected of the expression being compiled is used, which the expressions it's
@@ -60,6 +65,7 @@ pub(crate) struct Checkpoint {
     lint_sites: LintSitesCheckpoint,
     named_types: usize,
     unchecked_type_items: usize,
+    generic_guards: (usize, usize),
     unnarrowed_branches: Vec<UnnarrowedBranch>,
     pending_defaults: usize,
     scope_stack: Vec<(TextSize, ScopeId)>,
@@ -152,6 +158,7 @@ pub struct Compiler {
     /// The type items compiled since their contractiveness was last rechecked, which happens once
     /// every type item in a tree has been compiled (see `recheck_contractive_types`).
     unchecked_type_items: Vec<TypeId>,
+    generic_guards: GenericGuards,
     /// The branches of `inline if` and `inline match` expressions whose value isn't assignable to
     /// the type expected of them, because they use a value that the branch's condition would have
     /// narrowed if it weren't inline (see [`Compiler::note_unnarrowed_branch`]).
@@ -420,6 +427,7 @@ impl Compiler {
             overridden_symbols: HashSet::new(),
             narrowed_references: HashMap::new(),
             unchecked_type_items: Vec::new(),
+            generic_guards: GenericGuards::default(),
             unnarrowed_branches: Vec::new(),
             cancel: None,
             cancelled: false,
@@ -588,6 +596,7 @@ impl Compiler {
             lint_sites,
             named_types,
             unchecked_type_items,
+            generic_guards,
             pending_defaults,
             uninferred_parameters,
             undo,
@@ -638,6 +647,7 @@ impl Compiler {
             lint_sites: lint_sites.checkpoint(),
             named_types: named_types.len(),
             unchecked_type_items: unchecked_type_items.len(),
+            generic_guards: generic_guards.checkpoint(),
             unnarrowed_branches: unnarrowed_branches.clone(),
             pending_defaults: pending_defaults.len(),
             scope_stack: scope_stack.clone(),
@@ -687,6 +697,7 @@ impl Compiler {
         self.named_types.truncate(checkpoint.named_types);
         self.unchecked_type_items
             .truncate(checkpoint.unchecked_type_items);
+        self.generic_guards.restore(checkpoint.generic_guards);
         self.unnarrowed_branches
             .clone_from(&checkpoint.unnarrowed_branches);
         self.pending_defaults.truncate(checkpoint.pending_defaults);
@@ -1041,6 +1052,28 @@ impl Compiler {
     ) -> &mut Diagnostic {
         let srcloc = self.srcloc(node);
         self.diagnostic_at(srcloc, kind)
+    }
+
+    pub(crate) fn generic_guards(&self) -> &GenericGuards {
+        &self.generic_guards
+    }
+
+    /// Records what the generics of a function are where it's called or referenced (see
+    /// [`check_generic_guards`](crate::generic_guards::check_generic_guards)).
+    pub(crate) fn instantiate_generics(
+        &mut self,
+        node: &impl GetTextRange,
+        generics: HashMap<TypeId, TypeId>,
+        recursive: HashSet<TypeId>,
+    ) {
+        if !generics.is_empty() {
+            let srcloc = self.srcloc(node);
+            self.generic_guards.push_instantiation(Instantiation {
+                srcloc,
+                generics,
+                recursive,
+            });
+        }
     }
 
     pub(crate) fn push_unchecked_type_item(&mut self, ty: TypeId) {
@@ -1955,7 +1988,15 @@ impl Compiler {
         to: TypeId,
     ) -> Option<Check> {
         let error = match rue_types::check(self.db.types_mut(), &self.builtins.types, from, to) {
-            Ok(check) => return Some(check),
+            Ok(check) => {
+                if check != Check::None && contains_function_or_generic(self.db.types_mut(), from) {
+                    let srcloc = self.srcloc(node);
+                    self.generic_guards
+                        .push_guard(GenericGuard { srcloc, from, to });
+                }
+
+                return Some(check);
+            }
             Err(CheckError::DepthExceeded) => DiagnosticKind::TypeCheckDepthExceeded,
             Err(CheckError::TooLarge) => DiagnosticKind::TypeCheckTooLarge,
             Err(CheckError::RecursiveType) => DiagnosticKind::RecursiveTypeCheck,

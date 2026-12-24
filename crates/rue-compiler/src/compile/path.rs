@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use log::debug;
 use rowan::TextRange;
@@ -510,6 +510,7 @@ where
                             _ => ty,
                         };
 
+                        ctx.instantiate_generics(&name, map.clone(), HashSet::new());
                         override_type = Some(ctx.alloc_type(Type::Apply(Apply::new(ty, map))));
                     } else {
                         ctx.diagnostic(&name, DiagnosticKind::GenericArgumentsOnSymbolReference);
