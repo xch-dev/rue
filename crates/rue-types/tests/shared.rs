@@ -99,6 +99,29 @@ impl Types {
         ty
     }
 
+    /// `type U0 = leaf | (leaf, leaf); type U1 = U0 | U0; ...`
+    fn unions(&mut self, leaf: TypeId, depth: usize) -> TypeId {
+        let pair = self.pair(leaf, leaf);
+        doubling_union(self, vec![leaf, pair], depth)
+    }
+
+    /// `type U0 = leaf | (leaf, leaf); type A1 = U0; struct B1 { ...U0 } type U1 = A1 | B1; ...`,
+    /// where every path to a leaf is through different aliases and structs.
+    fn diamonds(&mut self, leaf: TypeId, depth: usize) -> TypeId {
+        let pair = self.pair(leaf, leaf);
+        let union = self.union(vec![leaf, pair]);
+        let mut ty = self.alias(union);
+
+        for _ in 0..depth {
+            let alias = self.alias(ty);
+            let structure = self.structure(ty);
+            let union = self.union(vec![alias, structure]);
+            ty = self.alias(union);
+        }
+
+        ty
+    }
+
     /// Substitutes the type, and returns the number of types that were allocated.
     fn substituted_size(&mut self, ty: TypeId) -> usize {
         let len = self.arena.len();
@@ -226,11 +249,12 @@ fn test_shared_inference() {
 
 type Build = fn(&mut Types, TypeId, usize) -> TypeId;
 
-const SHAPES: [(&str, Build); 4] = [
+const SHAPES: [(&str, Build); 5] = [
     ("pairs", Types::pairs),
     ("functions", Types::functions),
     ("generics", Types::generics),
     ("lists", Types::lists),
+    ("unions", Types::unions),
 ];
 
 /// Builds a type of the shape at the given depth from `Int`, and returns the number of steps that
@@ -302,6 +326,33 @@ fn test_growth_subtract() {
         let ints_or_nil = t.union(vec![ints, nil]);
         subtract(&mut t.arena, &t.builtins, ints_or_nil, ints_copy);
     });
+}
+
+/// Every leaf of a `diamonds` type is reached through `2^depth` different paths of aliases and
+/// structs, which all matter, so subtracting from it has to rebuild each type once instead of
+/// going through the paths (#496). What's left has to stay small as well, since it's substituted,
+/// compared and subtracted from again.
+#[test]
+fn test_growth_subtract_diamonds() {
+    let subtract_twice = |depth| {
+        steps(Types::diamonds, depth, |t, ints, _, _| {
+            let int = t.builtins.int;
+            let pair = t.pair(int, int);
+            let left = subtract(&mut t.arena, &t.builtins, ints, pair);
+            t.compare(left, ints);
+            subtract(&mut t.arena, &t.builtins, left, int);
+        })
+    };
+
+    // Each struct is compared with what's left of it, to tell whether it's narrower, which goes
+    // through the levels below it. So this is cubic (a factor of 8) rather than linear, while going
+    // through every path would be a factor of about `2^8`.
+    let small = subtract_twice(8);
+    let large = subtract_twice(16);
+    assert!(
+        large <= small * 12,
+        "{small} steps at depth 8, but {large} at depth 16"
+    );
 }
 
 #[test]
