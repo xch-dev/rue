@@ -71,7 +71,7 @@ pub(crate) fn is_candidate(db: &Database, symbol: SymbolId) -> bool {
 
 /// The candidates that are referenced as values (rather than called by name) anywhere in what
 /// the symbol refers to, following both calls and values.
-fn find_value_references(db: &Database, root: SymbolId) -> HashSet<SymbolId> {
+pub(crate) fn find_value_references(db: &Database, root: SymbolId) -> HashSet<SymbolId> {
     let mut result = HashSet::new();
     let mut visited = HashSet::new();
     let mut stack = Vec::new();
