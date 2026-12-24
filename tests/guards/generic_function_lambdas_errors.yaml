@@ -1,0 +1,16 @@
+diagnostics:
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `3` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:37:19
+    note: The value is checked here at generic_function_lambdas_errors.rue:37:43
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `3` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:40:19
+    note: The value is checked here at generic_function_lambdas_errors.rue:40:43
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `3` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:43:21
+    note: The value is checked here at generic_function_lambdas_errors.rue:28:5
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `3` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:44:19
+    note: The value is checked here at generic_function_lambdas_errors.rue:13:9
+- |-
+  Cannot use a function here, since checking if `Item` is `(3, Any)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:46:12
+    note: The value is checked here at generic_function_lambdas_errors.rue:33:5
