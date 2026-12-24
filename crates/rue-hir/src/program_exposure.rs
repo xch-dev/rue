@@ -15,10 +15,10 @@
 //! as `sha256tree`, or a type guard that checks them, which is how the standard library's
 //! `tree_hash` goes through a value.
 //!
-//! What's outside of the code that's compiled can inspect a value too: an external function that's
-//! loaded from a file, or a function that's one of the program's own arguments. Passing one of the
-//! values to those is reported as well, unless the parameter's type says that it's a function, which
-//! they're expected to only call.
+//! An external function that's loaded from a file can inspect its arguments too, so passing one of
+//! the values to it is reported as well, unless the parameter's type says that it's a function,
+//! which it's expected to only call. A function that's one of the program's own arguments could do
+//! the same, but it isn't known whether it does, so that isn't reported.
 //!
 //! The same code can be in more than one program, where a function's value is something else, so
 //! what's in a function's own program is followed separately (see [`Context`]). Every call to a
@@ -29,8 +29,8 @@ use std::collections::{HashMap, HashSet};
 
 use indexmap::{IndexMap, IndexSet};
 use rue_types::{
-    Check, TypeId, TypePath, checks_opaque_value, contains_opaque_value, extract_functions,
-    is_function_at, may_contain_function,
+    Check, TypeId, TypePath, checks_opaque_value, contains_opaque_value, is_function_at,
+    may_contain_function,
 };
 
 use crate::{
@@ -83,7 +83,6 @@ pub fn find_exposed_programs(
     }
 
     flow.solve();
-    flow.inspect_unknown_calls();
     flow.exposed_programs()
 }
 
@@ -166,8 +165,6 @@ struct Edge {
 #[derive(Debug, Clone)]
 struct ValueCall {
     result: Place,
-    /// The type of the function.
-    ty: Option<TypeId>,
     arguments: Vec<Contents>,
     nil_terminated: bool,
 }
@@ -185,9 +182,9 @@ enum InspectionKind {
     All,
     /// A type guard, with the type of the value and what's checked.
     Guard(Option<TypeId>, Check),
-    /// Passed as a parameter of the type to code that isn't known, which can inspect anything that
-    /// the type doesn't say is a function.
-    Unknown(TypeId),
+    /// Passed as a parameter of the type to an external function, which can inspect anything that the
+    /// type doesn't say is a function.
+    External(TypeId),
 }
 
 struct Flow<'a> {
@@ -203,8 +200,6 @@ struct Flow<'a> {
     edges: HashMap<Place, IndexSet<Edge>>,
     /// The calls to what's in the parts of each place.
     calls: HashMap<Place, Vec<(Part, ValueCall)>>,
-    /// The results of the calls that a function reaches.
-    known_calls: HashSet<Place>,
     /// The values that have been added to a place, but haven't gone any further.
     queue: Vec<(Place, Position, FunctionValue)>,
     inspections: Vec<Inspection>,
@@ -221,7 +216,6 @@ impl<'a> Flow<'a> {
             values: HashMap::new(),
             edges: HashMap::new(),
             calls: HashMap::new(),
-            known_calls: HashSet::new(),
             queue: Vec::new(),
             inspections: Vec::new(),
         }
@@ -260,7 +254,7 @@ impl<'a> Flow<'a> {
                         *self.db.symbol(parameter)
                     {
                         let contents = in_place(Place::Symbol(context, parameter));
-                        self.inspect(contents, InspectionKind::Unknown(ty));
+                        self.inspect(contents, InspectionKind::External(ty));
                     }
                 }
 
@@ -451,7 +445,6 @@ impl<'a> Flow<'a> {
         let result = Place::Call(code.0, hir);
         let value_call = ValueCall {
             result,
-            ty: self.db.hir_type(call.function),
             arguments,
             nil_terminated: call.nil_terminated,
         };
@@ -574,7 +567,6 @@ impl<'a> Flow<'a> {
     }
 
     fn call_value(&mut self, value: FunctionValue, call: &ValueCall) {
-        self.known_calls.insert(call.result);
         let code = self.code_of(value);
         self.pass_arguments(code, &call.arguments, call.nil_terminated);
         self.connect(in_place(Place::Return(code.0, code.1)), &[], call.result);
@@ -594,40 +586,6 @@ impl<'a> Flow<'a> {
             nil_terminated_parameters,
         ) {
             self.connect(contents, &path, Place::Symbol(code.0, parameters[index]));
-        }
-    }
-
-    /// Adds the arguments of the calls that no function reaches, which are to functions that are
-    /// arguments of the program itself, to what's inspected.
-    fn inspect_unknown_calls(&mut self) {
-        let calls: IndexMap<Place, ValueCall> = std::mem::take(&mut self.calls)
-            .into_values()
-            .flatten()
-            .map(|(_, call)| (call.result, call))
-            .filter(|(result, _)| !self.known_calls.contains(result))
-            .collect();
-
-        for call in calls.into_values() {
-            let functions = call
-                .ty
-                .map(|ty| extract_functions(self.db.types_mut(), ty, true))
-                .unwrap_or_default();
-            let [function] = functions.as_slice() else {
-                continue;
-            };
-
-            for (index, path, mut contents) in passed_as(
-                &call.arguments,
-                call.nil_terminated,
-                function.params.len(),
-                function.nil_terminated,
-            ) {
-                for item in &mut contents {
-                    item.path.splice(0..0, path.iter().copied());
-                }
-
-                self.inspect(contents, InspectionKind::Unknown(function.params[index].ty));
-            }
         }
     }
 
@@ -719,7 +677,7 @@ impl<'a> Flow<'a> {
         let types = self.db.types_mut();
         let checks_anywhere = match &inspection.kind {
             InspectionKind::Guard(Some(ty), check) => checks_opaque_value(types, *ty, check),
-            InspectionKind::Unknown(ty) => contains_opaque_value(types, *ty),
+            InspectionKind::External(ty) => contains_opaque_value(types, *ty),
             InspectionKind::Guard(None, _) | InspectionKind::All => true,
         };
 
@@ -749,7 +707,7 @@ impl<'a> Flow<'a> {
                 let is_inspected = match &inspection.kind {
                     _ if position.within => checks_anywhere,
                     InspectionKind::Guard(_, check) => is_checked(check, &position.path),
-                    InspectionKind::Unknown(ty) => {
+                    InspectionKind::External(ty) => {
                         !is_function_at(self.db.types_mut(), *ty, &position.path)
                     }
                     InspectionKind::All => true,

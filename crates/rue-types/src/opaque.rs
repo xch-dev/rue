@@ -3,7 +3,8 @@ use std::ops::ControlFlow;
 use id_arena::Arena;
 
 use crate::{
-    Check, FxHashSet, Type, TypeId, TypePath, Walk, extract_pairs, substitute, walk_leaves,
+    Check, FxHashSet, Type, TypeId, TypePath, Walk, extract_pairs, extract_pairs_substituted,
+    resolve_refs, substitute, walk_leaves,
 };
 
 /// Whether a value of the type can have a function anywhere in it, including where the type
@@ -58,22 +59,21 @@ pub fn contains_opaque_value(arena: &mut Arena<Type>, id: TypeId) -> bool {
 
 /// Whether the type says that what's at the path in a value of it can be a function.
 pub fn is_function_at(arena: &mut Arena<Type>, id: TypeId, path: &[TypePath]) -> bool {
-    let mut types = vec![id];
+    // A type that's recursive in several ways leads back to the same types at each step
+    let mut types = FxHashSet::from_iter([substitute(arena, id)]);
 
     for step in path {
         types = types
             .into_iter()
-            .flat_map(|ty| extract_pairs(arena, ty, false))
+            .flat_map(|ty| extract_pairs_substituted(arena, ty))
             .map(|pair| match step {
-                TypePath::First => pair.first,
-                TypePath::Rest => pair.rest,
+                TypePath::First => resolve_refs(arena, pair.first),
+                TypePath::Rest => resolve_refs(arena, pair.rest),
             })
             .collect();
     }
 
     types.into_iter().any(|ty| {
-        let ty = substitute(arena, ty);
-
         walk_leaves(arena, ty, Walk::Leaves, |_, ty| match ty {
             Type::Function(_) => ControlFlow::Break(()),
             _ => ControlFlow::Continue(()),
@@ -183,5 +183,32 @@ mod tests {
                 db.name(ty)
             );
         }
+    }
+
+    #[test]
+    fn functions_are_found_at_a_path() {
+        let mut db = Db::new();
+        let (int, bytes32, nil) = (db.builtins.int, db.builtins.bytes32, db.builtins.nil);
+        let any = db.alloc(Type::Any);
+        let function = db.function(&[int], int);
+
+        // type Items = (Int, Items) | (Bytes32, Items) | (fn(a: Int) -> Int, Items) | nil;
+        let items = db.declare_alias("Items", &[]);
+        let pairs = [int, bytes32, function].map(|item| db.pair(item, items));
+        let inner = db.union(&[pairs[0], pairs[1], pairs[2], nil]);
+        db.define(items, inner);
+
+        // The number of ways to get to an item doesn't matter
+        let mut path = vec![TypePath::Rest; 32];
+        assert!(!is_function_at(&mut db.arena, items, &path));
+        path.push(TypePath::First);
+        assert!(is_function_at(&mut db.arena, items, &path));
+
+        let pair = db.pair(function, any);
+        assert!(is_function_at(&mut db.arena, pair, &[TypePath::First]));
+        assert!(!is_function_at(&mut db.arena, pair, &[TypePath::Rest]));
+        assert!(!is_function_at(&mut db.arena, any, &[]));
+        assert!(contains_opaque_value(&mut db.arena, pair));
+        assert!(!contains_opaque_value(&mut db.arena, items));
     }
 }
