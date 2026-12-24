@@ -15,6 +15,11 @@
 //! as `sha256tree`, or a type guard that checks them, which is how the standard library's
 //! `tree_hash` goes through a value.
 //!
+//! What's outside of the code that's compiled can inspect a value too: an external function that's
+//! loaded from a file, or a function that's one of the program's own arguments. Passing one of the
+//! values to those is reported as well, unless the parameter's type says that it's a function, which
+//! they're expected to only call.
+//!
 //! The same code can be in more than one program, where a function's value is something else, so
 //! what's in a function's own program is followed separately (see [`Context`]). Every call to a
 //! function in the same program is followed together, and a value that's nested too deeply (which
@@ -23,11 +28,14 @@
 use std::collections::{HashMap, HashSet};
 
 use indexmap::{IndexMap, IndexSet};
-use rue_types::{Check, TypeId, TypePath, checks_opaque_value, may_contain_function};
+use rue_types::{
+    Check, TypeId, TypePath, checks_opaque_value, contains_opaque_value, extract_functions,
+    is_function_at, may_contain_function,
+};
 
 use crate::{
-    Database, FieldAccess, FieldKind, FunctionCall, Hir, HirId, Statement, Symbol, SymbolId,
-    UnaryOp,
+    Database, FieldAccess, FieldKind, FunctionCall, FunctionKind, Hir, HirId, ParameterSymbol,
+    Statement, Symbol, SymbolId, UnaryOp,
     program_value::{find_value_references, is_candidate},
     reachable_body, reachable_statements,
 };
@@ -75,6 +83,7 @@ pub fn find_exposed_programs(
     }
 
     flow.solve();
+    flow.inspect_unknown_calls();
     flow.exposed_programs()
 }
 
@@ -157,6 +166,8 @@ struct Edge {
 #[derive(Debug, Clone)]
 struct ValueCall {
     result: Place,
+    /// The type of the function.
+    ty: Option<TypeId>,
     arguments: Vec<Contents>,
     nil_terminated: bool,
 }
@@ -165,9 +176,18 @@ struct ValueCall {
 #[derive(Debug)]
 struct Inspection {
     contents: Contents,
-    /// The type of the value and what's checked, for a type guard. Anything else depends on all of
-    /// the value.
-    guard: Option<(Option<TypeId>, Check)>,
+    kind: InspectionKind,
+}
+
+#[derive(Debug)]
+enum InspectionKind {
+    /// Depends on all of the value.
+    All,
+    /// A type guard, with the type of the value and what's checked.
+    Guard(Option<TypeId>, Check),
+    /// Passed as a parameter of the type to code that isn't known, which can inspect anything that
+    /// the type doesn't say is a function.
+    Unknown(TypeId),
 }
 
 struct Flow<'a> {
@@ -179,10 +199,12 @@ struct Flow<'a> {
     bindings: HashSet<(Context, SymbolId)>,
     /// Every reference to a function as a value, in the order they were found.
     references: IndexSet<HirId>,
-    values: HashMap<Place, IndexSet<(Position, FunctionValue)>>,
+    values: HashMap<Place, IndexMap<FunctionValue, IndexSet<Position>>>,
     edges: HashMap<Place, IndexSet<Edge>>,
     /// The calls to what's in the parts of each place.
     calls: HashMap<Place, Vec<(Part, ValueCall)>>,
+    /// The results of the calls that a function reaches.
+    known_calls: HashSet<Place>,
     /// The values that have been added to a place, but haven't gone any further.
     queue: Vec<(Place, Position, FunctionValue)>,
     inspections: Vec<Inspection>,
@@ -199,6 +221,7 @@ impl<'a> Flow<'a> {
             values: HashMap::new(),
             edges: HashMap::new(),
             calls: HashMap::new(),
+            known_calls: HashSet::new(),
             queue: Vec::new(),
             inspections: Vec::new(),
         }
@@ -231,6 +254,18 @@ impl<'a> Flow<'a> {
         let (context, symbol) = code;
 
         let (hir, target) = match self.db.symbol(symbol) {
+            Symbol::Function(function) if function.kind == FunctionKind::External => {
+                for parameter in function.parameters.clone() {
+                    if let Symbol::Parameter(ParameterSymbol { ty, .. }) =
+                        *self.db.symbol(parameter)
+                    {
+                        let contents = in_place(Place::Symbol(context, parameter));
+                        self.inspect(contents, InspectionKind::Unknown(ty));
+                    }
+                }
+
+                return;
+            }
             Symbol::Function(function) => (function.body, Place::Return(context, symbol)),
             Symbol::Constant(constant) => (constant.value.hir, Place::Symbol(context, symbol)),
             _ => return,
@@ -319,7 +354,7 @@ impl<'a> Flow<'a> {
             Hir::Guard(guard) => {
                 let contents = self.visit(code, guard.value);
                 let ty = self.db.hir_type(guard.value);
-                self.inspect(contents, Some((ty, guard.runtime_check())));
+                self.inspect(contents, InspectionKind::Guard(ty, guard.runtime_check()));
                 Contents::new()
             }
             Hir::FieldAccess(FieldAccess {
@@ -365,7 +400,7 @@ impl<'a> Flow<'a> {
             node => {
                 for child in node.children() {
                     let contents = self.visit(code, child);
-                    self.inspect(contents, None);
+                    self.inspect(contents, InspectionKind::All);
                 }
 
                 Contents::new()
@@ -382,23 +417,7 @@ impl<'a> Flow<'a> {
 
     /// The contents of the part of the value that's at the path.
     fn visit_part(&mut self, code: Code, hir: HirId, value: HirId, path: &[TypePath]) -> Contents {
-        let mut contents = Contents::new();
-
-        for mut item in self.visit(code, value) {
-            if item.path.starts_with(path) {
-                item.path.drain(..path.len());
-            } else if let Some(inner) = path.strip_prefix(item.path.as_slice()) {
-                if let Source::Part(part) = &mut item.source {
-                    part.path.extend(inner);
-                }
-                item.path.clear();
-            } else {
-                continue;
-            }
-
-            contents.push(item);
-        }
-
+        let mut contents = part_of(self.visit(code, value), path);
         let ty = self.db.hir_type(hir);
         self.apply_type(&mut contents, ty);
         contents
@@ -432,6 +451,7 @@ impl<'a> Flow<'a> {
         let result = Place::Call(code.0, hir);
         let value_call = ValueCall {
             result,
+            ty: self.db.hir_type(call.function),
             arguments,
             nil_terminated: call.nil_terminated,
         };
@@ -450,9 +470,9 @@ impl<'a> Flow<'a> {
         in_place(result)
     }
 
-    fn inspect(&mut self, contents: Contents, guard: Option<(Option<TypeId>, Check)>) {
+    fn inspect(&mut self, contents: Contents, kind: InspectionKind) {
         if !contents.is_empty() {
-            self.inspections.push(Inspection { contents, guard });
+            self.inspections.push(Inspection { contents, kind });
         }
     }
 
@@ -514,7 +534,9 @@ impl<'a> Flow<'a> {
             .get(&place)
             .into_iter()
             .flatten()
-            .cloned()
+            .flat_map(|(value, positions)| {
+                positions.iter().map(|position| (position.clone(), *value))
+            })
             .collect()
     }
 
@@ -530,24 +552,29 @@ impl<'a> Flow<'a> {
             path: Vec::new(),
             within: true,
         };
-        let values = self.values.entry(place).or_default();
+        let positions = self
+            .values
+            .entry(place)
+            .or_default()
+            .entry(value)
+            .or_default();
 
-        if values.contains(&(anywhere.clone(), value)) {
+        if positions.contains(&anywhere) {
             return;
         }
 
-        if position.path.len() > MAX_DEPTH
-            || values.iter().filter(|(_, other)| *other == value).count() >= MAX_POSITIONS
-        {
+        if position.path.len() > MAX_DEPTH || positions.len() >= MAX_POSITIONS {
             position = anywhere;
+            positions.clear();
         }
 
-        if values.insert((position.clone(), value)) {
+        if positions.insert(position.clone()) {
             self.queue.push((place, position, value));
         }
     }
 
     fn call_value(&mut self, value: FunctionValue, call: &ValueCall) {
+        self.known_calls.insert(call.result);
         let code = self.code_of(value);
         self.pass_arguments(code, &call.arguments, call.nil_terminated);
         self.connect(in_place(Place::Return(code.0, code.1)), &[], call.result);
@@ -557,22 +584,50 @@ impl<'a> Flow<'a> {
         let Symbol::Function(function) = self.db.symbol(code.1) else {
             return;
         };
-        let function = function.clone();
-        let fixed = function.fixed_parameters().len();
+        let parameters = function.parameters.clone();
+        let nil_terminated_parameters = function.nil_terminated;
 
-        for (index, contents) in arguments.iter().enumerate() {
-            let Some(parameter) = function.argument_parameter(index) else {
+        for (index, path, contents) in passed_as(
+            arguments,
+            nil_terminated,
+            parameters.len(),
+            nil_terminated_parameters,
+        ) {
+            self.connect(contents, &path, Place::Symbol(code.0, parameters[index]));
+        }
+    }
+
+    /// Adds the arguments of the calls that no function reaches, which are to functions that are
+    /// arguments of the program itself, to what's inspected.
+    fn inspect_unknown_calls(&mut self) {
+        let calls: IndexMap<Place, ValueCall> = std::mem::take(&mut self.calls)
+            .into_values()
+            .flatten()
+            .map(|(_, call)| (call.result, call))
+            .filter(|(result, _)| !self.known_calls.contains(result))
+            .collect();
+
+        for call in calls.into_values() {
+            let functions = call
+                .ty
+                .map(|ty| extract_functions(self.db.types_mut(), ty, true))
+                .unwrap_or_default();
+            let [function] = functions.as_slice() else {
                 continue;
             };
 
-            let path = if index < fixed {
-                Vec::new()
-            } else {
-                let is_tail = !nil_terminated && index + 1 == arguments.len();
-                item_path(index - fixed, is_tail)
-            };
+            for (index, path, mut contents) in passed_as(
+                &call.arguments,
+                call.nil_terminated,
+                function.params.len(),
+                function.nil_terminated,
+            ) {
+                for item in &mut contents {
+                    item.path.splice(0..0, path.iter().copied());
+                }
 
-            self.connect(contents.clone(), &path, Place::Symbol(code.0, parameter));
+                self.inspect(contents, InspectionKind::Unknown(function.params[index].ty));
+            }
         }
     }
 
@@ -661,27 +716,26 @@ impl<'a> Flow<'a> {
     fn inspected_values(&mut self, inspection: &Inspection) -> HashSet<FunctionValue> {
         // A function that could be anywhere in the value is only checked where the type of the
         // value doesn't say that it's a function, since that would be an error
-        let checks_anywhere = match &inspection.guard {
-            Some((Some(ty), check)) => checks_opaque_value(self.db.types_mut(), *ty, check),
-            Some((None, _)) | None => true,
-        };
-
-        let is_inspected = |position: &Position| match &inspection.guard {
-            _ if position.within => checks_anywhere,
-            Some((_, check)) => is_checked(check, &position.path),
-            None => true,
+        let types = self.db.types_mut();
+        let checks_anywhere = match &inspection.kind {
+            InspectionKind::Guard(Some(ty), check) => checks_opaque_value(types, *ty, check),
+            InspectionKind::Unknown(ty) => contains_opaque_value(types, *ty),
+            InspectionKind::Guard(None, _) | InspectionKind::All => true,
         };
 
         let mut inspected = HashSet::new();
 
         for item in &inspection.contents {
-            let values = match &item.source {
+            let values: Vec<_> = match &item.source {
                 Source::Function(value) => vec![(Position::default(), *value)],
                 Source::Part(part) => self
                     .values
                     .get(&part.place)
                     .into_iter()
                     .flatten()
+                    .flat_map(|(value, positions)| {
+                        positions.iter().map(move |position| (position, value))
+                    })
                     .filter_map(|(position, value)| {
                         let position = position.part(&part.path, part.without_functions)?;
                         Some((position, *value))
@@ -692,7 +746,16 @@ impl<'a> Flow<'a> {
             for (mut position, value) in values {
                 position.path.splice(0..0, item.path.iter().copied());
 
-                if is_inspected(&position) {
+                let is_inspected = match &inspection.kind {
+                    _ if position.within => checks_anywhere,
+                    InspectionKind::Guard(_, check) => is_checked(check, &position.path),
+                    InspectionKind::Unknown(ty) => {
+                        !is_function_at(self.db.types_mut(), *ty, &position.path)
+                    }
+                    InspectionKind::All => true,
+                };
+
+                if is_inspected {
                     inspected.insert(value);
                 }
             }
@@ -745,6 +808,65 @@ fn in_place(place: Place) -> Contents {
             without_functions: false,
         }),
     }]
+}
+
+/// The part of the contents that's at the path.
+fn part_of(contents: Contents, path: &[TypePath]) -> Contents {
+    contents
+        .into_iter()
+        .filter_map(|mut item| {
+            if item.path.starts_with(path) {
+                item.path.drain(..path.len());
+            } else {
+                let inner = path.strip_prefix(item.path.as_slice())?;
+
+                if let Source::Part(part) = &mut item.source {
+                    part.path.extend(inner);
+                }
+
+                item.path.clear();
+            }
+
+            Some(item)
+        })
+        .collect()
+}
+
+/// The index of the parameter that each argument of a call is passed as, and the path to it in the
+/// value of the parameter. The arguments after the fixed parameters are in a list for the last one,
+/// if the parameters aren't nil terminated. A list that's spread before the end of the fixed ones,
+/// which only an unchecked cast allows, has the arguments for the rest of them.
+fn passed_as(
+    arguments: &[Contents],
+    nil_terminated: bool,
+    parameters: usize,
+    nil_terminated_parameters: bool,
+) -> Vec<(usize, Vec<TypePath>, Contents)> {
+    let fixed = if nil_terminated_parameters {
+        parameters
+    } else {
+        parameters.saturating_sub(1)
+    };
+    let mut passed = Vec::new();
+
+    for (index, contents) in arguments.iter().enumerate() {
+        let is_tail = !nil_terminated && index + 1 == arguments.len();
+
+        if index >= fixed {
+            if fixed < parameters {
+                passed.push((fixed, item_path(index - fixed, is_tail), contents.clone()));
+            }
+        } else if is_tail {
+            for parameter in index..parameters {
+                let path = item_path(parameter - index, parameter == fixed);
+                passed.push((parameter, Vec::new(), part_of(contents.clone(), &path)));
+            }
+        } else {
+            passed.push((index, Vec::new(), contents.clone()));
+        }
+    }
+
+    passed
 }
 
 /// Whether the node reads a part of a value.

@@ -1,0 +1,27 @@
+// An external function can inspect its arguments, so a function can't pass itself to one, unless
+// the parameter says that it's a function, which is expected to only be called
+
+extern fn hash_any(value: Any) -> Bytes32 from "./tree_hash.hex";
+
+extern fn hash_function(value: fn(amount: Int) -> Bytes32) -> Bytes32 from "./tree_hash.hex";
+
+fn main() -> List<Bytes32> {
+    [puzzle(1), through_value(1), typed(1), hash_any(other)]
+}
+
+fn puzzle(_amount: Int) -> Bytes32 {
+    hash_any(puzzle)
+}
+
+fn through_value(_amount: Int) -> Bytes32 {
+    let hash = hash_any;
+    hash(through_value)
+}
+
+fn typed(_amount: Int) -> Bytes32 {
+    hash_function(typed)
+}
+
+fn other(amount: Int) -> Int {
+    amount
+}
