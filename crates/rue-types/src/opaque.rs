@@ -52,17 +52,23 @@ fn contains_leaf(arena: &mut Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) ->
 /// Whether there's a part of a value of the type that the type doesn't say anything about, since
 /// it's `Any` or a generic there.
 pub fn contains_opaque_value(arena: &mut Arena<Type>, id: TypeId) -> bool {
-    contains_leaf(arena, id, |ty| {
-        matches!(ty, Type::Any | Type::Generic(_) | Type::Unresolved)
-    })
+    contains_leaf(arena, id, |ty| matches!(ty, Type::Any | Type::Generic(_)))
 }
 
-/// Whether the type says that what's at the path in a value of it can be a function.
+/// Whether the type says that what's at the path in a value of it can be a function. A type that
+/// couldn't be resolved, which has already been reported, could have said so.
 pub fn is_function_at(arena: &mut Arena<Type>, id: TypeId, path: &[TypePath]) -> bool {
     // A type that's recursive in several ways leads back to the same types at each step
     let mut types = FxHashSet::from_iter([substitute(arena, id)]);
 
     for step in path {
+        if types
+            .iter()
+            .any(|&ty| has_leaf(arena, ty, |ty| matches!(ty, Type::Unresolved)))
+        {
+            return true;
+        }
+
         types = types
             .into_iter()
             .flat_map(|ty| extract_pairs_substituted(arena, ty))
@@ -74,12 +80,22 @@ pub fn is_function_at(arena: &mut Arena<Type>, id: TypeId, path: &[TypePath]) ->
     }
 
     types.into_iter().any(|ty| {
-        walk_leaves(arena, ty, Walk::Leaves, |_, ty| match ty {
-            Type::Function(_) => ControlFlow::Break(()),
-            _ => ControlFlow::Continue(()),
+        has_leaf(arena, ty, |ty| {
+            matches!(ty, Type::Function(_) | Type::Unresolved)
         })
-        .is_break()
     })
+}
+
+/// Whether the type is one that's looked for, or a union with one in it.
+fn has_leaf(arena: &Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) -> bool) -> bool {
+    walk_leaves(arena, id, Walk::Leaves, |_, ty| {
+        if is_leaf(ty) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .is_break()
 }
 
 /// Whether the check looks at a part of a value of the type that the type doesn't say anything
@@ -105,11 +121,9 @@ pub fn checks_opaque_value(arena: &mut Arena<Type>, id: TypeId, check: &Check) -
 fn is_opaque(arena: &mut Arena<Type>, id: TypeId) -> bool {
     let id = substitute(arena, id);
 
-    walk_leaves(arena, id, Walk::Leaves, |_, ty| match ty {
-        Type::Any | Type::Generic(_) | Type::Unresolved => ControlFlow::Break(()),
-        _ => ControlFlow::Continue(()),
+    has_leaf(arena, id, |ty| {
+        matches!(ty, Type::Any | Type::Generic(_) | Type::Unresolved)
     })
-    .is_break()
 }
 
 #[cfg(test)]
@@ -208,6 +222,13 @@ mod tests {
         assert!(is_function_at(&mut db.arena, pair, &[TypePath::First]));
         assert!(!is_function_at(&mut db.arena, pair, &[TypePath::Rest]));
         assert!(!is_function_at(&mut db.arena, any, &[]));
+        let either = db.union(&[function, pair]);
+        assert!(!is_function_at(&mut db.arena, either, &[TypePath::Rest]));
+
+        // It isn't known what a type that's already been reported would have said
+        let unresolved = db.builtins.unresolved;
+        assert!(is_function_at(&mut db.arena, unresolved, &[]));
+        assert!(is_function_at(&mut db.arena, unresolved, &[TypePath::Rest]));
         assert!(contains_opaque_value(&mut db.arena, pair));
         assert!(!contains_opaque_value(&mut db.arena, items));
     }
