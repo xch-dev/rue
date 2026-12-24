@@ -1,9 +1,11 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
+use indexmap::IndexMap;
 use rue_diagnostic::{DiagnosticKind, Note, SrcLoc};
 use rue_types::{
-    CheckError, FunctionValues, TypeId, function_values, resolve_refs, substitute_with_mappings,
+    CheckError, FunctionValues, Type, TypeId, function_values, resolve_refs,
+    substitute_with_mappings,
 };
 
 use crate::Compiler;
@@ -11,7 +13,7 @@ use crate::Compiler;
 /// How many types with a function in them are followed from the call that instantiates a generic as
 /// one, through the calls that pass it on. A function that calls itself with a larger type each
 /// time has no end of them.
-const MAX_FUNCTION_TYPES: usize = 64;
+const MAX_FUNCTION_TYPES: usize = 256;
 
 /// A type guard or `match` arm that checks a value of a type with generics in it at runtime.
 #[derive(Debug, Clone)]
@@ -84,8 +86,8 @@ enum Binding {
     /// Only this one, since the use is in its arguments.
     Call(usize),
     /// The use is in the arguments of a call that's in the arguments of another call of the same
-    /// function. They share their generics, so it's not known which of them the use is of, and not
-    /// all of them are given a function.
+    /// function. They share their generics, so it's not known which of them the use is of, and the
+    /// generic isn't a function itself in all of them.
     Ambiguous,
 }
 
@@ -149,11 +151,13 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
                 generics,
             } = function_values(ctx.types_mut(), ty);
             let instantiated = Instantiated { generic, ty, call };
+            let ty = resolve_refs(ctx.types_mut(), ty);
+            let is_function = matches!(ctx.ty(ty), Type::Function(_));
 
             calls_by_generic
                 .entry(generic)
                 .or_default()
-                .push((call, has_function));
+                .push((call, is_function));
 
             if has_function {
                 functions[call].push(instantiated);
@@ -177,7 +181,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
 
         match calls.as_slice() {
             [] => Binding::Any,
-            [(call, _), others @ ..] if others.iter().all(|&(_, function)| function) => {
+            [(call, _), others @ ..] if others.iter().all(|&(_, is_function)| is_function) => {
                 Binding::Call(*call)
             }
             _ => Binding::Ambiguous,
@@ -215,11 +219,13 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
     }
 }
 
-/// Reports the guards that check a function that the call instantiates generics as.
+/// Reports the guards that check a function that the call instantiates generics as, in one error.
 fn check_call(ctx: &mut Compiler, uses: &Uses<'_>, call: &SrcLoc, functions: Vec<Instantiated>) {
     let mut visited: HashSet<Instantiated> = functions.iter().copied().collect();
     let mut queue = VecDeque::from(functions);
-    let mut reported = HashSet::new();
+    let mut types = 0;
+    let mut checked = None;
+    let mut guards: IndexMap<_, &SrcLoc> = IndexMap::new();
 
     while let Some(function) = queue.pop_front() {
         let mappings = HashMap::from([(function.generic, function.ty)]);
@@ -228,19 +234,17 @@ fn check_call(ctx: &mut Compiler, uses: &Uses<'_>, call: &SrcLoc, functions: Vec
             let span = &guard.srcloc.span;
             let location = (&guard.srcloc.source.kind, span.start, span.end);
 
-            if binding.includes(function.call)
-                && !reported.contains(&location)
-                && report_guard(ctx, guard, &mappings, call)
-            {
-                reported.insert(location);
+            if !binding.includes(function.call) || guards.contains_key(&location) {
+                continue;
+            }
+
+            if let Some(types) = checks_function(ctx, guard, &mappings) {
+                checked.get_or_insert(types);
+                guards.insert(location, &guard.srcloc);
             }
         }
 
         for &(outer, binding) in uses.passed_on.get(&function.generic).into_iter().flatten() {
-            if visited.len() >= MAX_FUNCTION_TYPES {
-                break;
-            }
-
             if !binding.includes(function.call) {
                 continue;
             }
@@ -249,7 +253,10 @@ fn check_call(ctx: &mut Compiler, uses: &Uses<'_>, call: &SrcLoc, functions: Vec
             // that are followed once
             let ty = if resolve_refs(ctx.types_mut(), outer.ty) == function.generic {
                 function.ty
+            } else if types == MAX_FUNCTION_TYPES {
+                continue;
             } else {
+                types += 1;
                 substitute_with_mappings(ctx.types_mut(), outer.ty, &mappings)
             };
             let outer = Instantiated { ty, ..outer };
@@ -259,35 +266,31 @@ fn check_call(ctx: &mut Compiler, uses: &Uses<'_>, call: &SrcLoc, functions: Vec
             }
         }
     }
+
+    if let Some((from, to)) = checked {
+        let kind = DiagnosticKind::GenericFunctionTypeCheck(ctx.type_name(from), ctx.type_name(to));
+
+        ctx.diagnostic_at(call.clone(), kind).notes.extend(
+            guards
+                .into_values()
+                .map(|srcloc| Note::at(srcloc.clone(), "The value is checked here")),
+        );
+    }
 }
 
-/// Reports the guard at the call if it checks a function once its generics are mapped, and returns
-/// whether it does.
-fn report_guard(
+/// The types that the guard is between once its generics are mapped, if it checks a function then.
+fn checks_function(
     ctx: &mut Compiler,
     guard: &GenericGuard,
     mappings: &HashMap<TypeId, TypeId>,
-    call: &SrcLoc,
-) -> bool {
+) -> Option<(TypeId, TypeId)> {
     let from = substitute_with_mappings(ctx.types_mut(), guard.from, mappings);
+    let to = substitute_with_mappings(ctx.types_mut(), guard.to, mappings);
     let builtins = ctx.builtins().types;
 
-    if !matches!(
-        rue_types::check(ctx.types_mut(), &builtins, from, guard.to),
+    matches!(
+        rue_types::check(ctx.types_mut(), &builtins, from, to),
         Err(CheckError::FunctionType)
-    ) {
-        return false;
-    }
-
-    let from = ctx.type_name(from);
-    let to = ctx.type_name(guard.to);
-
-    ctx.diagnostic_at(
-        call.clone(),
-        DiagnosticKind::GenericFunctionTypeCheck(from, to),
     )
-    .notes
-    .push(Note::at(guard.srcloc.clone(), "The value is checked here"));
-
-    true
+    .then_some((from, to))
 }
