@@ -55,6 +55,20 @@ tests:
   runtime_cost: 1916
   byte_cost: 1452000
   total_cost: 1453916
+- name: guard_on_the_outer_value_inside_a_nested_call
+  program: (a (q 2 (q 2 4 (c 6 ())) (c (c (c (q . 2) (c (q 1 2 (q 2 4 (c 6 ())) (c (c (c (q . 2) (c (q 1 32 (not 2)) (c (c (q . 4) (c (c (q . 1) 5) (q 1))) ()))) 2) 1)) (c (c (q . 4) (c (c (q . 1) 2) (q 1))) ()))) (c 2 (q . 1))) 1)) (c (q 1 . 4) ()))
+  debug_program: (a (q 2 6 (c (c (q . 2) (c (c (q . 1) (q 2 5 (c (c (q . 2) (c (c (q . 1) (q 32 (a (i (not (l 2)) (q 9 2 ()) ()) 1))) (c (c (q . 4) (c (c (q . 1) 11) (c (q . 1) ()))) ()))) 2))) (c (c (q . 4) (c (c (q . 1) 4) (c (c (q . 4) (c (c (q . 1) 6) (c (q . 1) ()))) ()))) ()))) (c 4 (q . 1)))) (c (c (q 1 . 4) (q 2 (f 1) (c (r 1) ()))) ()))
+  output: "1"
+  runtime_cost: 3389
+  byte_cost: 2388000
+  total_cost: 2391389
+- name: guard_with_the_generic_in_its_target
+  program: (q . 1)
+  debug_program: (a (q 2 2 (c (c (q . 2) (c (c (q . 1) (q 1 . 1)) (c () ()))) (c (c (q . 2) (c (c (q . 1) (q 1 . 2)) (c () ()))) ()))) (c (q 32 (not (r 1))) ()))
+  output: "1"
+  runtime_cost: 20
+  byte_cost: 36000
+  total_cost: 36020
 - name: types_with_the_same_name
   program: (q . 1)
   debug_program: (a (q 2 (i (a 2 (c (c (c (q . 2) (c (c (q . 1) (q 1 . 1)) (c () ()))) ()) ())) (q 2 2 (c (c (q . 1) ()) ())) ()) 1) (c (q 9 (r 1) ()) ()))

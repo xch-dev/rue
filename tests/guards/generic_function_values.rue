@@ -110,6 +110,23 @@ test fn call_with_a_function_inside_a_lambda_in_a_pair() -> Bool {
     check_own((fn(value) => value is 3 && check_own((fn(_f) => true, fn() => 4)), 3))
 }
 
+fn four() -> Int {
+    4
+}
+
+// The outer lambda's parameter is a pair with a function in it, which the guard doesn't look at
+test fn guard_on_the_outer_value_inside_a_nested_call() -> Bool {
+    check_own((fn(hook) => check_own((fn(_f: fn() -> Int) => !(hook is nil), four)), (four, 1)))
+}
+
+fn starts_with_same<T>(value: (T, List<T>)) -> Bool {
+    value is (T, (T, List<T>))
+}
+
+test fn guard_with_the_generic_in_its_target() -> Bool {
+    starts_with_same((fn() => 1, [fn() => 2]))
+}
+
 struct Item {
     value: Int,
 }
