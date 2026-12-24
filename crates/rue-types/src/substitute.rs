@@ -223,9 +223,9 @@ fn substitute_impl_inner(
     }
 
     if let Some(&result) = ctx.memo.get(&(old_id, scope)) {
-        // Each reference to an alias or struct is substituted into a distinct type, since their
-        // ids are used to tell apart the variants that came from them (for example, when
-        // subtracting from a union). The inner type can still be shared between them.
+        // Each reference to an alias or struct is substituted into a type of its own, but they
+        // all share the inner type. So a walk that should visit a repeated type once has to go by
+        // the inner type, rather than by the references to it (see `Rebuild` in `subtract.rs`).
         let result = match arena[result] {
             Type::Alias(_) | Type::Struct(_) => arena.alloc(arena[result].clone()),
             _ => result,

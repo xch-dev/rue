@@ -1,5 +1,5 @@
 //! The walk over the members of a union that several operations share, down through references,
-//! aliases, nested unions and (unless they're wanted as they are) structs, to the types that
+//! nested unions, and aliases and structs (unless they're wanted as they are), to the types that
 //! aren't any of those.
 
 use std::{convert::Infallible, ops::ControlFlow};
@@ -8,14 +8,14 @@ use id_arena::Arena;
 
 use crate::{FxHashSet, Type, TypeId, grow_stack, step};
 
-/// What a walk over the leaves of a type goes through, and what it treats as the same leaf.
+/// What a walk over the leaves of a type goes through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Walk {
-    /// Goes through structs, and visits each type once.
+    /// Goes through aliases and structs.
     Leaves,
-    /// Stops at structs, which are leaves, and visits each type once.
+    /// Goes through aliases, and stops at structs, which are leaves.
     ToStructs,
-    /// Stops at aliases and structs, which are leaves, and visits each type once.
+    /// Stops at aliases and structs, which are leaves.
     ToNamed,
 }
 
@@ -23,8 +23,8 @@ pub(crate) enum Walk {
 /// the same way.
 const NEVER: &Type = &Type::Never;
 
-/// Calls `visit` on each leaf of the type, in the order the members are written, A leaf
-/// is never a reference, a union or an application, and is only a struct with [`Walk::ToStructs`] or
+/// Calls `visit` on each leaf of the type, in the order the members are written. A leaf is never a
+/// reference, a union or an application, and is only a struct with [`Walk::ToStructs`] or
 /// [`Walk::ToNamed`], and only an alias with [`Walk::ToNamed`].
 ///
 /// A type that's reached again is skipped, along with everything under it, since it would only add

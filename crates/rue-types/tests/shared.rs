@@ -346,12 +346,13 @@ fn test_growth_subtract_diamonds() {
 
     // Each struct is compared with what's left of it, to tell whether it's narrower, which goes
     // through the levels below it. So this is cubic (a factor of 8) rather than linear, while going
-    // through every path would be a factor of about `2^8`.
-    let small = subtract_twice(8);
-    let large = subtract_twice(16);
+    // through every path would be a factor of more than 30. The depths are small, as in
+    // `assert_linear`, so that it fails quickly rather than running out of memory.
+    let small = subtract_twice(4);
+    let large = subtract_twice(8);
     assert!(
-        large <= small * 12,
-        "{small} steps at depth 8, but {large} at depth 16"
+        large <= small * 8,
+        "{small} steps at depth 4, but {large} at depth 8"
     );
 }
 

@@ -4435,6 +4435,23 @@ mod subtraction {
         assert_eq!(db.cmp(l, result), Comparison::Assign);
     }
 
+    /// A function is an atom or a pair at runtime, so it's narrowed like `Any` is.
+    #[test]
+    fn splits_function() {
+        let mut db = Db::new();
+        let (int, nil, atom) = (db.builtins.int, db.builtins.nil, db.builtins.atom);
+        let function = db.function(&[], int);
+        let lhs = db.union(&[function, nil]);
+
+        // Either could be left, with the atom first
+        let any_pair = db.builtins.recursive_any_pair;
+        let either = db.union(&[atom, any_pair]);
+        let either = db.name(either);
+        assert_eq!(sub(&mut db, lhs, nil), either);
+        let any_pair = db.name(any_pair);
+        assert_eq!(sub(&mut db, lhs, atom), any_pair);
+    }
+
     /// A variant that's in several aliases and structs stays in each of them, rather than only in
     /// the first one, since they're how it's displayed and what it can be assigned to (#496).
     #[test]

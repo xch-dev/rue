@@ -396,6 +396,9 @@ struct Rebuild<'a> {
     variants: &'a FxHashMap<(TypeId, TypeId), Outcome>,
     merged_structs: &'a mut Vec<MergedStruct>,
     rhs_id: TypeId,
+    /// The types that have been rebuilt. This isn't kept for other subtractions of the same target,
+    /// since what's left of a variant can be replaced once a subtraction that was in progress when
+    /// it was first worked out is done (see `subtract_part`).
     rebuilt: FxHashMap<TypeId, Rebuilt>,
 }
 
@@ -445,11 +448,12 @@ impl Rebuild<'_> {
             }
         }
 
-        types.extend(match unnamed.len() {
-            0 | 1 => unnamed.pop(),
-            _ => Some(arena.alloc(Type::Union(Union::new(unnamed)))),
-        });
+        if !unnamed.is_empty() {
+            types.push(union_of_parts(arena, unnamed));
+        }
 
+        // The members are nested rather than in one flat union, which holds the same values, but
+        // subtracting from a flat one again can give another type if it's recursive
         let type_id = types
             .into_iter()
             .rev()
