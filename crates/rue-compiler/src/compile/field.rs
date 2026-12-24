@@ -34,35 +34,6 @@ pub fn field_container(ctx: &mut Compiler, ty: TypeId) -> TypeId {
         .unwrap_or(ty)
 }
 
-/// The type of the part of a value at the path, through its pairs, which is what the field
-/// accesses that read it evaluate to. There isn't one if the value isn't always a pair there.
-pub(crate) fn type_at_path(ctx: &mut Compiler, ty: TypeId, path: &[TypePath]) -> Option<TypeId> {
-    let mut ty = ty;
-
-    for step in path {
-        let semantic = rue_types::unwrap_semantic(ctx.types_mut(), ty, true);
-        let pairs = rue_types::extract_pairs(ctx.types_mut(), semantic, true);
-
-        let mut parts: Vec<TypeId> = Vec::new();
-
-        for pair in pairs {
-            let part = pair.part(*step);
-
-            if !parts.contains(&part) {
-                parts.push(part);
-            }
-        }
-
-        ty = match parts.len() {
-            0 => return None,
-            1 => parts[0],
-            _ => ctx.alloc_type(Type::Union(Union::new(parts))),
-        };
-    }
-
-    Some(ty)
-}
-
 pub fn compile_pair_fields(
     ctx: &mut Compiler,
     node: &impl GetTextRange,
@@ -242,7 +213,7 @@ fn compile_struct_field(
         .path(index)
         .expect("every field is in the struct's shape");
 
-    let Some(field_type) = type_at_path(ctx, ty.inner, &path) else {
+    let Some(field_type) = rue_types::type_at_path(ctx.types_mut(), ty.inner, &path) else {
         return FieldResult::Error;
     };
 

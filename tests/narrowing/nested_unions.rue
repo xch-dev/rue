@@ -21,6 +21,7 @@ tree struct Tree {
 struct Spread {
     a: Int,
     b: Bytes32 | (Int, Int),
+    c: Int,
     ...rest: (Bytes32, Int) | ((Int, Int), Int),
 }
 
@@ -81,7 +82,7 @@ test fn field_with_the_same_type_in_every_member() {
 
 // There's a union at more than one level on the way to the last field
 fn unions_at_two_levels(value: Four) -> Int {
-    if value is (Bytes32, (1, Any) | (Any, (Bytes32, Any) | (Any, 5))) | ((Int, Int), Any) {
+    if value is (Bytes32, (1, Any) | (Any, (Bytes32, Any) | (Any, (5, Any)))) | ((Int, Int), Any) {
         return value.d;
     }
 
@@ -117,7 +118,7 @@ test fn tree_fields() {
 }
 
 fn spread_field(value: Spread) -> Int {
-    if value is (Any, (Bytes32, Any) | ((Int, Int), (Bytes32, Any))) {
+    if value is (Any, (Bytes32, Any) | ((Int, Int), (Any, (Bytes32, Any)))) {
         return value.rest.rest;
     }
 
@@ -125,9 +126,9 @@ fn spread_field(value: Spread) -> Int {
 }
 
 test fn spread_field_after_the_union() {
-    assert spread_field(Spread { a: 1, b: HASH, rest: ((1, 2), 3) }) == 3;
-    assert spread_field(Spread { a: 1, b: (1, 2), rest: (HASH, 4) }) == 4;
-    assert spread_field(Spread { a: 1, b: (1, 2), rest: ((1, 2), 4) }) == 0;
+    assert spread_field(Spread { a: 1, b: HASH, c: 2, rest: ((1, 2), 3) }) == 3;
+    assert spread_field(Spread { a: 1, b: (1, 2), c: 2, rest: (HASH, 4) }) == 4;
+    assert spread_field(Spread { a: 1, b: (1, 2), c: 2, rest: ((1, 2), 4) }) == 0;
 }
 
 // Narrowing a field that's read through the union narrows it in every member
@@ -181,6 +182,38 @@ test fn enum_variant_field() {
     assert amount(Action::Send { to: (1, 2), memo: HASH, amount: 6 }) == 6;
     assert amount(Action::Send { to: (1, 2), memo: (1, 2), amount: 7 }) == 0;
     assert amount(Action::Burn { amount: 8 }) == 8;
+}
+
+// A guard on the whole value can leave a member of the union that can't have any values, once a
+// field was narrowed in it, which adds nothing to the types of the other fields
+fn impossible_member(value: Pairs) -> Int {
+    if value is ((Bytes32, Any), (1, Any)) | (((Int, Int), Any), Any) && value.a is (Any, Any) {
+        if value is ((Any, Bytes32), (Any, Bytes32)) {
+            return 1;
+        }
+
+        if value.b is Bytes32 {
+            return 2;
+        }
+
+        return value.b.first;
+    }
+
+    0
+}
+
+tree struct Pairs {
+    a: Bytes32 | (Int, Int),
+    b: Bytes32 | (Int, Int),
+    c: Int,
+    d: Bytes32 | (Int, Int),
+}
+
+test fn member_without_values() {
+    assert impossible_member(Pairs { a: (1, 2), b: HASH, c: 1, d: HASH }) == 1;
+    assert impossible_member(Pairs { a: (1, 2), b: HASH, c: 1, d: (3, 4) }) == 2;
+    assert impossible_member(Pairs { a: (1, 2), b: (5, 6), c: 1, d: HASH }) == 5;
+    assert impossible_member(Pairs { a: HASH, b: HASH, c: 1, d: HASH }) == 0;
 }
 
 // The example from the issue

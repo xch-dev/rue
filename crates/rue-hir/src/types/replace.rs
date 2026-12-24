@@ -302,6 +302,26 @@ mod tests {
     }
 
     #[test]
+    fn test_replace_type_at_two_depths() {
+        let mut ctx = Ctx::new();
+        let b = ctx.builtins;
+
+        // The same pair is reached with different amounts of the path left, so a different part of
+        // it is narrowed each time
+        let value = ctx.union(vec![b.bytes32, b.nil]);
+        let last = ctx.pair(value, b.nil);
+        let shared = ctx.pair(value, last);
+        let deeper = ctx.pair(b.int, shared);
+        let from = ctx.union(vec![deeper, shared]);
+
+        let ty = ctx.replace(from, b.bytes32, &[TypePath::Rest, TypePath::First]);
+        assert_eq!(
+            ctx.name(ty),
+            "(Int, (Bytes32, (Bytes32 | nil, nil))) | (Bytes32 | nil, (Bytes32, nil))"
+        );
+    }
+
+    #[test]
     fn test_replace_repeated_types() {
         let mut ctx = Ctx::new();
         let b = ctx.builtins;

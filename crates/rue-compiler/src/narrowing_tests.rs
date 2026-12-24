@@ -322,7 +322,7 @@ fn fields_after_nested_unions_are_read_and_narrowed_in_few_steps() {
     };
 
     // Doubling the number of unions on the way to the field would square the steps if they were
-    // exponential, but they're about quadratic, from substituting the type at each level
+    // exponential, rather than multiplying them by a few
     let (few, many) = (steps(7), steps(14));
     assert!(many < few * 6, "took {few} steps, then {many}");
 }

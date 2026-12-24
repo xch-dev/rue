@@ -14,7 +14,7 @@ use rue_types::{BuiltinTypes, Check, Type, TypeId, Union};
 use crate::{
     BoundValue, Branches, Compiler, CompletionContext, InlineBranch, SyntaxItemKind,
     bind_unless_path, compile_branching_expr, compile_expr, compile_type, create_binding,
-    narrows_only_atoms, type_at_path,
+    narrows_only_atoms,
 };
 
 /// Compiles a `match` expression into the `if` and `else if` chain of type guards that it's
@@ -89,7 +89,8 @@ pub fn compile_match_expr(
     // destructures the value as the type it was cast to. Comparing the types can be slow for a
     // large union, so it's only done if there's a binding.
     let recast = expr.arms().any(|arm| arm.binding().is_some()) && {
-        let own = type_at_path(ctx, ctx.symbol_type(reference.symbol), &reference.path);
+        let whole = ctx.symbol_type(reference.symbol);
+        let own = rue_types::type_at_path(ctx.types_mut(), whole, &reference.path);
         own.is_none_or(|own| {
             own != scrutinee.ty
                 && !(ctx.is_assignable(own, scrutinee.ty) && ctx.is_assignable(scrutinee.ty, own))
@@ -632,8 +633,8 @@ fn compile_arm_binding(
         // the type that a field access in the arm reads from, which keeps the references that an
         // untyped lambda parameter's type is made of (see `narrowed_with_references`), unlike
         // narrowing the type again would.
-        type_at_path(ctx, ctx.symbol_type(reference.symbol), &reference.path)
-            .unwrap_or(scrutinee.ty)
+        let whole = ctx.symbol_type(reference.symbol);
+        rue_types::type_at_path(ctx.types_mut(), whole, &reference.path).unwrap_or(scrutinee.ty)
     };
 
     let hir = guard_value(ctx, scrutinee);

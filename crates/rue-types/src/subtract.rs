@@ -480,10 +480,10 @@ fn repackage_inner(
             let inner = repackage(arena, builtins, narrowed, merged_structs, collected);
 
             // A struct's pair can be split into several pairs (see `split_pair`), at any of the
-            // levels that its fields are read through. Each pair gets its own copy of the
-            // struct, so that the type is displayed as a union of what the struct can be. Past the limit, the pairs at each level are merged into one pair
-            // instead, which is only wider than it could be. The last level read through can be a
-            // union, but it's split as well, so that every copy is displayed the same way.
+            // levels that its fields are read through. Each pair gets its own copy of the struct,
+            // so that the type is displayed as a union of what the struct can be. Past the limit,
+            // the pairs at each level are merged into one pair instead, which keeps the type small,
+            // but is wider than it could be.
             let shape = ty.shape();
 
             match spine_variants(arena, inner, &shape) {
