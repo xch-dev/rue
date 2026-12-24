@@ -287,9 +287,11 @@ fn narrowed_by_nested_unions(count: usize, body: &str) -> String {
         writeln!(source, "type G{i} = (Bytes, G{rest}) | (Bytes, G{rest});").unwrap();
     }
 
-    let fields: String = (0..count)
-        .map(|i| format!("    f{i}: Bytes | (Int, Int),\n"))
-        .collect();
+    let mut fields = String::new();
+
+    for i in 0..count {
+        writeln!(fields, "    f{i}: Bytes | (Int, Int),").unwrap();
+    }
 
     format!(
         "{source}
