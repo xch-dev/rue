@@ -1,7 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
-use rue_diagnostic::DiagnosticKind;
-use rue_hir::{ConstantSymbol, Declaration, FailureAnalysis, FunctionKind, FunctionSymbol, Symbol};
+use rue_diagnostic::{DiagnosticKind, Note};
+use rue_hir::{
+    ConstantSymbol, Declaration, ExposedProgramKind, FailureAnalysis, FunctionKind, FunctionSymbol,
+    Symbol, SymbolId, find_exposed_programs,
+};
 
 use crate::Compiler;
 
@@ -47,6 +50,49 @@ pub fn check_recursion(ctx: &mut Compiler) {
                 );
             }
             _ => {}
+        }
+    }
+}
+
+/// Reports functions that are used as values where they aren't the program they're built as, if the
+/// difference can be observed, such as a puzzle that hashes itself (see
+/// [`find_exposed_programs`]).
+pub fn check_program_values(ctx: &mut Compiler) {
+    let functions: Vec<SymbolId> = ctx
+        .relevant_declarations()
+        .filter_map(|declaration| match declaration {
+            Declaration::Symbol(symbol) => Some(symbol),
+            Declaration::Type(_) => None,
+        })
+        .filter(|&symbol| matches!(ctx.symbol(symbol), Symbol::Function(_)))
+        .collect();
+
+    for exposed in find_exposed_programs(ctx, functions) {
+        let name_of = |symbol: SymbolId| {
+            ctx.symbol(symbol)
+                .name()
+                .expect("only named functions have programs")
+        };
+        let name = name_of(exposed.function);
+        let text = name.text().to_string();
+
+        let kind = match exposed.kind {
+            ExposedProgramKind::Recursive => DiagnosticKind::RecursiveProgramValue(text),
+            ExposedProgramKind::Cyclic(other) => {
+                DiagnosticKind::CyclicProgramValue(text, name_of(other).text().to_string())
+            }
+        };
+
+        let Some(srcloc) = ctx.hir_srcloc(exposed.reference).or(name.srcloc()).cloned() else {
+            continue;
+        };
+
+        let diagnostic = ctx.diagnostic_at(srcloc, kind);
+
+        if exposed.kind == ExposedProgramKind::Recursive {
+            diagnostic.notes.push(Note::new(
+                "A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition",
+            ));
         }
     }
 }

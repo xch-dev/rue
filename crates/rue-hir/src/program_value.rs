@@ -12,8 +12,11 @@
 //! so a function can't be in its own program that way: if `a` uses `b` as a value and `b` uses
 //! `a`, neither program could contain the other. Those functions are lowered as closures instead,
 //! as is a lambda or a function defined in another one, which capture values that are only known
-//! at runtime. A function that uses itself as a value is fine, since it's the entrypoint of its
-//! own program, which refers to itself through the environment.
+//! at runtime. A function that uses itself as a value can still be one, since it's the entrypoint
+//! of its own program, which refers to itself through the environment.
+//!
+//! Neither of those values is the program the function is built as, so using one for anything other
+//! than calling it is an error (see [`crate::find_exposed_programs`]).
 
 use std::collections::{HashMap, HashSet};
 

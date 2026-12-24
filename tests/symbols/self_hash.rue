@@ -1,0 +1,78 @@
+// A function's value is the program it's built as, which it can't contain itself, so a function
+// that hashes itself would get a different hash
+
+fn main() -> List<Bytes32> {
+    [
+        puzzle(1),
+        with_helper(1),
+        with_binding(1),
+        first(1),
+        second(1),
+        tree_hash(even),
+        tree_hash(size),
+    ]
+}
+
+fn puzzle(_amount: Int) -> Bytes32 {
+    tree_hash(puzzle)
+}
+
+fn with_helper(_amount: Int) -> Bytes32 {
+    own_hash()
+}
+
+fn own_hash() -> Bytes32 {
+    tree_hash(with_helper)
+}
+
+fn with_binding(_amount: Int) -> Bytes32 {
+    let program = with_binding;
+    tree_hash(program)
+}
+
+// Neither program can contain the other
+fn first(_amount: Int) -> Bytes32 {
+    tree_hash(second)
+}
+
+fn second(_amount: Int) -> Bytes32 {
+    tree_hash(first)
+}
+
+// These only call each other, so only the hash in `main` is wrong
+fn even(items: List<Int>) -> Bool {
+    if items is nil {
+        true
+    } else {
+        call(odd, items.rest)
+    }
+}
+
+fn odd(items: List<Int>) -> Bool {
+    if items is nil {
+        false
+    } else {
+        call(even, items.rest)
+    }
+}
+
+fn call(f: fn(items: List<Int>) -> Bool, items: List<Int>) -> Bool {
+    f(items)
+}
+
+// A function can pass itself on to be called, which doesn't change its program
+struct Tree {
+    children: List<Tree>,
+}
+
+fn size(tree: Tree) -> Int {
+    1 + total(tree.children, size)
+}
+
+fn total(trees: List<Tree>, f: fn(tree: Tree) -> Int) -> Int {
+    if trees is nil {
+        0
+    } else {
+        f(trees.first) + total(trees.rest, f)
+    }
+}
