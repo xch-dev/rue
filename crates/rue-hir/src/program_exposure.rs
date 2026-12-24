@@ -182,8 +182,8 @@ enum InspectionKind {
     All,
     /// A type guard, with the type of the value and what's checked.
     Guard(Option<TypeId>, Check),
-    /// Passed as a parameter of the type to an external function, which can inspect anything that the
-    /// type doesn't say is a function.
+    /// Passed as a parameter of the type to an external function, which can inspect anything that
+    /// the type doesn't say is a function.
     External(TypeId),
 }
 

@@ -1,7 +1,8 @@
 diagnostics:
+- Undeclared type `Unknown` at self_program_errors.rue:9:31
 - |-
-  Cannot use `puzzle` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:13:14
+  Cannot use `puzzle` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:16:14
     note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
 - |-
-  Cannot use `through_value` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:18:10
+  Cannot use `through_value` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:21:10
     note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
