@@ -403,6 +403,16 @@ pub enum DiagnosticKind {
     #[error("Constant `{0}` references itself")]
     RecursiveConstant(String),
 
+    #[error(
+        "Cannot use `{0}` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built"
+    )]
+    RecursiveProgramValue(String),
+
+    #[error(
+        "Cannot use `{0}` as a value other than to call it, since it and `{1}` use each other as values, so its tree hash wouldn't be the hash of the program that's built"
+    )]
+    CyclicProgramValue(String, String),
+
     #[error("Const expression depends on runtime value `{0}`")]
     ConstRuntimeDependency(String),
 

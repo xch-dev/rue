@@ -1,0 +1,17 @@
+diagnostics:
+- Cannot use `even` as a value other than to call it, since it and `odd` use each other as values, so its tree hash wouldn't be the hash of the program that's built at self_hash.rue:11:19
+- |-
+  Cannot use `puzzle` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_hash.rue:17:15
+    note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
+- |-
+  Cannot use `with_helper` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_hash.rue:25:15
+    note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
+- |-
+  Cannot use `with_binding` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_hash.rue:29:19
+    note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
+- |-
+  Cannot use `second` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_hash.rue:35:15
+    note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
+- |-
+  Cannot use `first` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_hash.rue:39:15
+    note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
