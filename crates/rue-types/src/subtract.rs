@@ -75,8 +75,19 @@ fn subtract_impl(
     rhs_id: TypeId,
 ) -> Subtracted {
     let mut cx = Subtraction::default();
+    let mut left = remaining(arena, builtins, &mut cx, lhs_id, rhs_id);
 
-    let type_id = match remaining(arena, builtins, &mut cx, lhs_id, rhs_id) {
+    // The pairs that were split before the limit would make the type much larger, but hardly any
+    // narrower, so only the variants that are covered as a whole are removed
+    if cx.too_deep {
+        cx = Subtraction {
+            too_deep: true,
+            ..Subtraction::default()
+        };
+        left = remaining(arena, builtins, &mut cx, lhs_id, rhs_id);
+    }
+
+    let type_id = match left {
         Part::Unchanged => lhs_id,
         Part::Removed => arena.alloc(Type::Never),
         Part::Narrowed(type_id) => type_id,
@@ -123,6 +134,9 @@ struct Subtraction {
     merged_structs: Vec<MergedStruct>,
     /// Shared by every intersection, for the same reason.
     intersection: IntersectContext,
+    /// Whether the subtractions in progress were nested past `MAX_DEPTH`, so pairs aren't split
+    /// anymore.
+    too_deep: bool,
 }
 
 /// Whether every value of `lhs_id` passes a check against `rhs_id`. The types have already been
@@ -176,6 +190,12 @@ enum Part {
 /// of the type. Past this, the remaining pairs are kept whole, which is only wider than it could be.
 pub(crate) const MAX_SPLIT_PAIRS: usize = 16;
 
+/// How deeply the subtractions of the parts of pairs can be nested. The pairs that a pair is split
+/// into have new types as their parts, so for types that are recursive through each other, a part
+/// can lead back to the same subtraction with a new, larger type each time, and never end. Past
+/// this, pairs are kept whole, which is only wider than it could be.
+const MAX_DEPTH: usize = 64;
+
 /// Subtracts `rhs_id` from `lhs_id`, by removing or narrowing each of its variants, and rebuilding
 /// the aliases, structs and unions they're in around what's left of them (see `Rebuild`).
 ///
@@ -215,7 +235,9 @@ fn remaining_inner(
 
         let outcome = if covered(arena, builtins, cx, variant, rhs_id) {
             Outcome::Removed
-        } else if let Type::Pair(pair) = arena[variant] {
+        } else if let Type::Pair(pair) = arena[variant]
+            && !cx.too_deep
+        {
             let rhs_pairs =
                 rhs_pairs.get_or_insert_with(|| extract_pairs_substituted(arena, rhs_id));
             split_pair(arena, builtins, cx, pair, rhs_pairs)
@@ -366,7 +388,9 @@ fn subtract_part(
     lhs_id: TypeId,
     rhs_id: TypeId,
 ) -> Part {
-    if cx.stack.contains(&(lhs_id, rhs_id)) {
+    cx.too_deep |= cx.stack.len() >= MAX_DEPTH;
+
+    if cx.too_deep || cx.stack.contains(&(lhs_id, rhs_id)) {
         return Part::Unchanged;
     }
 

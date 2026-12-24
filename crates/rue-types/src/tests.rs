@@ -4391,6 +4391,39 @@ mod subtraction {
     }
 
     #[test]
+    fn types_that_are_recursive_through_each_other_end() {
+        let mut db = Db::new();
+        let (int, nil) = (db.builtins.int, db.builtins.nil);
+        let [one, two, _] = literals(&mut db);
+
+        // type P = 1 | (Q, Q) | (P, Q);
+        // type Q = nil | (Int, Q) | (Q, P);
+        let p = db.declare_alias("P", &[]);
+        let q = db.declare_alias("Q", &[]);
+        let (qq, pq) = (db.pair(q, q), db.pair(p, q));
+        let (iq, qp) = (db.pair(int, q), db.pair(q, p));
+        let p_inner = db.union(&[one, qq, pq]);
+        let q_inner = db.union(&[nil, iq, qp]);
+        db.define(p, p_inner);
+        db.define(q, q_inner);
+
+        // Every split makes new types that lead back to the same subtraction, so the pairs are kept
+        // whole
+        let first = db.pair(one, two);
+        let pair = db.pair(first, p);
+        let left = subtract(&mut db.arena, &db.builtins, q, pair);
+        assert_eq!(db.cmp(q, left), Comparison::Assign);
+        assert_eq!(db.cmp(left, q), Comparison::Assign);
+
+        // The other variants are still removed
+        let target = db.union(&[nil, pair]);
+        let left = subtract(&mut db.arena, &db.builtins, q, target);
+        let pairs = db.union(&[iq, qp]);
+        assert_eq!(db.cmp(pairs, left), Comparison::Assign);
+        assert_eq!(db.cmp(left, pairs), Comparison::Assign);
+    }
+
+    #[test]
     fn splits_any() {
         let mut db = Db::new();
         let BuiltinTypes {

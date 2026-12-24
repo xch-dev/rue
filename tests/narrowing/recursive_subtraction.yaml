@@ -1,0 +1,15 @@
+tests:
+- name: checks_the_first_value
+  program: ()
+  debug_program: (a (q 2 (i (a 2 (c (q . 1) ())) (q 2 (i (not (a 2 (c (q . 2) ()))) (q 2 (i (not (a 2 (q . 1))) () (q 8 (q . "assertion failed at recursive_subtraction.rue:17:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:16:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:15:5"))) 1) (c (q 2 (i (l 1) (q 2 (i (not (l (f 1))) (q 9 (f 1) (q . 1)) ()) 1) ()) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: matches_every_value
+  program: ()
+  debug_program: (a (q 2 (i (= (a 2 (q . 5)) (q . 1)) (q 2 (i (= (a 2 (c (q . 1) ())) (q . 1)) (q 2 (i (= (a 2 (c (q . 2) ())) (q . 2)) () (q 8 (q . "assertion failed at recursive_subtraction.rue:31:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:30:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:29:5"))) 1) (c (q 2 (i (a (i (not (l 1)) (q 1 . 1) (q 2 (i (not (l (f 1))) (q 9 (f 1) (q . 1)) ()) 1)) 1) (q 1 . 1) (q 1 . 2)) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
