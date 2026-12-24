@@ -819,6 +819,13 @@ mod structs {
             assert_eq!(type_at_path(&mut db.arena, ty, &path), None);
         }
 
+        // A generic application is substituted
+        let generic = db.unnamed_generic();
+        let generic_nil = db.pair(generic, b.nil);
+        let body = db.pair(b.nil, generic_nil);
+        let apply = db.apply(body, &[(generic, b.bytes32)]);
+        assert_eq!(type_at_path(&mut db.arena, apply, &path), Some(b.bytes32));
+
         // Without any steps, it's the type itself
         assert_eq!(type_at_path(&mut db.arena, union, &[]), Some(union));
     }
