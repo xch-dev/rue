@@ -201,6 +201,34 @@ fn main(pair: (Int, Bytes)) -> Int {
 }
 
 #[test]
+fn test_complete_union_pair_fields() {
+    // Each struct has its own `rest`, which isn't the second value in the pair, so the compiler
+    // rejects `value.rest` and it isn't offered
+    check(
+        r#"
+struct Transfer {
+    amount: Int,
+    memo: Int,
+    ...rest: List<Int>,
+}
+
+struct Mint {
+    supply: Int,
+    limit: Int,
+    ...rest: List<Int>,
+}
+
+fn main(value: Transfer | Mint) -> Int {
+    value.$0
+}
+"#,
+        expect![[r#"
+            first [Field] Int
+        "#]],
+    );
+}
+
+#[test]
 fn test_complete_atom_fields() {
     check(
         r#"

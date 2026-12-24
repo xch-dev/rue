@@ -7,6 +7,7 @@ use rowan::{TextRange, TextSize, TokenAtOffset};
 use rue_ast::AstNode;
 use rue_compiler::{
     Compiler, CompletionContext, FileTree, SyntaxField, SyntaxItem, SyntaxItemKind, SyntaxMap,
+    is_field_of_member,
 };
 use rue_diagnostic::{Source, SourceKind};
 use rue_hir::{Declaration, FunctionKind, Item, Namespace, ScopeId, Symbol, SymbolId};
@@ -584,8 +585,12 @@ impl Cache {
                         let first = self.type_name(scopes, first);
                         let rest = self.type_name(scopes, rest);
 
-                        fields.insert("first".to_string(), (first, None));
-                        fields.insert("rest".to_string(), (rest, None));
+                        for (name, type_name) in [("first", first), ("rest", rest)] {
+                            // The compiler rejects these, since the name is ambiguous
+                            if !is_field_of_member(&mut self.ctx, ty, name) {
+                                fields.insert(name.to_string(), (type_name, None));
+                            }
+                        }
                     }
                 }
                 _ => {}

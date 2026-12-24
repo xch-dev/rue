@@ -6,10 +6,10 @@ use crate::test_types::Db;
 use crate::{
     AtomSemantic, BranchId, BuiltinTypes, CandidateKind, Choices, Comparison, Inference,
     InferenceCandidates, MAX_SPLIT_PAIRS, Struct, Type, TypeId, Union, add_expected_bounds, check,
-    compare, extract_atoms, extract_functions, extract_pairs, extract_structs, infer_from_expected,
-    is_non_contractive, resolve_inference, resolve_inference_with_bounds,
-    resolve_inference_with_fallback, stringify, substitute, substitute_with_mappings, subtract,
-    subtract_detailed, unwrap_semantic,
+    compare, extract_atoms, extract_functions, extract_member_structs, extract_pairs,
+    extract_structs, infer_from_expected, is_non_contractive, resolve_inference,
+    resolve_inference_with_bounds, resolve_inference_with_fallback, stringify, substitute,
+    substitute_with_mappings, subtract, subtract_detailed, unwrap_semantic,
 };
 
 mod functions {
@@ -802,9 +802,15 @@ mod structs {
         let b = db.strukt("B", shape);
         let different = db.union(&[a, b]);
         assert!(extract_structs(&mut db.arena, different).is_none());
+        let members = extract_member_structs(&mut db.arena, different);
+        assert_eq!(members.len(), 2);
+        assert_ne!(members[0].semantic, members[1].semantic);
 
         let optional = db.union(&[a, nil]);
         assert!(extract_structs(&mut db.arena, optional).is_none());
+        let members = extract_member_structs(&mut db.arena, optional);
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].semantic, declared.semantic);
     }
 }
 
@@ -1127,6 +1133,7 @@ mod recursive {
             let _ = extract_pairs(&mut db.arena, ty, true);
             let _ = extract_functions(&mut db.arena, ty, true);
             let _ = extract_structs(&mut db.arena, ty);
+            let _ = extract_member_structs(&mut db.arena, ty);
             let _ = check(&mut db.arena, &db.builtins, ty, bytes32);
             let _ = check(&mut db.arena, &db.builtins, int, ty);
             let _ = subtract(&mut db.arena, &db.builtins, ty, int);
@@ -1189,6 +1196,7 @@ mod recursive {
             let _ = extract_pairs(&mut db.arena, ty, false);
             let _ = extract_functions(&mut db.arena, ty, true);
             let _ = extract_structs(&mut db.arena, ty);
+            let _ = extract_member_structs(&mut db.arena, ty);
             let _ = unwrap_semantic(&mut db.arena, ty, true);
         }
     }

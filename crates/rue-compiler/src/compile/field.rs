@@ -220,7 +220,7 @@ pub fn compile_field(ctx: &mut Compiler, expr: Value, name: &Field<'_>) -> Field
 /// of the value as the `first` or `rest` of the pair it's compiled to. The name could mean either
 /// one, such as `rest` in a union of two structs that each end with `...rest`, so it isn't a field
 /// of the union.
-fn is_field_of_member(ctx: &mut Compiler, ty: TypeId, name: &str) -> bool {
+pub fn is_field_of_member(ctx: &mut Compiler, ty: TypeId, name: &str) -> bool {
     let step = match name {
         "first" => TypePath::First,
         "rest" => TypePath::Rest,
