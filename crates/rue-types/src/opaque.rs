@@ -59,3 +59,77 @@ fn is_opaque(arena: &mut Arena<Type>, id: TypeId) -> bool {
     })
     .is_break()
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::test_types::Db;
+
+    use super::*;
+
+    #[test]
+    fn functions_are_found_through_the_type() {
+        let mut db = Db::new();
+        let (int, nil) = (db.builtins.int, db.builtins.nil);
+        let any = db.alloc(Type::Any);
+        let function = db.function(&[int], int);
+        let generic = db.generic("T");
+
+        // type List<..> = (item, List<..>) | nil;
+        let list_of = |db: &mut Db, item| {
+            let list = db.declare_alias("List", &[]);
+            let pair = db.pair(item, list);
+            let inner = db.union(&[pair, nil]);
+            db.define(list, inner);
+            list
+        };
+        let ints = list_of(&mut db, int);
+        let functions = list_of(&mut db, function);
+        let with_ints = db.strukt("A", ints);
+        let with_functions = db.strukt("B", functions);
+
+        for ty in [int, nil, ints, with_ints] {
+            assert!(!may_contain_function(&mut db.arena, ty), "{}", db.name(ty));
+        }
+
+        for ty in [function, generic, any, functions, with_functions] {
+            assert!(may_contain_function(&mut db.arena, ty), "{}", db.name(ty));
+        }
+    }
+
+    #[test]
+    fn only_the_parts_that_are_checked_matter() {
+        let mut db = Db::new();
+        let int = db.builtins.int;
+        let any = db.alloc(Type::Any);
+        let pair = db.pair(int, any);
+        let generic = db.generic("T");
+        let generic_pair = db.pair(generic, int);
+
+        let is_atom = Check::IsAtom {
+            can_be_truthy: true,
+        };
+        let first = Check::Pair(Box::new(is_atom.clone()), Box::new(Check::None));
+        let rest = Check::Pair(Box::new(Check::None), Box::new(is_atom.clone()));
+        let either = Check::Or(vec![first.clone(), rest.clone()]);
+
+        for (ty, check, expected) in [
+            (any, &Check::None, false),
+            (any, &is_atom, true),
+            (any, &first, true),
+            (int, &is_atom, false),
+            (pair, &is_atom, false),
+            (pair, &first, false),
+            (pair, &rest, true),
+            (pair, &either, true),
+            (generic_pair, &first, true),
+            (generic_pair, &rest, false),
+        ] {
+            assert_eq!(
+                checks_opaque_value(&mut db.arena, ty, check),
+                expected,
+                "{} {check:?}",
+                db.name(ty)
+            );
+        }
+    }
+}

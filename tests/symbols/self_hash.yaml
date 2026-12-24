@@ -1,5 +1,7 @@
 diagnostics:
-- Cannot use `even` as a value other than to call it, since it and `odd` use each other as values, so its tree hash wouldn't be the hash of the program that's built at self_hash.rue:11:19
+- |-
+  Cannot use `even` as a value other than to call it, since it and `odd` use each other as values, so its tree hash wouldn't be the hash of the program that's built at self_hash.rue:11:19
+    note: If one of them calls the other by name instead, they each have a program of their own
 - |-
   Cannot use `puzzle` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_hash.rue:17:15
     note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition

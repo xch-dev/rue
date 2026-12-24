@@ -58,16 +58,21 @@ pub fn check_recursion(ctx: &mut Compiler) {
 /// difference can be observed, such as a puzzle that hashes itself (see
 /// [`find_exposed_programs`]).
 pub fn check_program_values(ctx: &mut Compiler) {
-    let functions: Vec<SymbolId> = ctx
+    let roots: Vec<SymbolId> = ctx
         .relevant_declarations()
         .filter_map(|declaration| match declaration {
             Declaration::Symbol(symbol) => Some(symbol),
             Declaration::Type(_) => None,
         })
-        .filter(|&symbol| matches!(ctx.symbol(symbol), Symbol::Function(_)))
+        .filter(|&symbol| {
+            matches!(
+                ctx.symbol(symbol),
+                Symbol::Function(_) | Symbol::Constant(_)
+            )
+        })
         .collect();
 
-    for exposed in find_exposed_programs(ctx, functions) {
+    for exposed in find_exposed_programs(ctx, roots) {
         let name_of = |symbol: SymbolId| {
             ctx.symbol(symbol)
                 .name()
@@ -89,11 +94,14 @@ pub fn check_program_values(ctx: &mut Compiler) {
 
         let diagnostic = ctx.diagnostic_at(srcloc, kind);
 
-        if exposed.kind == ExposedProgramKind::Recursive {
-            diagnostic.notes.push(Note::new(
-                "A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition",
-            ));
-        }
+        diagnostic.notes.push(Note::new(match exposed.kind {
+            ExposedProgramKind::Recursive => {
+                "A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition"
+            }
+            ExposedProgramKind::Cyclic(_) => {
+                "If one of them calls the other by name instead, they each have a program of their own"
+            }
+        }));
     }
 }
 

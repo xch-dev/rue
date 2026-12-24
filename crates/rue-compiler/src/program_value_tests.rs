@@ -379,14 +379,84 @@ fn function_that_exposes_its_own_program_is_an_error() {
             "export fn puzzle(x: Int) -> Bytes32 { sha256(unchecked_cast::<Bytes>(puzzle)) }",
         ),
         (
+            "a return statement",
+            "fn get(b: Bool) -> fn(x: Int) -> Bytes32 { if b { return puzzle; } return puzzle; }
+            export fn puzzle(x: Int) -> Bytes32 { hash(get(x > 0)) }",
+        ),
+        (
+            "the result of a function that's a value",
+            "fn hash_result(f: fn() -> fn(x: Int) -> Bytes32) -> Bytes32 { hash(f()) }
+            fn get() -> fn(x: Int) -> Bytes32 { puzzle }
+            export fn puzzle(x: Int) -> Bytes32 { hash_result(get) }",
+        ),
+        (
+            "a lambda that's called where it's written",
+            "export fn puzzle(x: Int) -> Bytes32 { (fn(p: Any) => hash(p))(puzzle) }",
+        ),
+        (
+            "an unchecked cast in a field",
+            "struct State { amount: Int, program: Bytes }
+            export fn puzzle(x: Int) -> Bytes32 {
+                let state = State { amount: x, program: unchecked_cast::<Bytes>(puzzle) };
+                let { program } = state;
+                hash(program)
+            }",
+        ),
+        (
+            "an item of a list",
+            "export fn puzzle(x: Int) -> List<Bytes32> { for f in [other, puzzle] { hash(f) } }
+            fn other(x: Int) -> List<Bytes32> { [hash(x)] }",
+        ),
+        (
+            "the default value of a field",
+            "struct State { amount: Int, program: Any = puzzle }
+            export fn puzzle(x: Int) -> Bytes32 {
+                let state = State { amount: x };
+                hash(state.program)
+            }",
+        ),
+        (
+            "a guard on the pair it's in",
+            "export fn puzzle(x: Int) -> Bool { let v: (Int, Any) = (x, puzzle); v is (Int, Bytes) }",
+        ),
+        (
+            "what it returns when it's called as a value",
+            "export fn puzzle(x: Int) -> Any { puzzle }
+            fn main(x: Int) -> Bytes32 { let f: fn(x: Int) -> Any = puzzle; hash(f(x)) }",
+        ),
+        (
+            "what it returns when it's called as a value in a const expression",
+            "export fn puzzle(x: Int) -> Any { puzzle }
+            fn main() -> Bytes32 { const { let f: fn(x: Int) -> Any = puzzle; hash(f(1)) } }",
+        ),
+        (
+            "a function it's given when it's called as a value",
+            "export fn puzzle(f: fn(v: Any) -> Bytes32) -> Bytes32 { f(puzzle) }
+            fn call(f: fn(f: fn(v: Any) -> Bytes32) -> Bytes32) -> Bytes32 { f(fn(v) => hash(v)) }
+            fn main() -> Bytes32 { call(puzzle) }",
+        ),
+        (
+            "the output of an inner puzzle",
+            "export fn puzzle(x: Int) -> List<Any> { [x, puzzle] }
+            fn outer(inner: fn(x: Int) -> List<Any>, x: Int) -> Bytes32 { hash(inner(x)) }
+            fn main() -> Bytes32 { outer(puzzle, 1) }",
+        ),
+        (
+            "a tree that's built by recursion",
+            "fn repeat(count: Int, f: Any) -> List<Any> {
+                if count > 0 { [f, ...repeat(count - 1, f)] } else { [] }
+            }
+            export fn puzzle(x: Int) -> Bytes32 { hash(repeat(x, puzzle)) }",
+        ),
+        (
             "a function it returns from",
             "fn get() -> fn(x: Int) -> Bytes32 { puzzle }
             export fn puzzle(x: Int) -> Bytes32 { hash(get()) }",
         ),
     ] {
-        let mut errors = program_value_errors(source);
-        errors.dedup();
-        assert_eq!(errors, ["puzzle"], "{description}");
+        let errors = program_value_errors(source);
+        let references = errors.len();
+        assert_eq!(errors, vec!["puzzle"; references.max(1)], "{description}");
     }
 }
 
@@ -411,9 +481,27 @@ export fn both() -> Bytes32 {
 }
 
 #[test]
-fn function_with_no_program_of_its_own_cannot_be_exposed() {
-    // `even` and `odd` only call each other, but as values, so `even` is a closure in `main`
+fn each_reference_is_reported_once() {
+    // `helper` is in the programs of both functions, and `both` is called from two places
     let source = "
+fn helper() -> Bytes32 {
+    hash([puzzle, puzzle, other])
+}
+
+export fn puzzle(x: Int) -> Bytes32 {
+    if x > 0 { helper() } else { hash(helper()) }
+}
+
+export fn other(x: Int) -> Bytes32 {
+    if x > 0 { helper() } else { sha256(helper()) }
+}
+";
+
+    assert_eq!(program_value_errors(source), ["puzzle", "puzzle", "other"]);
+}
+
+/// `even` and `odd` only call each other, but as values, so they're closures wherever they're used.
+const EVEN_AND_ODD: &str = "
 fn call(f: fn(n: Int) -> Bool, n: Int) -> Bool {
     f(n)
 }
@@ -425,13 +513,45 @@ export fn even(n: Int) -> Bool {
 export fn odd(n: Int) -> Bool {
     if n == 0 { false } else { call(even, n - 1) }
 }
-
-export fn main() -> Bytes32 {
-    hash(even)
-}
 ";
 
-    assert_eq!(program_value_errors(source), ["even and odd"]);
+#[test]
+fn function_with_no_program_of_its_own_cannot_be_exposed() {
+    for source in [
+        "export fn main() -> Bytes32 { hash(even) }",
+        "const main: Bytes32 = hash(even);",
+        "export const HASH: Bytes32 = hash(even);",
+        "export fn main() -> Bytes32 { const { hash(even) } }",
+        "const EVEN: fn(n: Int) -> Bool = even; export fn main() -> Bytes32 { hash(EVEN) }",
+        "inline const EVEN: fn(n: Int) -> Bool = even; export fn main() -> Bytes32 { hash(EVEN) }",
+    ] {
+        assert_eq!(
+            program_value_errors(&format!("{EVEN_AND_ODD}{source}")),
+            ["even and odd"],
+            "{source}"
+        );
+    }
+}
+
+/// A function's value is its own program outside of it, including where the function returned it.
+#[test]
+fn value_returned_from_a_call_by_name_is_the_program() {
+    let source = format!(
+        "{TREE_HASH}
+export fn puzzle(x: Int) -> (Int, Any) {{ (x, puzzle) }}
+export fn returned() -> Bytes32 {{ hash(puzzle(1).rest) }}
+export fn direct() -> Bytes32 {{ hash(puzzle) }}
+"
+    );
+    let expected = build_hash(&source, CompilerOptions::default(), "puzzle");
+
+    for name in ["returned", "direct"] {
+        assert_eq!(
+            output(&source, CompilerOptions::default(), name, "()"),
+            expected,
+            "{name}"
+        );
+    }
 }
 
 /// None of these use the value of a function where it's something other than its own program, or
@@ -472,6 +592,39 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
                 let f: fn(x: Int) -> Int = if x > 5 { count } else { other };
                 if x > 0 { f(x - 1) } else { 1 }
             }",
+        ),
+        (
+            "what's next to a function in a struct",
+            "struct Job { run: fn(x: Int, solution: Any) -> Int, solution: Any }
+            fn exec(job: Job, x: Int) -> Int {
+                let run = job.run;
+                if hash(job.solution).length == 0 { 0 } else { run(x, job.solution) }
+            }
+            export fn puzzle(x: Int, solution: Any) -> Int {
+                if x > 0 { exec(Job { run: puzzle, solution }, x - 1) } else { 7 }
+            }",
+        ),
+        (
+            "a list of names and functions that's built by recursion",
+            "fn repeat(count: Int, f: fn(x: Int) -> Int) -> List<(Int, fn(x: Int) -> Int)> {
+                if count > 0 { [(count, f), ...repeat(count - 1, f)] } else { [] }
+            }
+            fn total(items: List<(Int, fn(x: Int) -> Int)>) -> Int {
+                if items is nil { 0 } else { items.first.first + total(items.rest) }
+            }
+            export fn puzzle(x: Int) -> Int { total(repeat(x, puzzle)) }",
+        ),
+        (
+            "a guard that doesn't check the function in a pair",
+            "export fn puzzle(x: Int) -> Int {
+                let pair: (Int | nil, Any) = (if x > 0 { x } else { nil }, puzzle);
+                if pair is (nil, Any) { 0 } else { 1 }
+            }",
+        ),
+        (
+            "what it returns when it's called by name",
+            "export fn puzzle(x: Int) -> (Bytes32, Any) { (hash(x), puzzle) }
+            export fn main(x: Int) -> Bytes32 { hash(puzzle(x).rest) }",
         ),
         (
             "a function that's returned to be called",
@@ -647,11 +800,17 @@ export fn puzzle() -> Bytes32 {{
 
     let compiled = compile_with_options(&source, CompilerOptions::default());
 
+    let errors: Vec<_> = compiled
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+        .collect();
+
     assert!(
-        compiled
-            .diagnostics
-            .iter()
-            .any(|diagnostic| matches!(diagnostic.kind, DiagnosticKind::RecursiveConstExpr)),
+        matches!(
+            errors.as_slice(),
+            [diagnostic] if matches!(diagnostic.kind, DiagnosticKind::RecursiveConstExpr)
+        ),
         "{:?}",
         compiled.errors()
     );
