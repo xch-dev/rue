@@ -38,12 +38,13 @@ impl HirLintPass for UnreachableCode {
             return;
         };
 
-        let Some((first, last)) = unreachable_range(cx, block, index) else {
-            return;
-        };
-
         let diverging = &block.statements[index];
         let diverging_srcloc = diverging.srcloc().clone();
+
+        let Some((first, last)) = unreachable_range(cx, block, index, diverging_srcloc.span.end)
+        else {
+            return;
+        };
 
         // Removing the code after a `return`, `raise` or statement whose branches all end in one
         // leaves a block that still ends correctly, but removing it after any other statement
@@ -73,7 +74,9 @@ impl HirLintPass for UnreachableCode {
 
         // Removing code might not be what was intended, such as if the `return` was left in by
         // mistake, so this isn't applied automatically
-        if removable {
+        // The range is only valid if the unreachable code starts after the diverging statement,
+        // which `unreachable_range` guarantees; check anyway so a suggestion can never invert it
+        if removable && diverging_srcloc.span.end <= last.span.end {
             diagnostic.suggestions.push(Suggestion::replace(
                 "Remove the unreachable code",
                 SrcLoc::new(
@@ -129,22 +132,31 @@ fn diverges(cx: &mut LintContext<'_>, statement: &Statement) -> bool {
 }
 
 /// The locations of the first and last statement or expression after the statement at the index.
+/// `diverging_end` is the end of that statement: with a syntax error, locations can be out of
+/// order, and only code that starts after it is unreachable. The returned locations are ordered,
+/// so `first` starts before `last` ends.
 fn unreachable_range(
     cx: &LintContext<'_>,
     block: &Block,
     index: usize,
+    diverging_end: usize,
 ) -> Option<(SrcLoc, SrcLoc)> {
-    let mut srclocs = block.statements[index + 1..]
+    let srclocs: Vec<SrcLoc> = block.statements[index + 1..]
         .iter()
         .map(|statement| statement.srcloc().clone())
         .chain(
             block
                 .body
                 .and_then(|body| cx.db().hir_srcloc(body).cloned()),
-        );
+        )
+        .filter(|srcloc| srcloc.span.start >= diverging_end)
+        .collect();
 
-    let first = srclocs.next()?;
-    let last = srclocs.last().unwrap_or_else(|| first.clone());
+    let first = srclocs
+        .iter()
+        .min_by_key(|srcloc| srcloc.span.start)?
+        .clone();
+    let last = srclocs.iter().max_by_key(|srcloc| srcloc.span.end)?.clone();
 
     Some((first, last))
 }
