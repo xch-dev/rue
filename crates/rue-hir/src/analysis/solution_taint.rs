@@ -60,17 +60,58 @@
 //! (`AssertSecondsRelative` and friends) ARE reported: a solution-chosen delay weakens the
 //! guard outright.
 //!
+//! ## Conditions passed through
+//!
+//! Besides the malleable findings, the walk records values that hold conditions the puzzle did
+//! not build and reach the output as they are — as the returned list, as the tail of a list
+//! (`[a, ...source]`), as a spread before other items (`[...source, a]`), or as a single item —
+//! and classifies them after the walk into `PassthroughCondition` findings for the
+//! `passthrough_conditions` lint. Bindings, blocks, `if` branches, casts, struct and tuple round
+//! trips, and visible helpers that return their parameter are all followed. There are two
+//! families with different rules:
+//!
+//! - **Attacker-chosen** (`PassthroughSource::Solution`, an unmarked parameter or a part of one,
+//!   and `SolutionPuzzle`, the result of calling a function that is solution data): reported
+//!   unless bound, by the same rule as the malleable findings — checking the conditions does not
+//!   change who chooses them, so only a signature or a pin silences the lint.
+//! - **Trusted** (`InnerPuzzle`, the result of calling a `#[curried]` function-typed parameter;
+//!   `External`, an `extern fn` loaded from a file; `Computed`, a callee the analysis can't
+//!   resolve that carries no solution data): reported unless the puzzle *looks at* the result —
+//!   some binding or helper parameter that carries it to the output is referenced anywhere else
+//!   (a loop over it, a type guard, a destructuring, an argument to a helper that reads it).
+//!   Returning a trusted inner puzzle's conditions untouched is wrong only when the outer puzzle
+//!   has rules about outputs, which no structural test can see, so the never-looked-at shape is
+//!   the one reported.
+//!
+//! A value is recorded only in output structure (not inside a `first`/`rest` projection, not
+//! inside the arguments of a cut recursive call, not inside a struct initializer that is itself
+//! in list-item position), in a position that is a list item, holds a list, or is unknown, and
+//! when its type can hold conditions — a variant of the element type somewhere in it, or a type
+//! that doesn't say what's in it (`Any`, a generic); a named struct that isn't a variant is data
+//! unless a cast turns it into a condition (decided after the walk from `cast_conditions`).
+//!
+//! Known limits of the pass-through classification, on top of the general ones below:
+//! entrypoints whose return type lists no condition element are skipped; a call result that is
+//! taken apart (`inner(..).rest`, a destructure-and-reassemble, an identity loop) is never a
+//! whole pass-through; solution data handed to a trusted opaque callee reports only the
+//! trusted-callee finding, or nothing if the result is looked at; "looks at" is syntactic — any
+//! second reference counts, and it need not be on every path; a filter that lets a reserved
+//! condition through is not detected; signing the result of a trusted inner puzzle is not
+//! recognized as filtering, except through the look-at rule; and intended pass-through wrappers
+//! with a curried inner puzzle warn until allowed.
+//!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
 //!   branches of an `if` it controls) isn't tracked, only the data that flows into the fields
 //!   of the conditions that are built.
 //! - Conditions passed through from an inner puzzle (a function-typed parameter's results) are
-//!   the `passthrough_conditions` lint's scope (roadmap 1.4); here they surface only as unknown
-//!   flows attributed to the parameter the call's arguments derive from. The arguments of a call
-//!   whose callee's body can't be seen (a function-typed parameter, an `extern fn` loaded from a
-//!   hex file, an unresolvable callee) are walked for uses only: the callee may output what it's
-//!   given, so solution data flowing into the conditions built for it is reported — but the
-//!   callee may also drop them, so a signature among the arguments binds nothing.
+//!   reported by the `passthrough_conditions` lint, which this walk also feeds (see
+//!   `PassthroughCondition`); here they surface only as unknown flows attributed to the parameter
+//!   the call's arguments derive from. The arguments of a call whose callee's body can't be seen
+//!   (a function-typed parameter, an `extern fn` loaded from a hex file, an unresolvable callee)
+//!   are walked for uses only: the callee may output what it's given, so solution data flowing
+//!   into the conditions built for it is reported — but the callee may also drop them, so a
+//!   signature among the arguments binds nothing.
 //! - Recursive calls are cut where the function is already being walked: deeper iterations'
 //!   conditions aren't examined, so the arguments' solution data is reported as reaching the
 //!   output through an unexamined recursive call (conservative — it may be bound). The
@@ -4675,7 +4716,7 @@ impl Walker<'_> {
                         self.visiting = visiting;
                     }
                     // Otherwise it's a value passed through from the solution, which the
-                    // `passthrough_conditions` lint covers (roadmap 1.4).
+                    // `passthrough_conditions` lint covers.
                 }
                 _ => {}
             },

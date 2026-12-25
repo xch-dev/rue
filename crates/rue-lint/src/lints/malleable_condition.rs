@@ -23,8 +23,8 @@
 //!
 //! Known limits (see the analysis's module docs for the full list): data flow only, not control
 //! flow — which conditions a solution value *selects* isn't tracked; conditions passed through
-//! from an inner puzzle aren't reported here (that's the `passthrough_conditions` lint's scope,
-//! roadmap 1.4); recursive calls are cut where the function is already being walked, and the
+//! from an inner puzzle or the solution as a whole are reported by the `passthrough_conditions`
+//! lint, not here; recursive calls are cut where the function is already being walked, and the
 //! arguments' solution data is reported as reaching the output through an unexamined recursive
 //! call; values from calls the analysis can't see into are reported as unknown rather than
 //! treated as clean; fields of assertion conditions other than `AssertMy*` are reported like any

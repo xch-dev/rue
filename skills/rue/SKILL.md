@@ -124,6 +124,11 @@ fn main() -> Any {
 ```
 - **Every byte and operator costs.** The puzzle runs on every node; keep puzzles small, avoid
   big literals and repeated work, and bound the cost with `rue test --max-cost`.
+- **Conditions you did not build are someone else's choice.** Solution values used as conditions,
+  and what an inner puzzle returns, reach the output as they are unless you sign them or look at
+  them — sign solution conditions with an `AggSig*` over their `tree_hash`, and check or rebuild
+  an inner puzzle's conditions (a `for` loop over the list) before returning them. The
+  `malleable_condition` and `passthrough_conditions` lints flag both.
 - **Declared types on solution values are not checked at run time.** A `main(solution: MyType)`
   trusts the caller, and a guard that only repeats the declared type (`assert amount is Int` on
   an `Int`) compiles to nothing — the declaration is trusted. Make the check real by casting
