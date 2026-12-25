@@ -255,6 +255,7 @@ lints! {
     BytesIntConfusion("bytes_int_confusion", Warn, "Casts of byte literals to `Int` whose value is negative or not in canonical form"),
     UnknownLint("unknown_lint", Warn, "Lint names in attributes or `Rue.toml` that don't refer to a known lint or group"),
     UnfulfilledLintExpectation("unfulfilled_lint_expectation", Warn, "`expect` attributes whose lint is never reported inside of them"),
+    UncheckedShape("unchecked_shape", Warn, "Solution values compared against nil where only the comparison's truthiness is observed, without a shape guard, so a malformed value is treated as non-nil instead of failing the spend"),
 }
 
 impl Lint {
@@ -391,6 +392,9 @@ lint_groups! {
         BytesIntConfusion,
         BracketedFor,
         PreludeOverEnclosingItem,
+    ]),
+    Security("security", "Conditions that whoever provides the solution can change", [
+        UncheckedShape,
     ]),
 }
 

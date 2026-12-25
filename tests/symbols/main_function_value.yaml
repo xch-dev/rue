@@ -5,3 +5,7 @@ output: (10 11 10 11)
 runtime_cost: 4276
 byte_cost: 2580000
 total_cost: 2584276
+diagnostics:
+- |-
+  `n` comes from the solution and is declared `Int`, which nothing checks at run time; compared against nil where only the comparison's truthiness is observed, it's compiled to a truthiness test that a pair passes, so a malformed value is silently treated as non-nil instead of failing the spend at main_function_value.rue:5:8
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), guard its shape first with a check that fails on pairs, such as `assert (n as Any) is Int`, or allow `unchecked_shape` if the declared type is an accepted assumption

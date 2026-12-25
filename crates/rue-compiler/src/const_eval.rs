@@ -18,7 +18,8 @@ use crate::{
 };
 
 pub(crate) fn evaluate_const_exprs(ctx: &mut Compiler) {
-    if ctx.has_errors() {
+    // An allowed hole is only a warning, but there's still no value to evaluate
+    if ctx.has_errors() || ctx.options().allow_holes && ctx.first_placeholder().is_some() {
         return;
     }
 

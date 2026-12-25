@@ -50,6 +50,7 @@ pub(crate) fn entrypoint(ctx: &mut Compiler, symbol: SymbolId) -> SymbolId {
             ctx.alloc_symbol(Symbol::Parameter(ParameterSymbol {
                 name: None,
                 ty: param.ty,
+                curried: false,
             }))
         })
         .collect();

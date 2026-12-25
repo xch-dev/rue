@@ -10,11 +10,17 @@ diagnostics:
   Unnecessary comparison with `false` at bool_comparison.rue:3:20
     help: Negate the value instead
 - |-
+  `flag` comes from the solution and is declared `Bool`, which nothing checks at run time; compared against nil where only the comparison's truthiness is observed, it's compiled to a truthiness test that a pair passes, so a malformed value is silently treated as non-nil instead of failing the spend at bool_comparison.rue:3:20
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), guard its shape first with a check that fails on pairs, such as `assert (flag as Any) is Bool`, or allow `unchecked_shape` if the declared type is an accepted assumption
+- |-
   Unnecessary comparison with `true` at bool_comparison.rue:4:20
     help: Negate the value instead
 - |-
   Unnecessary comparison with `false` at bool_comparison.rue:5:21
     help: Use the value directly
+- |-
+  `flag` comes from the solution and is declared `Bool`, which nothing checks at run time; compared against nil where only the comparison's truthiness is observed, it's compiled to a truthiness test that a pair passes, so a malformed value is silently treated as non-nil instead of failing the spend at bool_comparison.rue:5:21
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), guard its shape first with a check that fails on pairs, such as `assert (flag as Any) is Bool`, or allow `unchecked_shape` if the declared type is an accepted assumption
 - |-
   Unnecessary comparison with `false` at bool_comparison.rue:6:19
     help: Negate the value instead

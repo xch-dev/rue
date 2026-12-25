@@ -286,6 +286,7 @@ fn spread_list(db: &mut Database, types: &BuiltinTypes) -> SymbolId {
         let symbol = db.alloc_symbol(Symbol::Parameter(ParameterSymbol {
             name: Some(Name::new(name, None)),
             ty: any,
+            curried: false,
         }));
         db.scope_mut(scope)
             .insert_symbol(name.to_string(), symbol, false);
@@ -354,6 +355,7 @@ fn unchecked_cast(db: &mut Database, generic: TypeId, any: TypeId) -> SymbolId {
     let parameter = db.alloc_symbol(Symbol::Parameter(ParameterSymbol {
         name: Some(Name::new("value", None)),
         ty: any,
+        curried: false,
     }));
 
     db.scope_mut(scope)

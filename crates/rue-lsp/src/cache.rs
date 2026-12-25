@@ -6,7 +6,8 @@ use indexmap::IndexMap;
 use rowan::{TextRange, TextSize, TokenAtOffset};
 use rue_ast::AstNode;
 use rue_compiler::{
-    Compiler, CompletionContext, FileTree, SyntaxField, SyntaxItem, SyntaxItemKind, SyntaxMap,
+    CompiledExport, Compiler, CompletionContext, FileTree, SyntaxField, SyntaxItem, SyntaxItemKind,
+    SyntaxMap,
 };
 use rue_diagnostic::{Source, SourceKind};
 use rue_hir::{Declaration, FunctionKind, Item, Namespace, ScopeId, Symbol, SymbolId};
@@ -138,6 +139,73 @@ pub fn field_declarations(fields: &[FieldHoverInfo], nil_terminated: bool) -> Ve
         .collect()
 }
 
+/// Renders a hover item's declaration as Rue code, the same text the editor shows on hover.
+pub fn hover_declaration(info: &HoverInfo) -> String {
+    match info {
+        HoverInfo::Symbol(info) => match &info.kind {
+            SymbolHoverKind::Binding { type_name } => {
+                format!("let {}: {type_name}", info.name)
+            }
+            SymbolHoverKind::Parameter { type_name } => {
+                format!("{}: {type_name}", info.name)
+            }
+            SymbolHoverKind::Constant { type_name, inline } => format!(
+                "{}const {}: {type_name}",
+                if *inline { "inline " } else { "" },
+                info.name
+            ),
+            SymbolHoverKind::Function { signatures, inline } => signatures
+                .iter()
+                .map(|signature| {
+                    format!(
+                        "{}fn {}{signature}",
+                        if *inline { "inline " } else { "" },
+                        info.name
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        },
+        HoverInfo::Module(info) => format!("mod {}", info.name),
+        HoverInfo::Type(info) => {
+            if let Some(inner) = &info.inner_name {
+                format!("type {} = {}", info.name, inner)
+            } else {
+                format!("type {}", info.name)
+            }
+        }
+        HoverInfo::Struct(info) => format!(
+            "{}struct {} {{\n{}\n}}",
+            if info.tree { "tree " } else { "" },
+            info.name,
+            field_declarations(&info.fields, info.nil_terminated)
+                .iter()
+                .map(|field| format!("    {field},"))
+                .collect::<Vec<String>>()
+                .join("\n")
+        ),
+        HoverInfo::Enum(info) => {
+            let tree = if info.tree { "tree " } else { "" };
+
+            if info.variants.is_empty() {
+                format!("{tree}enum {} {{}}", info.name)
+            } else {
+                format!(
+                    "{tree}enum {} {{\n{}\n}}",
+                    info.name,
+                    info.variants
+                        .iter()
+                        .map(|variant| format!("    {variant},"))
+                        .collect::<Vec<String>>()
+                        .join("\n")
+                )
+            }
+        }
+        HoverInfo::Variant(info) => format!("{}{}", info.name, info.declaration),
+        HoverInfo::Field(info) => format!("{}: {}", info.name, info.type_name),
+    }
+}
+
 /// Something that can be declared and referenced, which is what navigation queries are about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target<'a> {
@@ -149,7 +217,7 @@ enum Target<'a> {
 
 /// Whether an item declares or refers to its target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Role {
+pub enum Role {
     Declaration,
     /// A file that declares a module, whose span is the whole file.
     FileModule,
@@ -235,6 +303,16 @@ impl Cache {
     /// Sets the file that queries are about.
     pub fn set_source(&mut self, source: Source) {
         self.source = source;
+    }
+
+    /// The file that queries are about.
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
+    /// The project's files, which the sources of query results come from.
+    pub fn tree(&self) -> &FileTree {
+        &self.tree
     }
 
     pub fn position(&self, position: Position) -> usize {
@@ -972,6 +1050,331 @@ impl Cache {
         self.locations(target, roles)
     }
 
+    /// Where the item at the index is defined (or, at a declaration, where it's referenced), as
+    /// `(source, span, role)` pairs — the same targets as [`Self::definitions`], but the standard
+    /// library included, since a command-line tool can point at its sources, and as plain data
+    /// rather than LSP locations.
+    pub fn definition_spans(&self, index: usize) -> Vec<(SourceKind, TextRange, Role)> {
+        let Some((target, role)) = self.target_at(index) else {
+            return Vec::new();
+        };
+
+        let roles: &[Role] = match role {
+            Role::Reference => &[Role::Declaration, Role::FileModule],
+            Role::Declaration | Role::FileModule => &[Role::Reference],
+        };
+
+        self.target_spans(target, roles)
+    }
+
+    /// The items with the target and one of the roles, sorted by file and position and without
+    /// duplicates.
+    fn target_spans(
+        &self,
+        target: Target<'_>,
+        roles: &[Role],
+    ) -> Vec<(SourceKind, TextRange, Role)> {
+        let mut spans: Vec<(SourceKind, TextRange, Role)> = self
+            .syntax_map
+            .items()
+            .filter_map(|item| {
+                self.classify(&item.kind)
+                    .filter(|(other, role)| *other == target && roles.contains(role))
+                    .map(|(_, role)| (item.source_kind.clone(), item.span, role))
+            })
+            .collect();
+
+        let mut seen = HashSet::new();
+        spans.retain(|span| seen.insert((span.0.clone(), span.1)));
+        spans.sort_by(|a, b| {
+            (a.0.display(Path::new("")), a.1.start(), a.1.end()).cmp(&(
+                b.0.display(Path::new("")),
+                b.1.start(),
+                b.1.end(),
+            ))
+        });
+        spans
+    }
+
+    /// Every declaration item (symbol, type or field) with the given name in the sources the
+    /// predicate accepts, as `(declaration, source, span)`, for tools that look a name up instead
+    /// of a position.
+    pub fn declarations_named(
+        &self,
+        name: &str,
+        source: impl Fn(&SourceKind) -> bool,
+    ) -> Vec<(Declaration, SourceKind, TextRange)> {
+        // A name matches a declaration's own name (parameters only have one of those), its
+        // declaration name, or a variant's short name (`A` for `Kind::A`)
+        let named = |declaration: Declaration| {
+            if let Declaration::Symbol(symbol) = declaration
+                && self
+                    .ctx
+                    .symbol(symbol)
+                    .name()
+                    .is_some_and(|symbol_name| symbol_name.text() == name)
+            {
+                return true;
+            }
+
+            self.ctx
+                .declaration_name(declaration)
+                .is_some_and(|declared| {
+                    let declared = declared.text();
+                    declared == name || declared.ends_with(&format!("::{name}"))
+                })
+        };
+
+        self.syntax_map
+            .items()
+            .filter(|item| {
+                source(&item.source_kind)
+                    && match &item.kind {
+                        SyntaxItemKind::SymbolDeclaration(symbol) => {
+                            named(Declaration::Symbol(*symbol))
+                        }
+                        SyntaxItemKind::TypeDeclaration(ty) => named(Declaration::Type(*ty)),
+                        SyntaxItemKind::FieldDeclaration(field) => field.name == name,
+                        _ => false,
+                    }
+            })
+            .map(|item| {
+                let declaration = match &item.kind {
+                    SyntaxItemKind::SymbolDeclaration(symbol) => Declaration::Symbol(*symbol),
+                    SyntaxItemKind::TypeDeclaration(ty) => Declaration::Type(*ty),
+                    SyntaxItemKind::FieldDeclaration(field) => {
+                        // A field isn't a declaration on its own; it's declared by its container
+                        Declaration::Type(field.container)
+                    }
+                    _ => unreachable!("only declarations are collected above"),
+                };
+                (declaration, item.source_kind.clone(), item.span)
+            })
+            .collect()
+    }
+
+    /// What a symbol is, such as a constant or a function.
+    pub fn symbol(&self, symbol: SymbolId) -> &Symbol {
+        self.ctx.symbol(symbol)
+    }
+
+    /// The name of a type, as it's written in the source, without a scope to prefer names from.
+    pub fn type_name_of(&mut self, ty: TypeId) -> String {
+        self.ctx.type_name(ty)
+    }
+
+    /// The options the project is compiled with.
+    pub fn options(&self) -> &rue_options::CompilerOptions {
+        self.ctx.options()
+    }
+
+    /// Compiles a symbol to the program that computes its value, like
+    /// [`FileTree::compile_symbol`].
+    pub fn compile_symbol(
+        &mut self,
+        allocator: &mut clvmr::Allocator,
+        symbol: SymbolId,
+        base_path: &Path,
+    ) -> Result<CompiledExport, rue_compiler::Error> {
+        self.tree
+            .compile_symbol(&mut self.ctx, allocator, symbol, base_path)
+    }
+
+    /// The name of every declaration in the sources the predicate accepts, for suggestions when a
+    /// looked-up name isn't found. Parameters are named by their symbol name (their declaration
+    /// name is none), and variants by both their full and their short name.
+    pub fn declaration_names(&self, source: impl Fn(&SourceKind) -> bool) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .syntax_map
+            .items()
+            .filter(|item| source(&item.source_kind))
+            .flat_map(|item| match &item.kind {
+                SyntaxItemKind::SymbolDeclaration(symbol) => {
+                    let mut names: Vec<String> = self
+                        .ctx
+                        .symbol(*symbol)
+                        .name()
+                        .map(|name| vec![name.text().to_string()])
+                        .unwrap_or_default();
+                    names.extend(
+                        self.ctx
+                            .declaration_name(Declaration::Symbol(*symbol))
+                            .map(|name| name.text().to_string()),
+                    );
+                    names
+                }
+                SyntaxItemKind::TypeDeclaration(ty) => self
+                    .ctx
+                    .declaration_name(Declaration::Type(*ty))
+                    .map(|name| {
+                        let name = name.text().to_string();
+                        // A variant's short name, such as `A` for `Kind::A`
+                        let short = name.rsplit("::").next().unwrap_or_default().to_string();
+
+                        if short != name && !short.is_empty() {
+                            vec![name, short]
+                        } else {
+                            vec![name]
+                        }
+                    })
+                    .unwrap_or_default(),
+                SyntaxItemKind::FieldDeclaration(field) => vec![field.name.clone()],
+                _ => Vec::new(),
+            })
+            .collect();
+
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// The items that the standard library's modules export, as `(name, declaration, source,
+    /// span)`, for tools that look a standard-library name up. This uses the exported names, so
+    /// it finds re-exports like the condition variants' `CreateCoin` (`export Condition::*`).
+    pub fn std_exports(&self) -> Vec<(String, Declaration, SourceKind, TextRange)> {
+        let module_items: Vec<(SymbolId, SourceKind, TextRange)> = self
+            .syntax_map
+            .items()
+            .filter(|item| matches!(item.source_kind, SourceKind::Std(_)))
+            .filter_map(|item| match item.kind {
+                SyntaxItemKind::FileModule(module) => {
+                    Some((module, item.source_kind.clone(), item.span))
+                }
+                _ => None,
+            })
+            .collect();
+
+        let mut out = Vec::new();
+
+        for (module, _, _) in &module_items {
+            let module = *module;
+            let scope = self.ctx.module(module).scope;
+
+            for namespace in Namespace::ALL {
+                for (name, item) in self.ctx.scope(scope).exported_items(namespace) {
+                    let declaration = match item {
+                        Item::Value(symbol) | Item::Module(symbol) => Declaration::Symbol(symbol),
+                        Item::Type(ty) => Declaration::Type(ty),
+                    };
+
+                    let declared =
+                        self.syntax_map
+                            .items()
+                            .find(|other| match (&other.kind, declaration) {
+                                (
+                                    SyntaxItemKind::SymbolDeclaration(symbol),
+                                    Declaration::Symbol(decl),
+                                ) => symbol == &decl,
+                                (SyntaxItemKind::TypeDeclaration(ty), Declaration::Type(decl)) => {
+                                    ty == &decl
+                                }
+                                _ => false,
+                            });
+
+                    if let Some(item) = declared {
+                        out.push((name, declaration, item.source_kind.clone(), item.span));
+                    }
+                }
+            }
+        }
+
+        // The modules themselves, so that `rue doc utils` documents the module — unless an item
+        // with the same name exists, such as the `tree_hash` function in `tree_hash.rue`
+        for (module, kind, span) in &module_items {
+            if let Some(name) = self.ctx.symbol(*module).name() {
+                let name = name.text().to_string();
+
+                if !out.iter().any(|(other, ..)| *other == name) {
+                    out.push((name, Declaration::Symbol(*module), kind.clone(), *span));
+                }
+            }
+        }
+
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+
+        let mut seen = HashSet::new();
+        out.retain(|entry| seen.insert((entry.0.clone(), entry.1)));
+        out
+    }
+
+    /// The names a module exports, for documenting the module itself.
+    pub fn module_exports(&self, module: SymbolId) -> Vec<String> {
+        let scope = self.ctx.module(module).scope;
+
+        let mut names: Vec<String> = Namespace::ALL
+            .iter()
+            .flat_map(|namespace| self.ctx.scope(scope).exported_items(*namespace))
+            .map(|(name, _)| name)
+            .collect();
+
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Whether the item at the index is a declaration or a reference.
+    pub fn role_at(&self, index: usize) -> Option<Role> {
+        self.target_at(index).map(|(_, role)| role)
+    }
+
+    /// Whether the name is the declaration's exact name, rather than a variant's short name
+    /// (`A` for `Kind::A`).
+    pub fn is_exact_name(&self, declaration: Declaration, name: &str) -> bool {
+        if let Declaration::Symbol(symbol) = declaration
+            && self
+                .ctx
+                .symbol(symbol)
+                .name()
+                .is_some_and(|symbol_name| symbol_name.text() == name)
+        {
+            return true;
+        }
+
+        self.ctx
+            .declaration_name(declaration)
+            .is_some_and(|declared| declared.text() == name)
+    }
+
+    /// The names of the builtin values and types, for suggestions.
+    pub fn builtin_names(&self) -> Vec<String> {
+        let scope = self.ctx.builtins().scope;
+
+        let mut names: Vec<String> = Namespace::ALL
+            .iter()
+            .flat_map(|namespace| self.ctx.scope(scope).items(*namespace))
+            .map(|(name, _)| name)
+            .collect();
+
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// A builtin value or type with the name, as its declarations (signatures for a builtin
+    /// function, `type ...` for a builtin type) and its documentation, if it's one.
+    pub fn builtin(&self, name: &str) -> Option<(Vec<String>, Option<String>)> {
+        let scope = self.ctx.builtins().scope;
+
+        if let Some(Item::Value(symbol)) = self.ctx.scope(scope).item(Namespace::Value, name)
+            && let Symbol::Builtin(builtin) = self.ctx.symbol(symbol)
+        {
+            let declarations = builtin
+                .signatures()
+                .iter()
+                .map(|signature| format!("fn {name}{signature}"))
+                .collect();
+            let documentation = rue_hir::builtin_symbol_documentation(name).map(str::to_string);
+            return Some((declarations, documentation));
+        }
+
+        if self.ctx.scope(scope).item(Namespace::Type, name).is_some() {
+            let documentation = rue_hir::builtin_type_documentation(name).map(str::to_string);
+            return Some((vec![format!("type {name}")], documentation));
+        }
+
+        None
+    }
+
     pub fn references(&self, index: usize, include_declaration: bool) -> Vec<Location> {
         let Some((target, _)) = self.target_at(index) else {
             return Vec::new();
@@ -1030,35 +1433,19 @@ impl Cache {
     /// position and without duplicates. Items in the standard library are left out, since it has
     /// no file the editor can open.
     fn locations(&self, target: Target<'_>, roles: &[Role]) -> Vec<Location> {
-        let mut locations = self
-            .syntax_map
-            .items()
-            .filter(|item| {
-                self.classify(&item.kind)
-                    .is_some_and(|(other, role)| other == target && roles.contains(&role))
-            })
-            .filter_map(|item| {
-                let SourceKind::File(path) = &item.source_kind else {
+        self.target_spans(target, roles)
+            .into_iter()
+            .filter_map(|(kind, span, _)| {
+                let SourceKind::File(path) = &kind else {
                     return None;
                 };
 
-                let source = &self.tree.find(&item.source_kind)?.source;
-                let range = source_range(source, item.span.start().into(), item.span.end().into());
+                let source = &self.tree.find(&kind)?.source;
+                let range = source_range(source, span.start().into(), span.end().into());
 
                 Some(Location::new(path_to_uri(Path::new(path))?, range))
             })
-            .collect::<Vec<_>>();
-
-        locations.sort_by(|a, b| {
-            (a.uri.as_str(), a.range.start, a.range.end).cmp(&(
-                b.uri.as_str(),
-                b.range.start,
-                b.range.end,
-            ))
-        });
-        locations.dedup();
-
-        locations
+            .collect()
     }
 
     fn type_name(&mut self, scopes: &Scopes, ty: TypeId) -> String {
