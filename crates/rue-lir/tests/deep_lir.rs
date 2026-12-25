@@ -183,3 +183,43 @@ fn deeply_nested_boolean() {
         compile_all_ways(&mut arena, lir);
     });
 }
+
+#[test]
+fn deeply_nested_checks() {
+    fn nest(arena: &mut Arena<Lir>, mut lir: LirId, depth: usize) -> LirId {
+        for _ in 0..depth {
+            lir = arena.alloc(Lir::Strlen(lir));
+        }
+        lir
+    }
+
+    on_small_stack(|| {
+        // Whether a check is implied is found by looking through the value after it, which goes
+        // deeper from wherever the check is. Here, it's implied by a read deep inside the value
+        const READ_DEPTH: usize = 200;
+
+        let mut arena = Arena::new();
+        let checked = path(&mut arena, 2);
+        let read = path(&mut arena, 4);
+        let raise = arena.alloc(Lir::Raise(vec![]));
+        let mut lir = nil(&mut arena);
+
+        for _ in 0..DEPTH / READ_DEPTH {
+            let read = nest(&mut arena, read, READ_DEPTH);
+            let rest = nest(&mut arena, lir, READ_DEPTH);
+            let then = arena.alloc(Lir::Concat(vec![read, rest]));
+            lir = arena.alloc(Lir::If(checked, then, raise, false));
+        }
+
+        let optimized = optimize(&mut arena, lir, ClvmTarget::default());
+
+        // Every check is dropped
+        let mut stack = vec![optimized];
+        while let Some(node) = stack.pop() {
+            assert!(!matches!(arena[node], Lir::If(..)));
+            stack.extend(arena[node].children());
+        }
+
+        compile_all_ways(&mut arena, lir);
+    });
+}
