@@ -8,7 +8,7 @@ use rue_hir::{
     Declaration, FunctionKind, FunctionSymbol, HirId, ParameterSymbol, Symbol, SymbolId, Test,
 };
 use rue_lexer::string_value;
-use rue_parser::SyntaxToken;
+use rue_parser::{SyntaxKind, SyntaxToken, T};
 use rue_types::{FunctionParameter, FunctionType, Type};
 
 use crate::{
@@ -57,6 +57,27 @@ pub fn declare_function(ctx: &mut Compiler, function: &AstFunctionItem, symbol: 
 
     let len = function.parameters().count();
 
+    // `#[curried]` marks the parameters whose values are fixed when the coin is created, so it's
+    // only meaningful on an entrypoint: a `main` function at the top level of a file, or an
+    // exported function at the top level of the main file, with a body. Every other parameter of
+    // an entrypoint is chosen by whoever provides the solution. The marker is recorded on the
+    // parameter's symbol and never changes the compiled program.
+    let in_main_file = ctx
+        .main_file()
+        .is_some_and(|kind| kind == &ctx.source().kind);
+    let is_entrypoint = function.source_path().is_none()
+        && function.test().is_none()
+        && function
+            .syntax()
+            .parent()
+            .is_some_and(|parent| parent.kind() == SyntaxKind::Document)
+        && (in_main_file && function.export().is_some()
+            || function.name().is_some_and(|name| name.text() == "main"));
+
+    // Currying fills the parameter list from the left, so the marked parameters must be a prefix
+    // of the list; a marked spread parameter would claim the solution is fixed too
+    let mut seen_unmarked = false;
+
     for (i, parameter) in function.parameters().enumerate() {
         let is_spread = if let Some(spread) = parameter.spread() {
             if i == len - 1 {
@@ -87,7 +108,49 @@ pub fn declare_function(ctx: &mut Compiler, function: &AstFunctionItem, symbol: 
             ctx.unresolved().ty
         };
 
-        *ctx.symbol_mut(symbol) = Symbol::Parameter(ParameterSymbol { name: None, ty });
+        let mut curried = false;
+        let mut has_curried_attribute = false;
+        for attribute in parameter.attributes() {
+            // Only `#[curried]` is valid on a parameter; other attributes are reported as
+            // misplaced where lint attributes are collected
+            let Some(name) = attribute.name() else {
+                continue;
+            };
+            if attribute.is_inner() || name.text() != "curried" {
+                continue;
+            }
+            has_curried_attribute = true;
+            // `#[curried()]` with empty parentheses is an error too, so check for the `(` itself
+            let has_arguments = attribute
+                .syntax()
+                .children_with_tokens()
+                .filter_map(rowan::NodeOrToken::into_token)
+                .any(|token| token.kind() == T!['(']);
+            if has_arguments {
+                ctx.diagnostic(
+                    attribute.syntax(),
+                    DiagnosticKind::CurriedAttributeArguments,
+                );
+            } else if !is_entrypoint {
+                ctx.diagnostic(attribute.syntax(), DiagnosticKind::MisplacedCurried);
+            } else if parameter.spread().is_some() {
+                // A spread parameter in any position: the solution is always part of the rest
+                ctx.diagnostic(attribute.syntax(), DiagnosticKind::CurriedSpreadParameter);
+            } else if seen_unmarked {
+                ctx.diagnostic(attribute.syntax(), DiagnosticKind::CurriedAfterSolution);
+            } else {
+                curried = true;
+            }
+        }
+        // A parameter with a (possibly malformed) `#[curried]` still counts as marked, so a
+        // later marker isn't told it follows an unmarked one
+        seen_unmarked |= !has_curried_attribute;
+
+        *ctx.symbol_mut(symbol) = Symbol::Parameter(ParameterSymbol {
+            name: None,
+            ty,
+            curried,
+        });
 
         let name = parameter
             .binding()

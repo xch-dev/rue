@@ -556,3 +556,23 @@ fn test_code_actions_for_a_spread_list_builtin() {
         "fn main(first: Int, rest: List<Int>) -> Int {\n    sum(...rest) + sum(first, ...rest)\n}\n",
     ));
 }
+
+#[test]
+fn test_diagnostics_candidates() {
+    let project = TestProject::new(&[("main.rue", "fn main() -> Int { 42 }\n")]);
+    let source = rue_diagnostic::Source::new(
+        "amout".into(),
+        rue_diagnostic::SourceKind::File("main.rue".to_string()),
+    );
+    let mut diagnostic = rue_diagnostic::Diagnostic::new(
+        rue_diagnostic::SrcLoc::new(source, 0..5),
+        rue_diagnostic::DiagnosticKind::UndeclaredSymbol("amout".to_string()),
+        rue_diagnostic::DiagnosticSeverity::Error,
+    );
+    diagnostic.candidates = vec!["amount".to_string()];
+
+    assert_eq!(
+        crate::diagnostic(&diagnostic, true, &project.backend().shared.paths).message,
+        "Undeclared symbol `amout`\ndid you mean `amount`?"
+    );
+}
