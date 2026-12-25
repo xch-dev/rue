@@ -1,0 +1,177 @@
+// A field read through a type that's laid out differently, anywhere down to the deepest path that's
+// followed, is another value, so a check of the field with the same name doesn't count for it
+
+struct Listed {
+    b: Bytes32,
+    a: Bytes32,
+}
+
+struct SameAsListed {
+    b: Bytes32,
+    a: Bytes32,
+}
+
+struct Swapped {
+    a: Bytes32,
+    b: Bytes32,
+}
+
+// Named like the items of a pair, but in other places
+struct Named {
+    rest: Bytes32,
+    first: Bytes32,
+}
+
+tree struct Tree {
+    a: Bytes32,
+    b: Bytes32,
+}
+
+struct Outer<I> {
+    inner: I,
+}
+
+enum Listing {
+    A { x: Bytes32, y: Bytes32 },
+    B { x: Bytes32, y: Bytes32 },
+}
+
+tree enum Branching {
+    A { y: Bytes32, x: Bytes32 },
+    B { y: Bytes32, x: Bytes32 },
+}
+
+// The structs inside differ, although the outer ones are two instances of the same generic struct
+export fn nested(outer: Outer<Listed>, tail: Bytes) -> Bytes32 {
+    assert coinid(outer.inner.a, outer.inner.a, 1) != nil;
+    let tree = unchecked_cast::<Outer<Tree>>(outer);
+    sha256(tail + tree.inner.a)
+}
+
+// The structs inside are laid out the same way, so the fields are kept
+export fn nested_same_layout(outer: Outer<Listed>, tail: Bytes) -> Bytes32 {
+    assert coinid(outer.inner.a, outer.inner.a, 1) != nil;
+    let same = unchecked_cast::<Outer<SameAsListed>>(outer);
+    sha256(tail + same.inner.a)
+}
+
+export fn enums(value: Listing, tail: Bytes) -> Bytes32 {
+    let tree = unchecked_cast::<Branching>(value);
+
+    if !(value is Listing::A) {
+        return sha256("x");
+    }
+
+    if !(tree is Branching::A) {
+        return sha256("y");
+    }
+
+    assert coinid(value.y, value.y, 1) != nil;
+    sha256(tail + tree.y)
+}
+
+export fn struct_or_nil(value: Listed | nil, tail: Bytes) -> Bytes32 {
+    let tree = unchecked_cast::<Tree | nil>(value);
+
+    if value is nil {
+        return sha256("x");
+    }
+
+    if tree is nil {
+        return sha256("y");
+    }
+
+    assert coinid(value.a, value.a, 1) != nil;
+    sha256(tail + tree.a)
+}
+
+// Unions whose members are laid out the same way keep the fields
+export fn same_struct_or_nil(value: Listed | nil, tail: Bytes) -> Bytes32 {
+    let same = unchecked_cast::<SameAsListed | nil>(value);
+
+    if value is nil {
+        return sha256("x");
+    }
+
+    if same is nil {
+        return sha256("y");
+    }
+
+    assert coinid(value.a, value.a, 1) != nil;
+    sha256(tail + same.a)
+}
+
+// The same fields in another order are in other places
+export fn reordered(value: Listed, tail: Bytes) -> Bytes32 {
+    assert coinid(value.a, value.a, 1) != nil;
+    let swapped = unchecked_cast::<Swapped>(value);
+    sha256(tail + swapped.a)
+}
+
+fn convert<A, B>(value: A) -> B {
+    unchecked_cast::<B>(value)
+}
+
+// A generic can be any type once it's filled in, so a cast between generics is to another layout
+export fn generic(value: Listed, tail: Bytes) -> Bytes32 {
+    assert coinid(value.a, value.a, 1) != nil;
+    let tree = convert::<Listed, Tree>(value);
+    sha256(tail + tree.a)
+}
+
+// Pairs are compared item by item
+export fn pair_first(value: (Listed, Bytes32), tail: Bytes) -> Bytes32 {
+    assert coinid(value.first.a, value.first.a, 1) != nil;
+    let pair = unchecked_cast::<(Tree, Bytes32)>(value);
+    sha256(tail + pair.first.a)
+}
+
+export fn pair_rest(value: (Bytes32, Listed), tail: Bytes) -> Bytes32 {
+    assert coinid(value.rest.a, value.rest.a, 1) != nil;
+    let pair = unchecked_cast::<(Bytes32, Tree)>(value);
+    sha256(tail + pair.rest.a)
+}
+
+// A struct's fields are named by the struct, even if the names are `first` and `rest`
+export fn struct_to_pair(value: Named, tail: Bytes) -> Bytes32 {
+    assert coinid(value.first, value.first, 1) != nil;
+    let pair = unchecked_cast::<(Bytes32, (Bytes32, nil))>(value);
+    sha256(tail + pair.first)
+}
+
+// Lists are compared by their items
+export fn lists(value: List<Listed>, tail: Bytes) -> Bytes32 {
+    if value is nil {
+        return sha256("x");
+    }
+
+    assert coinid(value.first.a, value.first.a, 1) != nil;
+    let trees = unchecked_cast::<List<Tree>>(value);
+
+    if trees is nil {
+        return sha256("x");
+    }
+
+    sha256(tail + trees.first.a)
+}
+
+// A union with another number of members can be another one of them
+export fn union_lengths(value: Listed | nil, tail: Bytes) -> Bytes32 {
+    let either = unchecked_cast::<Listed | nil | Tree>(value);
+
+    if value is nil {
+        return sha256("x");
+    }
+
+    assert coinid(value.a, value.a, 1) != nil;
+
+    if !(either is Tree) {
+        return sha256("y");
+    }
+
+    sha256(tail + either.a)
+}
+
+fn main() -> Int {
+    1
+}

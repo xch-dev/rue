@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use rue_diagnostic::{Applicability, Lint, SourceKind, Suggestion};
-use rue_hir::{Builtin, Database, Hir, HirId, Statement, Symbol, UnaryOp};
+use rue_hir::{Builtin, Database, FunctionSymbol, Hir, HirId, Statement, Symbol, UnaryOp};
 
 use crate::{
     HirLintPass, LintContext, LintInput,
@@ -193,8 +193,8 @@ enum Tree {
 }
 
 /// The functions of the standard library's `tree_hash` module.
-#[derive(Debug, Clone, Copy)]
-enum TreeHashFunction {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TreeHashFunction {
     TreeHash,
     Atom,
     Pair,
@@ -242,6 +242,11 @@ fn std_tree_hash_function(db: &Database, function: HirId) -> Option<TreeHashFunc
         return None;
     };
 
+    tree_hash_function(function)
+}
+
+/// Which function of the standard library's `tree_hash` module the function is, if it's one.
+pub(crate) fn tree_hash_function(function: &FunctionSymbol) -> Option<TreeHashFunction> {
     let name = function.name.as_ref()?;
 
     if !matches!(&name.srcloc()?.source.kind, SourceKind::Std(path) if path == "tree_hash.rue") {
