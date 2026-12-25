@@ -242,6 +242,9 @@ pub enum SyntaxKind {
     #[display("`#`")]
     Pound,
 
+    #[display("`?`")]
+    Question,
+
     // AST
     #[display("document")]
     Document,
@@ -365,6 +368,9 @@ pub enum SyntaxKind {
 
     #[display("literal expression")]
     LiteralExpr,
+
+    #[display("hole expression")]
+    HoleExpr,
 
     #[display("const expression")]
     ConstExpr,
@@ -526,6 +532,7 @@ macro_rules! T {
     [..] => { $crate::SyntaxKind::Range };
     [...] => { $crate::SyntaxKind::Spread };
     [#] => { $crate::SyntaxKind::Pound };
+    [?] => { $crate::SyntaxKind::Question };
 }
 
 impl SyntaxKind {
@@ -665,6 +672,7 @@ impl SyntaxKind {
             T![..] => &[T![.], T![.]],
             T![...] => &[T![.], T![.], T![.]],
             T![#] => &[T![#]],
+            T![?] => &[T![?]],
             SyntaxKind::TurboFish => &[T![:], T![:], T![<]],
             SyntaxKind::Document => &[SyntaxKind::Document],
             SyntaxKind::ModuleItem => &[SyntaxKind::ModuleItem],
@@ -707,6 +715,7 @@ impl SyntaxKind {
             SyntaxKind::StructInitializerField => &[SyntaxKind::StructInitializerField],
             SyntaxKind::StructInitializerSpread => &[SyntaxKind::StructInitializerSpread],
             SyntaxKind::LiteralExpr => &[SyntaxKind::LiteralExpr],
+            SyntaxKind::HoleExpr => &[SyntaxKind::HoleExpr],
             SyntaxKind::ConstExpr => &[SyntaxKind::ConstExpr],
             SyntaxKind::GroupExpr => &[SyntaxKind::GroupExpr],
             SyntaxKind::PairExpr => &[SyntaxKind::PairExpr],
