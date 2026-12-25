@@ -10,3 +10,16 @@ tests:
   runtime_cost: 116995
   byte_cost: 5532000
   total_cost: 5648995
+diagnostics:
+- |-
+  `new_puzzle_hash` comes from the solution and flows into the `memos` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at dao_cat_eve.rue:23:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `new_puzzle_hash` comes from the solution and flows into the `puzzle_hash` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at dao_cat_eve.rue:23:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `tail_reveal` comes from the solution and flows into the `tail_reveal` field of a `RunTail` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at dao_cat_eve.rue:29:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `tail_solution` comes from the solution and flows into the `tail_solution` field of a `RunTail` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at dao_cat_eve.rue:29:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

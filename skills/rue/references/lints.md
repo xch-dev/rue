@@ -64,6 +64,7 @@ reading it whole.
 | `unknown_lint` | warn | Lint names in attributes or `Rue.toml` that don't refer to a known lint or group |
 | `unfulfilled_lint_expectation` | warn | `expect` attributes whose lint is never reported inside of them |
 | `unchecked_shape` | warn | Solution values compared against nil where only the comparison's truthiness is observed, without a shape guard, so a malformed value is treated as non-nil instead of failing the spend |
+| `malleable_condition` | warn | Solution data that flows into an output condition that no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds |
 
 ## Groups
 
@@ -72,7 +73,7 @@ reading it whole.
 | `unused` | Code that is never used | `unused_function`, `unused_constant`, `unused_binding`, `unused_parameter`, `unused_struct`, `unused_type_alias`, `unused_enum`, `unused_generic_type`, `unused_import`, `unused_value`, `unused_struct_field`, `unused_struct_spread`, `unused_export` |
 | `style` | Code that works, but could be written more simply or idiomatically | `empty_generics`, `unnecessary_cast`, `unnecessary_guard`, `redundant_union_member`, `unnecessary_plus`, `unnecessary_return`, `bool_comparison`, `needless_bool`, `negated_condition`, `collapsible_if`, `manual_assert`, `needless_let_return`, `redundant_field_names`, `redundant_match_arm_as`, `unnecessary_parens`, `naming_convention`, `shadowed_binding` |
 | `suspicious` | Code that's likely to be a mistake | `indistinguishable_guard`, `constant_condition`, `double_negation`, `unreachable_code`, `inline_if_may_raise`, `inline_match_may_raise`, `bool_operator_may_raise`, `inline_value_may_fail`, `self_comparison`, `identical_branches`, `duplicate_condition`, `unreachable_match_arm`, `indistinguishable_match_arm`, `indistinguishable_union_member`, `unconditional_recursion`, `bytes_int_confusion`, `bracketed_for`, `prelude_over_enclosing_item` |
-| `security` | Conditions that whoever provides the solution can change | `unchecked_shape` |
+| `security` | Conditions that whoever provides the solution can change | `unchecked_shape`, `malleable_condition` |
 
 ## Common lints, with examples
 

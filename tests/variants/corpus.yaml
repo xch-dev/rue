@@ -3,7 +3,10 @@
 # small edit of the `base` puzzle. `kind: broken` variants must be refused by `check`
 # (phase 1) for `reason`; `proof` names a base case that the base refuses (clvm_error)
 # and the variant now accepts, demonstrating the bug at run time today.
-# `kind: harmless` variants must compile clean and produce the base puzzle's exact program.
+# `kind: harmless` variants must compile, produce the base puzzle's exact program, and match
+# its diagnostics up to source locations. `kind: marker` variants (an annotation such as
+# `#[curried]`) must compile and produce the base puzzle's exact program; their diagnostics may
+# differ — that is the marker's purpose.
 variants:
 
   - name: cat.harmless-rename
@@ -70,8 +73,8 @@ variants:
     check: attack
   - name: singleton.curried-marker
     base: examples/puzzles/singleton
-    kind: harmless
-    reason: "marks the curried parameters `singleton` and `inner_puzzle` with `#[curried]`; the compiled program is unchanged"
+    kind: marker
+    reason: "marks the curried parameters `singleton` and `inner_puzzle` with `#[curried]`; the compiled program is unchanged, though diagnostics may differ"
   - name: singleton.harmless-rename
     base: examples/puzzles/singleton
     kind: harmless

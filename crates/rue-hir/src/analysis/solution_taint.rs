@@ -1,0 +1,5570 @@
+//! Finds the output conditions that whoever provides the solution can change.
+//!
+//! A puzzle's solution is provided by whoever spends the coin, but a spend is often relayed:
+//! the spender hands the spend bundle to a relayer, who can change parts of the solution before
+//! it is included, if nothing binds those parts — and can add spends of their own to the
+//! bundle. A relayer can always censor (drop) a spend, so the interesting harm is a spend that
+//! SUCCEEDS with attacker-chosen effects. A value that comes from the solution and flows into
+//! an output condition is **bound** when changing it would fail the spend, and **malleable**
+//! otherwise — the classic case is an unsigned `CreateCoin` amount, which a relayer can redirect
+//! to a coin they control.
+//!
+//! What binds a value, precisely:
+//!
+//! - **A signature covers it**, but only when the key is trusted: the value itself, or a
+//!   structural projection or hash of it (`tree_hash`), feeds the `message` of an `AggSig*`
+//!   condition whose `public_key` field carries no solution data. A solution-chosen key signs
+//!   nothing — the relayer substitutes their own key, changes the message, and re-signs — and
+//!   `AggSigUnsafe` commits to no coin data, so its signatures replay across coins and bind
+//!   nothing either. The derivation must be structural: signing `a + b`, `x.length` or
+//!   `sha256(a + b)` doesn't bind `a` or `b`, since the inputs can change while the signed
+//!   value stays the same.
+//! - **An assertion pins it to the coin**: the value, structurally derived, feeds a field of an
+//!   `AssertMy*` condition, which forces it to equal the coin's actual property. The same
+//!   structural requirement applies: `AssertMyAmount { amount: a + b }` pins the sum, not `a`
+//!   or `b`.
+//!
+//! Conditions are recognized by their **opcode** — the variant's discriminant, which is what the
+//! chain sees — not by their name, so a user enum can't spoof a signature or an assertion by
+//! naming a variant `AggSigMe` or `AssertMyAmount`. Bound data is bound everywhere it appears,
+//! matched by path: a use at `payouts.first.puzzle_hash` is bound when `payouts` or
+//! `payouts.first` is bound, since changing the part would change the bound whole — but not when
+//! only a sibling such as `payouts.first.share` is bound. Binding must also hold on **every**
+//! path: a signature inside one branch of an `if` doesn't bind a use in the other, so bindings
+//! are intersected across sibling branches (a must-analysis) while uses are reported if any path
+//! leaves them unbound. Branches of statement-level `if`s and the code after them are regions of
+//! their own, since a path can leave a block early through a `return`.
+//!
+//! The analysis tracks solution data from the unmarked (`#[curried]`-less) parameters of an
+//! entrypoint through expressions, bindings, casts, field accesses, calls to functions whose
+//! bodies are visible (with each call's arguments mapped to the callee's parameters, and
+//! conditions passed to a helper as an argument walked in the caller's context) and the standard
+//! library, into the fields of the conditions the entrypoint returns. A condition is recognized
+//! as a variant of the enum that the entrypoint's return type lists (usually `List<Condition>`
+//! from the standard library, or a field of a returned struct that lists one), by the variant's
+//! declared type, which is stable where the types arena isn't.
+//!
+//! Values the analysis can't see into are **unknown**, not clean: the result of a call to a
+//! function-typed parameter, and of a recursive call cut where the function is already being
+//! walked. Unknown flows are reported as uses where they reach a condition field, never treated
+//! as binding, and make a key untrusted — an opaque call's result might carry solution data, so
+//! treating it as clean would silence real findings.
+//!
+//! Fields of the cross-spend communication conditions — `AssertCoinAnnouncement`,
+//! `AssertPuzzleAnnouncement`, `AssertConcurrentSpend`, `AssertConcurrentPuzzle` and
+//! `ReceiveMessage` — are neither reported nor treated as binding: whether they pin a value
+//! depends on other spends in the bundle, which a single-puzzle analysis can't see, and the
+//! attacks through them (an announcement asserted without binding it to a coin id or puzzle
+//! hash) are the `unbound_announcement` lint's scope (roadmap 1.4). This is a known false
+//! negative, not a claim that those fields are harmless. Time and height assertions
+//! (`AssertSecondsRelative` and friends) ARE reported: a solution-chosen delay weakens the
+//! guard outright.
+//!
+//! Known limits, all over- or under-approximations in one direction or the other:
+//! - Data flow only, not control flow: which conditions a solution value *selects* (the
+//!   branches of an `if` it controls) isn't tracked, only the data that flows into the fields
+//!   of the conditions that are built.
+//! - Conditions passed through from an inner puzzle (a function-typed parameter's results) are
+//!   the `passthrough_conditions` lint's scope (roadmap 1.4); here they surface only as unknown
+//!   flows attributed to the parameter the call's arguments derive from. In output position
+//!   nothing surfaces at all: a call to a function-typed parameter or to an `extern fn` loaded
+//!   from a hex file reports nothing and its arguments aren't walked, so solution data flowing
+//!   into the conditions it returns is not flagged (a known false negative; walking the
+//!   arguments for uses only is roadmap 1.4 hardening).
+//! - Recursive calls are cut where the function is already being walked: deeper iterations'
+//!   conditions aren't examined, so the arguments' solution data is reported as reaching the
+//!   output through an unexamined recursive call (conservative — it may be bound). The
+//!   arguments are walked too, marked as from-cut: a signature among them (an accumulator that
+//!   carries one, say) covers the cut itself only when, at every enclosing cut, the callee
+//!   forwards the argument on its recursing path (the argument evaluates to a value containing
+//!   the parameter on every path), outputs it on every exit path — a base case that drops
+//!   the accumulator, or a recursion that replaces it, leaves the signature signing nothing —
+//!   and the signature itself is built on every path through the argument walk (one added on
+//!   a single branch of an `if` in the argument, in a helper that returns early without
+//!   signing, or in a loop body that may not execute signs nothing on the paths that skip
+//!   it). References inside a recursive call's argument walk count as output evidence only
+//!   for the argument of the same parameter: the callee may drop an argument, so passing the
+//!   accumulator to a parameter it ignores proves nothing. The parameter match is by symbol,
+//!   so through mutual recursion (different parameter symbols) such references don't count
+//!   (fail-closed noise). A compiler-generated
+//!   loop's own recursion is covered by induction instead when every use in the body is bound
+//!   at every depth; the loop's base case (the branch that doesn't recurse) executes exactly
+//!   once on every run, so its bindings — a signature in a tail appended after a spread loop,
+//!   say — cover the whole body, but only when the recursing branch outputs the recursive
+//!   result unconditionally (a map loop's spread): a fold's accumulator reaches the output
+//!   only on the paths that reference it, so a fold's base-case bindings cover nothing
+//!   (conservative — a fold that keeps its accumulator on every path is reported).
+//! - In-program checks aren't recognized as binding: `assert tree_hash(x) == CURRIED_HASH`
+//!   does bind `x`, but the analysis doesn't see it, so such values are reported (false
+//!   positives, not false negatives).
+//! - Only the standard library's `tree_hash` and coin ids are recognized as structural hashes;
+//!   `sha256` of a single value also binds it, but is treated as non-structural (conservative).
+//! - A signature under a key that is itself bound (a delegated key, signed via `tree_hash`)
+//!   is still treated as untrusted, since the key's own flows are solution data (false
+//!   positives).
+//! - Partial-commitment signatures (`AggSigAmount`, `AggSigPuzzle` and friends) commit to only
+//!   part of the coin's data, so their signatures replay across coins matching that part; they
+//!   are treated as binding like any `AggSig*` (a known under-approximation of the attack
+//!   surface, kept so the lint stays useful).
+//! - A struct spread (`...base`) in a condition initializer is reported as the field `(spread)`,
+//!   since which fields the spread provides isn't tracked; a spread in an `AggSig*` initializer
+//!   makes the key untrusted (conservative). A named spread field (`...message: v`) splices its
+//!   value into the output, so only its first element lands in the slot the opcode reads: the
+//!   whole value never binds, and a spread in the key slot makes the key untrusted.
+//! - A list item that is a pair with an atom first (`(1, AggSigMe { .. })`, the atom literal
+//!   or atom-typed) is a condition whose opcode is that atom — a Remark whose memo holds the
+//!   rest — so nothing inside the rest binds; the same holds for an item that is itself a
+//!   list. Item position is marked through bindings, calls, if-expressions, casts and
+//!   parameter field accesses, but not into a tuple the entrypoint returns whole: conditions
+//!   nested anywhere in the return type are treated as output (see `condition_elements`).
+//! - A field access on a parameter follows the argument's field precisely, so a signature inside
+//!   an argument still binds; when the argument isn't a visible literal the base is walked
+//!   whole, uses only (conservative).
+//! - A `return` inside a let or expression statement is a compile error, so those paths are
+//!   not walked; a control chain whose paths can't be extracted is walked whole, uses only
+//!   (conservative).
+//! - The return-type walk treats the entrypoint's own union as walked members rather than an
+//!   element, so a plain struct wrapper (`Out | nil`) is looked inside instead of read as a
+//!   condition; it is depth-capped (about 60 nested cells) and node-capped at 4096, and the
+//!   depth cap overflows FAIL-OPEN: a condition element nested deeper than the cap is not
+//!   collected, so solution data flowing into it is not flagged (a known false negative;
+//!   flipping it to fail-closed would warn on ordinary `List` types that reach the cap).
+//! - Bindings are followed where they're referenced, whatever the lowering does with them, and
+//!   the length of a value (`.length`) keeps its taint, extended by `length`, non-structurally.
+//! - A diamond of calls, each calling the next twice, is walked once per call site in the
+//!   structure walk, which is exponential in the depth of the diamond (the value walk is
+//!   memoized); a step budget and a taint-set cap stop runaway walks, overflowing fail-loud
+//!   with a "(budget exceeded)" finding per solution parameter.
+//! - A binding reached through a parameter's argument walk proves only that the parameter is
+//!   evaluated, not that the argument is output: in a loop's base case the parameter holds the
+//!   accumulated value, so such bindings are kept out of the base-case extension (a signature
+//!   passed into a fold's initial accumulator is reported unless the body keeps it).
+//! - A function-typed parameter callee is treated as a known inner puzzle only when passed
+//!   through (its argument is itself a parameter or an external); an argument that computes
+//!   the function — an if-selected or computed callee — is reported as an unauditable call.
+//! - Type-guard narrowing is a compiler-level concept with no HIR node of its own: after
+//!   `let s: Any = S1 { a: x, b: y }; if s is S2 { ... s.a ... }`, the field access reads the
+//!   narrowed type's slot while the analysis resolves it through the S1 constructor. This is
+//!   a known FALSE NEGATIVE, accepted explicitly: a signature over one field can appear to
+//!   cover another field's slot (signing `x` while paying `s.a`, which is really `y`), and
+//!   the analysis stays silent. Reaching it needs a union-typed value narrowed by a type
+//!   guard (an `Any`-typed value or a declared union such as `S1 | S2`); a sound fix needs
+//!   slot-position paths, which the path model does not have. A struct that's narrowed to a
+//!   condition is examined like one that's cast (see `Walker::see_type`).
+//! - A loop over a cons-built list whose items are different fields of one struct (such as
+//!   `(sol.a, (sol.b, nil))`) can warn on the recursive call even when the body signs its item
+//!   at every depth: the induction matches bindings and uses by path, and the depth-0 item's
+//!   path (a field name) does not prefix the next item's. Fail-closed noise, accepted.
+//! - An entrypoint whose return type has no condition element — `Any`, `List<Any>`, a raw
+//!   condition pair, or a named struct/tree-struct type whose fields hold none (for example a
+//!   tree struct with an `Any` field that holds the rest of the output list) — cannot
+//!   classify any candidate as a condition, so the walk is skipped and nothing is reported:
+//!   solution data flowing into such returns is not flagged here (a known false negative; the
+//!   return type should name its conditions).
+//! - A parameter reference inside any enclosing struct's fields isn't recorded as output
+//!   evidence for the from-cut exit check (the walk can't yet tell a condition struct, whose
+//!   fields are data, from a plain returned struct, whose conditions field is spliced into
+//!   the output): a safe recursion wrapped in a returned struct's field (`Out { conditions:
+//!   go(..) }`) warns on the cut. Fail-closed noise, accepted.
+//! - A map loop that re-emits its input list's items unchanged (`[...for c in cs { c }]`)
+//!   warns on the loop's recursive call even when the list is signed: the induction matches
+//!   bindings and uses by path, and the item's flows reach the cut through the loop
+//!   parameter rather than a body construction. Fail-closed noise, accepted.
+//! - A fold only outputs what its body keeps. A signature in the list that it iterates over doesn't
+//!   bind, since the body can drop the results of the other items. One in its initial value, or that
+//!   an iteration builds, only binds if every iteration that outputs any of the result so far keeps
+//!   the part with the signature where it is, or builds the same signature again (see
+//!   `Walker::exit_loop`). If an iteration adds something before it, the others have to keep the
+//!   whole list, since they'd find it somewhere else, and so do they if it's cast to another
+//!   layout. A fold that outputs only the item with the
+//!   signature, that moves the signature to another field of its state, or that builds it for one
+//!   item and drops a part of the result for another, warns on fully signed code. Fail-closed
+//!   noise, accepted.
+//! - A condition written as a raw pair with a literal opcode (`[(51, (ph, (x, nil)))]`, or the
+//!   same pair whose arguments come from a struct initializer, `(51, R2 { p: ph, amt: x })`,
+//!   including an enum variant as the opcode, or a literal-opcode struct initializer cast to a
+//!   tuple type or a named struct in a returned struct field, `(Pay { op: 51, .. } as (Int, (Bytes32, (Int, nil))))`)
+//!   is recognized for item position but its fields are never examined — candidates come from
+//!   struct initializers in condition position only — so solution data flowing into a raw pair's
+//!   slots is not flagged (a known false negative; conditions should be written as struct
+//!   initializers).
+//! - A struct cast to a condition is examined, but never binds, whether it's cast with `as` or
+//!   `unchecked_cast` or narrowed from a union. Which structs those are is read from the types that
+//!   the walk sees the same value as (see `Walker::see_type` and `cast_conditions`). If a loop
+//!   casts its own result, the same struct is examined where it isn't cast too (fail closed). A
+//!   tuple cast to a condition is only examined as far as it's made of structs, or in a struct's
+//!   field. A struct is found inside of a list, tuple or struct whose own type doesn't say that it's
+//!   there, such as a `List<Any>` or a generic function's `List<T>`, by the same part of the types
+//!   that the whole value is read as (see `Walker::read_part`).
+//! - The fields of a `tree struct` or a `tree enum` aren't laid out as a list, so a field can be a part
+//!   of an item: the first item of `((a, b), (c, d))` is `(a, b)`, whose opcode is `a`. What's in such
+//!   a field is data, so it doesn't bind (see `Slots`), and neither does what's in a part that the
+//!   type it's output as says is an atom. The end of the list doesn't have to be typed as one, since
+//!   an `Int` or an `Any` can be nil too (see `may_be_spine`), so a returned tuple such as
+//!   `((Int, Condition), Int)` doesn't bind either (fail closed).
+//!   A struct isn't always a pair either: if its only field is spread it's laid out as that field, and
+//!   an enum without any fields is only its discriminant, so both can be an opcode or the end of a
+//!   list (see `may_be_atom`).
+//! - What a signature or an assertion binds is the field that's laid out in the slot the opcode
+//!   reads, not the first or second one that's declared, which can hold more than the slot if the
+//!   variant is laid out as a tree (see `Classified::fields`).
+//! - Two distinct destructured parameters that reach the same condition site through the same path
+//!   (`a` and `c` in `(a, b): (Int, Int), (c, d): (Int, Int)`) share the display name
+//!   `(destructured parameter)`, so the lint reports one warning instead of two (fail-closed: the
+//!   site is still reported, just under-counted).
+//! - A function cast to a type that lays out its parameters or its result differently isn't
+//!   looked into, since its fields would be read by the wrong names: the call is reported as one
+//!   the analysis can't see into. Types too deep to compare count as different (conservative).
+//! - Inside of a fold's body, the state from the iteration before may come from any iteration, so
+//!   a read of one field carries the solution data of all of them, non-structurally.
+//! - A tuple whose elements are both lists (`((Int, List<C>), List<C>)`), or the same shape with
+//!   an enum discriminant or spread-only struct in place of the `Int`/`List<C>` slots
+//!   (`((K, NL), List<C>)` with `NL { ...l: List<C> }`), is not read as the output list on chain,
+//!   so a signature in its first element can bind when it sits in a Remark's memo; this warned
+//!   before the shape refactor and is silent now (a known false negative). The same goes for a
+//!   returned struct whose first output element is a Remark holding the signature in its memo —
+//!   for example an `Any`-typed field holding `[1, sig]`, where the initializer's field values are
+//!   walked and the signature binds even though on chain it is inert memo data. The same goes for
+//!   a struct with a list in a field that's a part of an item. Ten or more nested union aliases
+//!   likewise degrades to Unknown and stays silent (a known false negative).
+//! - Fail-closed noise, accepted: a union holding `Condition | List<Condition>` inside a
+//!   tuple or struct field warns on fully signed code; an `Ok | Err` union whose shared
+//!   field is a list in one variant and a single condition in the other warns; a recursive
+//!   struct with a spread tail returned whole (`struct L { h: Condition, ...t: L | nil }`)
+//!   warns on fully signed code; a struct update (`Out { ...base, s: 2 }`) on fully signed
+//!   conditions warns, including signing the updated struct and paying one of its copied
+//!   fields; and an optional struct in a tuple or struct field (`(Int, Out | nil)`,
+//!   `Out { o: Out | nil }`) warns on fully signed code. Every enum in the return type counts as
+//!   conditions (see `collect_elements`), so an enum that's data in a returned struct or tuple
+//!   (`State { act: Act::Foo { v: x }, conditions }`) warns too, whatever its discriminant.
+//!   A narrowing whose guard is always true warns on the branch that never runs
+//!   (`let v: Pay | Condition = Pay { .. }; if v is Pay { nil } else { [v] }`) — the analysis
+//!   does not constant-fold guards (fail-closed noise, accepted). Reading a field of a struct
+//!   returned by a helper (`let c = payment(ph, x); c.puzzle_hash`) blames everything that's
+//!   passed to the helper, such as `x`, rather than only the field's actual source, because
+//!   `block_value` forgets the returned struct's fields — it only over-reports (fail-closed
+//!   noise, accepted).
+//! - A field that's read through `unchecked_cast` is the same one as another only when both are
+//!   read by the same layout (see `Value::view`). Through `as`, signing only a field doesn't bind
+//!   it (fail closed).
+//! - An `Any`-typed struct field is only looked inside for structs that are cast to a condition,
+//!   either through the field or with the struct that has it (a known false negative otherwise). A
+//!   tuple cast to a struct inside a nested union is likewise not followed (a known false negative).
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+use rue_diagnostic::{SourceKind, SrcLoc};
+use rue_types::{AtomRestriction, DISCRIMINANT_FIELD, FieldShape, Type, TypeId, TypePath};
+
+use id_arena::Id;
+
+use crate::{
+    Block, Database, FieldKind, FunctionKind, FunctionSymbol, Hir, HirId, Statement, Symbol,
+    SymbolId, UnaryOp, control_may_return,
+};
+
+/// How deep fields are resolved through constructors and bindings, past which a field access
+/// extends the base's paths instead.
+const FIELDS_DEPTH: usize = 8;
+
+/// How deep the exit and raise searches look into nested blocks.
+const EXIT_DEPTH: usize = 8;
+
+/// How deep callee resolution looks through bindings, constants, casts and arguments.
+const CALLEE_DEPTH: usize = 8;
+
+/// The most walk and value steps the analysis of one entrypoint takes before it stops and
+/// reports that its results may be incomplete. Without a bound, a chain of calls that each
+/// pass on several lambdas is followed once for each way through it, which is exponential.
+const STEP_BUDGET: usize = 100_000;
+
+/// The most solution-data entries a single value may carry before it is truncated and marked
+/// unknown (fail loud, see `value_of`).
+const TAINT_CAP: usize = 256;
+
+/// The most type nodes the return-type walk visits before it overflows (fail closed, see
+/// `collect_elements`).
+const COLLECT_NODE_CAP: usize = 4096;
+
+/// The opcodes of the cross-spend communication conditions whose fields are neither reported nor
+/// treated as binding (see the module docs): `AssertCoinAnnouncement`, `AssertPuzzleAnnouncement`,
+/// `AssertConcurrentSpend`, `AssertConcurrentPuzzle` and `ReceiveMessage`. Deferred to the
+/// `unbound_announcement` lint (roadmap 1.4). See `std/conditions/types.rue`.
+const DEFERRED_OPCODES: &[i64] = &[61, 63, 64, 65, 67];
+
+/// The opcodes of the `AssertMy*` conditions, which pin a field to the coin's actual property:
+/// `AssertMyCoinId` through `AssertMyBirthHeight`.
+const PIN_OPCODES: &[i64] = &[70, 71, 72, 73, 74, 75];
+
+/// The opcodes of the `AggSig*` conditions, `AggSigParent` through `AggSigMe`.
+const AGGSIG_OPCODES: &[i64] = &[43, 44, 45, 46, 47, 48, 49, 50];
+
+/// The opcode of `AggSigUnsafe`, which commits to no coin data and so never binds.
+const AGGSIG_UNSAFE: i64 = 49;
+
+/// Where an opcode reads its first argument: a signature's public key, or what's asserted.
+const FIRST_ARGUMENT: [TypePath; 2] = [TypePath::Rest, TypePath::First];
+
+/// Where an opcode reads its second argument: a signature's message.
+const SECOND_ARGUMENT: [TypePath; 3] = [TypePath::Rest, TypePath::Rest, TypePath::First];
+
+/// A field of an output condition that solution data reaches without a signature covering it or
+/// an assertion pinning it to the coin.
+#[derive(Debug, Clone)]
+pub struct MalleableCondition {
+    /// The entrypoint parameter the data comes from.
+    pub parameter: SymbolId,
+    /// The path from the parameter to the value, as field names (`first`, `puzzle_hash`, …);
+    /// empty for the parameter itself.
+    pub path: Vec<String>,
+    /// The name of the condition variant, such as `CreateCoin`. For an unexamined recursive
+    /// call, the callee's name.
+    pub condition: String,
+    /// The field of the condition the data flows into, or `(spread)` for a struct spread, or
+    /// `(recursive call)` for solution data passed to a recursive call whose deeper iterations
+    /// aren't examined.
+    pub field: String,
+    /// Where the condition is constructed.
+    pub srcloc: SrcLoc,
+}
+
+/// The solution data of an entrypoint: its parameters not marked `#[curried]`, which whoever
+/// provides the solution chooses.
+fn solution_parameters(db: &Database, function: &FunctionSymbol) -> HashSet<SymbolId> {
+    let mut sources = HashSet::new();
+    for &parameter in &function.parameters {
+        if let Symbol::Parameter(symbol) = db.symbol(parameter)
+            && !symbol.curried
+        {
+            sources.insert(parameter);
+        }
+    }
+    sources
+}
+
+/// The enum whose variants the entrypoint's return type lists, such as `Condition` for
+/// `List<Condition>`: the first part of the first pair of the return type, which must be an
+/// enum — a union, looking through references and aliases — since conditions are variants of an
+/// enum, not plain structs. Also looks inside a returned struct for a field that lists an enum,
+/// such as `Out { state, conditions: List<Condition> }`. `None` when the return type has no such
+/// element, which silences the analysis rather than misreporting.
+fn condition_elements(db: &mut Database, return_type: TypeId) -> (Vec<TypeId>, bool) {
+    // Once for the whole type: substituting again at every node would copy all of it each time
+    let return_type = rue_types::substitute(db.types_mut(), return_type);
+    let mut elements = Vec::new();
+    let mut nodes = 0;
+    let overflow = collect_elements(
+        db,
+        return_type,
+        &mut elements,
+        &mut HashSet::new(),
+        0,
+        &mut nodes,
+        true,
+    );
+    (elements, overflow)
+}
+
+/// Collect every enum anywhere in a type, and every struct bearing a `{discriminant}` field — a
+/// single-variant enum, which doesn't lower as a union. Collecting every enum, not just the
+/// first, keeps a return type like `(Int, List<Condition>)`, `(List<Condition>, Int)` or
+/// `Out { actions: List<Action>, conditions: List<Condition> }` from silencing the lint. A plain
+/// struct without a discriminant is not an element, so a returned non-condition struct stays
+/// silent. Looking through references, aliases, pairs and struct fields; depth-limited and
+/// cycle-safe.
+/// Whether a type is a struct, looking through references and aliases.
+fn is_struct(db: &Database, ty: TypeId) -> bool {
+    let mut current = ty;
+    let mut visited = HashSet::new();
+    loop {
+        if !visited.insert(current) {
+            return false;
+        }
+        match db.ty(current) {
+            Type::Ref(inner) => current = *inner,
+            Type::Alias(alias) => current = alias.inner,
+            Type::Struct(_) => return true,
+            _ => return false,
+        }
+    }
+}
+
+fn collect_elements(
+    db: &mut Database,
+    ty: TypeId,
+    elements: &mut Vec<TypeId>,
+    visited: &mut HashSet<TypeId>,
+    depth: usize,
+    nodes: &mut usize,
+    top: bool,
+) -> bool {
+    // Deeply nested return types are walked through: the node cap below bounds the work, and
+    // cutting at a fixed depth would silently miss conditions nested deeper than it.
+    if depth >= 64 {
+        return false;
+    }
+    // A recursive type walk can be exponential: `substitute` allocates fresh nodes, so the
+    // visited set keys on the semantic id, which is stable, and a node cap stops runaway walks.
+    // Overflow fails closed: the caller treats every struct as a condition rather than
+    // silently missing elements.
+    *nodes += 1;
+    if *nodes > COLLECT_NODE_CAP {
+        return true;
+    }
+    if !visited.insert(resolved_type(db, ty)) {
+        return false;
+    }
+    // Clone the node, so the arena can be borrowed mutably to resolve field types below.
+    let mut overflow = false;
+    match db.ty(resolved_type(db, ty)).clone() {
+        Type::Union(union) => {
+            // A union whose members include a struct is an element type — an enum, or a union
+            // of output structs, whose fields are condition data on chain. A list is a union
+            // of nil and a pair, which is not an element itself — its members are walked
+            // instead, to find the element type the list holds. A plain struct that is the
+            // list's element directly is not an element (see the `NotACondition` fixture).
+            //
+            // The function's own return type is the exception: a union there is never an
+            // element itself — its members are walked, so a plain struct wrapper (`Out | nil`)
+            // is looked inside for the conditions it holds rather than treated as a condition
+            // (which would stop the signatures inside it from binding). An enum's variants
+            // still collect, through the struct arm's discriminant rule.
+            if !top && union.types.iter().any(|&member| is_struct(db, member)) {
+                elements.push(ty);
+                // A list among the members holds conditions of its own, which aren't members
+                // of the union
+                for member in union.types {
+                    if !is_struct(db, member) {
+                        overflow |= collect_elements(
+                            db,
+                            member,
+                            elements,
+                            visited,
+                            depth + 1,
+                            nodes,
+                            false,
+                        );
+                    }
+                }
+            } else {
+                for member in union.types {
+                    overflow |=
+                        collect_elements(db, member, elements, visited, depth + 1, nodes, false);
+                }
+            }
+        }
+        Type::Pair(pair) => {
+            overflow |=
+                collect_elements(db, pair.first, elements, visited, depth + 1, nodes, false);
+            overflow |= collect_elements(db, pair.rest, elements, visited, depth + 1, nodes, false);
+        }
+        Type::Struct(struct_) => {
+            if struct_.fields.contains(DISCRIMINANT_FIELD) {
+                // A single-variant enum, which doesn't lower as a union.
+                elements.push(ty);
+            } else {
+                for field_type in shape_field_types(db, &struct_).into_iter().flatten() {
+                    overflow |= collect_elements(
+                        db,
+                        field_type,
+                        elements,
+                        visited,
+                        depth + 1,
+                        nodes,
+                        false,
+                    );
+                }
+            }
+        }
+        _ => {}
+    }
+    overflow
+}
+
+/// Whether the variant, by its declared type, is a member of the element type, looking through
+/// references, aliases and unions. The declared types are compared rather than the nodes
+/// themselves, since substituting and unwrapping a type allocates fresh nodes.
+fn is_member(db: &Database, ty: TypeId, variant: TypeId, visited: &mut HashSet<TypeId>) -> bool {
+    if !visited.insert(ty) {
+        return false;
+    }
+    match db.ty(ty) {
+        Type::Ref(inner) => is_member(db, *inner, variant, visited),
+        Type::Alias(alias) => is_member(db, alias.inner, variant, visited),
+        Type::Union(union) => union
+            .types
+            .iter()
+            .any(|&member| is_member(db, member, variant, visited)),
+        Type::Struct(struct_) => struct_.semantic == variant,
+        _ => false,
+    }
+}
+
+/// One solution-data flow: the entrypoint parameter it comes from, the path of field accesses
+/// from the parameter to the value, and whether the derivation is structural — projections,
+/// construction and `tree_hash` preserve it; arithmetic, comparisons, length, concatenation,
+/// externals and value-level `if`s break it, since the inputs can change while the derived
+/// value stays the same.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Entry {
+    parameter: SymbolId,
+    path: Vec<String>,
+    structural: bool,
+    /// Set when the value derives from compiler-generated loops' parameters: one root per
+    /// enclosing loop, outermost first — the loop function and the path of that loop's
+    /// parameter value (the base the iteration `rest`s insert after). Bindings and uses that
+    /// share the root stack shift together through the iterations, which is what makes the
+    /// loop induction in `loop_binding_covers` sound; an entry with an empty stack is the same
+    /// at every depth.
+    loop_root: RootStack,
+}
+
+/// The loop roots of a taint entry, outermost first. Empty means the value is the same at
+/// every iteration depth.
+type RootStack = Vec<(SymbolId, Vec<String>)>;
+
+/// The solution data a value derives from.
+type Taint = HashSet<Entry>;
+
+/// The same flows with the structural flag dropped, for uses (a use derived non-structurally
+/// from a bound value is still bound: changing the value would break the signature or
+/// assertion).
+/// A bound flow: the parameter, the path, and the loop root stack (see `Entry::loop_root`).
+type Flow = (SymbolId, Vec<String>, RootStack);
+type Flows = HashSet<Flow>;
+
+/// Mark every entry as non-structural.
+fn derived(taint: Taint) -> Taint {
+    taint
+        .into_iter()
+        .map(|entry| Entry {
+            structural: false,
+            ..entry
+        })
+        .collect()
+}
+
+/// Whether `bound` is a prefix of `path`, component by component.
+fn is_prefix(bound: &[String], path: &[String]) -> bool {
+    bound.len() <= path.len() && bound.iter().zip(path).all(|(a, b)| a == b)
+}
+
+/// A branch region of the output walk. Condition-level `if`s, statement-level `if`s and loop
+/// calls create regions; everything else is straight-line within its region.
+#[allow(clippy::struct_excessive_bools)] // each flag is a distinct path property
+struct Region {
+    parent: Option<usize>,
+    /// A loop's base case — the branch of the loop body's own `if` that doesn't recurse —
+    /// which executes exactly once, at the end, on every run of the loop. Its bindings are in
+    /// the output on every path, so they cover uses anywhere in the loop body (see `must_of`).
+    guaranteed_once: bool,
+    /// The sibling group: regions sharing a group are the branches of one `if`, whose bindings
+    /// are intersected.
+    group: Option<usize>,
+    /// The body of a compiler-generated `for` loop: its bindings re-execute for every
+    /// iteration, which the unexamined-recursion check relies on (see `loop_covered`).
+    loop_body: bool,
+    /// The loop function whose body it is.
+    loop_symbol: Option<SymbolId>,
+    /// The region may not execute (a loop body, the branch of a statement-level `if`), so its
+    /// bindings don't hold on every path through the parent.
+    optional: bool,
+    /// Every path through the region ends in a `raise`, so the spend fails and nothing built
+    /// there is output: the region's bindings don't dilute intersections and its uses aren't
+    /// reported.
+    raising: bool,
+    /// A callee's body root: the body is walked in a region of its own so its paths can be
+    /// scoped for the from-cut exit check, and `must_of` reads through it so bindings
+    /// attribute to the call site exactly as if the body had been walked in the caller's
+    /// region directly.
+    transparent: bool,
+    /// The argument walk of a recursive cut: the callee may drop its arguments, so references
+    /// found here prove only that the argument is evaluated, not that its value reaches the
+    /// output — the from-cut exit check reads through them only for the argument of the very
+    /// parameter being checked (see `every_path_refs`).
+    cut_arg: bool,
+    /// The callee parameter this argument walk maps to, when the region is a cut argument
+    /// walk: a recursing path carries the checked parameter only through the argument for
+    /// that same parameter.
+    cut_arg_param: Option<SymbolId>,
+}
+
+/// The must-set of a region: the flows bound on every path through it — its own binding
+/// entries, unioned with the intersection of each sibling branch group under it. Optional
+/// regions (loop bodies, statement-`if` branches) and raising regions contribute nothing.
+/// Whether a node's type is an atom, looking through references, aliases and single-member
+/// unions. A pair whose first element is atom-typed is a condition written with its opcode
+/// inline — a `(1, AggSigMe { .. })` item outputs as a Remark whose memo holds the signature,
+/// which signs nothing — so its rest is arguments, data rather than conditions.
+fn is_atom_typed(db: &Database, hir: HirId) -> bool {
+    let Some(mut id) = db.hir_type(hir) else {
+        return false;
+    };
+    let mut visited = HashSet::new();
+    loop {
+        if !visited.insert(id) {
+            return false;
+        }
+        match db.ty(id) {
+            Type::Ref(inner) => id = *inner,
+            Type::Alias(alias) => id = alias.inner,
+            Type::Union(ty) => {
+                // A union whose every member is an atom — `Bool`, say — is still a single
+                // atom on chain, so it can sit in an opcode slot.
+                if ty.types.is_empty() {
+                    return false;
+                }
+                for member in &ty.types {
+                    let mut member_id = *member;
+                    let mut seen = HashSet::new();
+                    loop {
+                        if !seen.insert(member_id) {
+                            return false;
+                        }
+                        match db.ty(member_id) {
+                            Type::Ref(inner) => member_id = *inner,
+                            Type::Alias(alias) => member_id = alias.inner,
+                            Type::Atom(_) => break,
+                            _ => return false,
+                        }
+                    }
+                }
+                return true;
+            }
+            Type::Atom(_) => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// Whether a node's type is a list, looking through references, aliases and single-member
+/// unions. List literals lower as cons chains — pairs whose type is a list — as often as as
+/// `List` nodes, so item position is marked in the `Pair` arm as well (see `in_list_item`).
+fn is_list_typed(db: &Database, hir: HirId) -> bool {
+    // Structural: a pair whose rest is nil or another pair is a cons cell. List literals
+    // lower as cons chains as often as as `List` nodes, and an explicit cons expression
+    // types as `Pair` rather than `List`, so the type check alone misses them.
+    if let Hir::Pair(_, rest) = db.hir(hir)
+        && (matches!(db.hir(*rest), Hir::Nil | Hir::Pair(..))
+            || is_list_node(db, *rest)
+            || is_list_typed(db, *rest))
+    {
+        return true;
+    }
+    let Some(mut id) = db.hir_type(hir) else {
+        return false;
+    };
+    let mut visited = HashSet::new();
+    loop {
+        if !visited.insert(id) {
+            return false;
+        }
+        match db.ty(id) {
+            Type::Ref(inner) => id = *inner,
+            Type::Alias(alias) => id = alias.inner,
+            Type::Union(ty) if ty.types.len() == 1 => id = ty.types[0],
+            // A hand-written list type: `nil | (T, Rest)` — a union with a pair member and
+            // no struct member (a union holding a struct is a sum type, not a list).
+            Type::Union(ty) => {
+                return ty.types.iter().any(|&m| matches!(db.ty(m), Type::Pair(_)))
+                    && !ty.types.iter().any(|&m| is_struct(db, m));
+            }
+            Type::Apply(_) => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// What a position in the output holds, derived from the entrypoint's return type and passed
+/// down the walk. List position is a property of where a value is output, not of the node or of
+/// its type: a cons cell may be typed as a pair, through a `let`, a non-empty list type or a
+/// narrowed parameter, and a tuple of lists isn't a cons cell.
+#[derive(Debug, PartialEq)]
+enum Shape {
+    /// The spine of a list: a pair's first element is an item, and its rest is the spine.
+    List,
+    /// A single item: read on chain as one condition, so a list or pair here is data.
+    Item,
+    /// Several shapes that disagree, or a type too deep to follow: nothing inside binds.
+    Data,
+    /// An atom, which holds no conditions: any other shape wins over it.
+    Atom,
+    /// The end of a list, which is an atom too.
+    Nil,
+    Pair(Rc<Shape>, Rc<Shape>),
+    Struct(Slots),
+    /// A union of a struct and a pair: which one it is depends on the node.
+    Either(Rc<Shape>, Slots),
+    /// Not known: nodes are classified by their own type instead (see `is_list_typed`).
+    Unknown,
+}
+
+/// A struct's fields by where they're laid out and the name. The position among the fields isn't
+/// enough, since the fields of a `tree struct` aren't in a list. A struct cast to another one only
+/// matches the fields that are laid out the same.
+type Slots = HashMap<(Vec<TypePath>, String), Rc<Shape>>;
+
+/// How many cells of a tuple the shape follows. The spine doesn't branch, so it can be much
+/// longer than `FIELDS_DEPTH`.
+const SPINE_DEPTH: usize = 64;
+
+/// The members of a type that aren't themselves unions. The type has already been substituted
+/// (see `malleable_conditions`), so this only follows it: substituting again at every node copies
+/// the whole type each time, which is gigabytes for a few mutually recursive structs.
+fn shape_members(db: &Database, ty: TypeId, depth: usize, members: &mut Vec<TypeId>) {
+    let mut current = ty;
+    let mut visited = HashSet::new();
+    loop {
+        if !visited.insert(current) {
+            members.push(current);
+            return;
+        }
+        match db.ty(current) {
+            Type::Ref(inner) => current = *inner,
+            Type::Alias(alias) => current = alias.inner,
+            Type::Union(union) if union.types.len() == 1 => current = union.types[0],
+            Type::Union(union) if depth > 0 => {
+                for &member in &union.types {
+                    shape_members(db, member, depth - 1, members);
+                }
+                return;
+            }
+            _ => {
+                members.push(current);
+                return;
+            }
+        }
+    }
+}
+
+/// The type of each field of an already substituted struct. Only a struct whose inner type is a
+/// union on the way to a field needs new types for it.
+fn shape_field_types(db: &mut Database, struct_: &rue_types::Struct) -> Vec<Option<TypeId>> {
+    let shape = struct_.shape();
+    let mut types = vec![None; struct_.fields.len()];
+    let mut parts = vec![(&shape, struct_.inner)];
+    while let Some((part, ty)) = parts.pop() {
+        match part {
+            FieldShape::Nil => {}
+            FieldShape::Field(index) => types[*index] = Some(ty),
+            FieldShape::Pair(first, rest) => {
+                let mut members = Vec::new();
+                shape_members(db, ty, FIELDS_DEPTH, &mut members);
+                let [member] = members[..] else {
+                    return rue_types::extract_field_types(db.types_mut(), struct_);
+                };
+                let Type::Pair(pair) = db.ty(member) else {
+                    return rue_types::extract_field_types(db.types_mut(), struct_);
+                };
+                parts.push((rest, pair.rest));
+                parts.push((first, pair.first));
+            }
+        }
+    }
+    types
+}
+
+/// Whether a type holds an enum variant, such as `Condition` or `Condition | (Int, Any)`.
+fn holds_variant(db: &Database, ty: TypeId) -> bool {
+    let mut members = Vec::new();
+    shape_members(db, ty, FIELDS_DEPTH, &mut members);
+    members.iter().any(|&member| {
+        matches!(db.ty(member), Type::Struct(struct_) if struct_.fields.contains(DISCRIMINANT_FIELD))
+    })
+}
+
+/// Whether an enum variant, or a type that can hide one, is anywhere inside a type.
+fn reaches_variant(db: &Database, ty: TypeId) -> bool {
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
+            Type::Struct(struct_) if struct_.fields.contains(DISCRIMINANT_FIELD) => return true,
+            Type::Struct(struct_) => stack.push(struct_.inner),
+            Type::Atom(_) | Type::Never => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+fn holds_list(shape: &Shape) -> bool {
+    match shape {
+        Shape::List => true,
+        Shape::Item | Shape::Unknown | Shape::Data | Shape::Atom | Shape::Nil => false,
+        Shape::Pair(first, rest) => holds_list(first) || holds_list(rest),
+        Shape::Struct(fields) => fields.values().any(|field| holds_list(field)),
+        Shape::Either(pair, fields) => {
+            holds_list(pair) || fields.values().any(|field| holds_list(field))
+        }
+    }
+}
+
+/// Whether a value of the type can be read as a condition written inline, whose opcode is an atom: a
+/// pair or a struct whose first cell can be one.
+fn may_open_with_atom(db: &Database, ty: TypeId) -> bool {
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(pair) if may_be_atom(db, pair.first) => return true,
+            Type::Struct(struct_) if !struct_.fields.contains(DISCRIMINANT_FIELD) => {
+                stack.push(struct_.inner);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether a value of the type can be read as a list, or the rest of one: its cells can end in nil,
+/// which an `Int` or an `Any` can be too. A condition can't, since its opcode isn't an item.
+fn may_be_spine(db: &Database, ty: TypeId) -> bool {
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(pair) => stack.push(pair.rest),
+            // A variant is an atom if none of the enum's variants have fields
+            Type::Struct(struct_)
+                if struct_.fields.contains(DISCRIMINANT_FIELD)
+                    && !may_be_atom(db, struct_.inner) => {}
+            Type::Struct(struct_) => stack.push(struct_.inner),
+            Type::Atom(atom) => match &atom.restriction {
+                Some(AtomRestriction::Value(value)) if !value.is_empty() => {}
+                Some(AtomRestriction::Length(length)) if *length > 0 => {}
+                _ => return true,
+            },
+            Type::Never => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// The shape of a position that may be either: where they disagree nothing binds, since a
+/// spine isn't the stricter reading of an item, nor the other way around.
+fn merge_shapes(a: &Rc<Shape>, b: &Rc<Shape>) -> Rc<Shape> {
+    match (&**a, &**b) {
+        _ if a == b => a.clone(),
+        (Shape::Nil | Shape::Atom, Shape::Nil | Shape::Atom) => Rc::new(Shape::Atom),
+        (Shape::Nil | Shape::Atom, _) => b.clone(),
+        (_, Shape::Nil | Shape::Atom) => a.clone(),
+        (Shape::Pair(a_first, a_rest), Shape::Pair(b_first, b_rest)) => Rc::new(Shape::Pair(
+            merge_shapes(a_first, b_first),
+            merge_shapes(a_rest, b_rest),
+        )),
+        _ => Rc::new(Shape::Data),
+    }
+}
+
+/// How deep structs and the first elements of pairs are followed. The node cap and the
+/// recursion cap bound the work.
+const SHAPE_DEPTH: usize = 32;
+
+/// How many type nodes `shape_of` visits before it gives up.
+const SHAPE_NODE_CAP: usize = 4096;
+
+/// How many times a struct is followed inside itself. Without a bound, a recursive struct with
+/// several fields of its own type is exponential in the depth.
+const SHAPE_RECURSION: usize = 2;
+
+/// The fewest type nodes a field may visit, however many fields the others leave it.
+const SHAPE_FIELD_NODES: usize = 64;
+
+struct ShapeBudget {
+    nodes: usize,
+    /// How far `nodes` may go. Each field of a struct gets a share of what's left, so that a
+    /// recursive type can't use up what the fields after it need.
+    limit: usize,
+    structs: Vec<TypeId>,
+}
+
+fn shape_of(
+    db: &mut Database,
+    ty: TypeId,
+    depth: usize,
+    spine: usize,
+    budget: &mut ShapeBudget,
+) -> Rc<Shape> {
+    budget.nodes += 1;
+    let mut members = Vec::new();
+    shape_members(db, ty, FIELDS_DEPTH, &mut members);
+    let single = members.len() == 1;
+    let cut = depth == 0 || spine == 0 || budget.nodes > budget.limit;
+    let mut atoms = !members.is_empty();
+    let mut pair_shape: Option<Rc<Shape>> = None;
+    let mut struct_shape: Option<Slots> = None;
+    for member in members {
+        match db.ty(member).clone() {
+            Type::Atom(atom) => {
+                if single
+                    && matches!(&atom.restriction, Some(AtomRestriction::Value(value)) if value.is_empty())
+                {
+                    return Rc::new(Shape::Nil);
+                }
+            }
+            Type::Pair(_) | Type::Struct(_) if cut => return Rc::new(Shape::Data),
+            // Nested past what `shape_members` flattens
+            Type::Union(_) => return Rc::new(Shape::Data),
+            Type::Pair(pair) => {
+                atoms = false;
+                // In a union, a pair is a list's cell unless its rest is plainly not a list
+                let shape = if single || !may_be_list(db, pair.rest) {
+                    // A condition's own fields are data, so a list among them isn't output
+                    let rest = if holds_variant(db, pair.rest) && !may_be_list(db, pair.rest) {
+                        Rc::new(Shape::Unknown)
+                    } else {
+                        shape_of(db, pair.rest, depth, spine - 1, budget)
+                    };
+                    let first = if holds_variant(db, pair.first) {
+                        Rc::new(Shape::Item)
+                    } else {
+                        let first = shape_of(db, pair.first, depth - 1, SPINE_DEPTH, budget);
+                        if may_be_spine(db, pair.rest)
+                            && !holds_list(&first)
+                            && !matches!(*first, Shape::Atom | Shape::Nil)
+                        {
+                            Rc::new(Shape::Item)
+                        } else {
+                            first
+                        }
+                    };
+                    Rc::new(Shape::Pair(first, rest))
+                } else {
+                    Rc::new(Shape::List)
+                };
+                pair_shape = Some(match pair_shape {
+                    Some(other) => merge_shapes(&other, &shape),
+                    None => shape,
+                });
+            }
+            // A condition's fields are data, whatever they hold
+            Type::Struct(struct_) if struct_.fields.contains(DISCRIMINANT_FIELD) => atoms = false,
+            Type::Struct(struct_) => {
+                atoms = false;
+                let nested = budget
+                    .structs
+                    .iter()
+                    .filter(|&&s| s == struct_.semantic)
+                    .count();
+                if nested >= SHAPE_RECURSION {
+                    return Rc::new(Shape::Data);
+                }
+                budget.structs.push(struct_.semantic);
+                let fields = struct_shape.get_or_insert_default();
+                // Nothing inside can bind, and a recursive type such as a syntax tree would use
+                // up the budget that the fields after it need
+                if !reaches_variant(db, member) {
+                    budget.structs.pop();
+                    continue;
+                }
+                // The fields of a tree aren't its cells, so what they're in is classified first
+                let tree = struct_
+                    .layout
+                    .is_tree()
+                    .then(|| shape_of(db, struct_.inner, depth - 1, SPINE_DEPTH, budget));
+                let types = shape_field_types(db, &struct_);
+                let layout = struct_.shape();
+                let last = struct_.fields.len();
+                for (index, (name, ty)) in struct_.fields.iter().zip(types).enumerate() {
+                    let Some(ty) = ty else { continue };
+                    let spread = !struct_.nil_terminated && index + 1 == last;
+                    let limit = budget.limit;
+                    let share = limit.saturating_sub(budget.nodes) / (last - index);
+                    budget.limit = limit.min(budget.nodes + share.max(SHAPE_FIELD_NODES));
+                    let shape = if !spread && holds_variant(db, ty) {
+                        Rc::new(Shape::Item)
+                    } else {
+                        let shape = shape_of(db, ty, depth - 1, SPINE_DEPTH, budget);
+                        // A pair that opens with an atom is a condition written inline
+                        if !spread
+                            && !holds_list(&shape)
+                            && may_open_with_atom(db, ty)
+                            && reaches_variant(db, ty)
+                        {
+                            Rc::new(Shape::Item)
+                        } else {
+                            shape
+                        }
+                    };
+                    budget.limit = limit;
+                    let Some(path) = layout.path(index) else {
+                        continue;
+                    };
+                    let shape = match &tree {
+                        Some(tree) => part_shape(tree, &path),
+                        None => shape,
+                    };
+                    let slot = (path, name.clone());
+                    let shape = match fields.get(&slot) {
+                        Some(other) => merge_shapes(other, &shape),
+                        None => shape,
+                    };
+                    fields.insert(slot, shape);
+                }
+                budget.structs.pop();
+            }
+            _ => atoms = false,
+        }
+    }
+    match (pair_shape, struct_shape) {
+        (Some(pair), None) => pair,
+        (None, Some(fields)) => Rc::new(Shape::Struct(fields)),
+        (Some(pair), Some(fields)) => Rc::new(Shape::Either(pair, fields)),
+        (None, None) if atoms => Rc::new(Shape::Atom),
+        (None, None) => Rc::new(Shape::Unknown),
+    }
+}
+
+/// The shape of what's at a path in a shape. What's inside of an item is data.
+fn part_shape(shape: &Rc<Shape>, path: &[TypePath]) -> Rc<Shape> {
+    let mut shape = shape.clone();
+    for step in path {
+        shape = match (&*shape, step) {
+            (Shape::Pair(first, _), TypePath::First) => first.clone(),
+            (Shape::Pair(_, rest), TypePath::Rest) => rest.clone(),
+            (Shape::List, TypePath::First) => Rc::new(Shape::Item),
+            (Shape::List | Shape::Unknown, _) => shape,
+            _ => return Rc::new(Shape::Data),
+        };
+    }
+    shape
+}
+
+/// Whether the path is to an item of a list or to the rest of one, rather than to a part of an item.
+fn is_cell(path: &[TypePath]) -> bool {
+    path.split_last()
+        .is_none_or(|(_, before)| before.iter().all(|&step| step == TypePath::Rest))
+}
+
+/// Whether a value of the type can be a struct, or isn't known not to be.
+fn may_be_struct(db: &Database, ty: TypeId) -> bool {
+    let mut members = Vec::new();
+    shape_members(db, ty, FIELDS_DEPTH, &mut members);
+    members
+        .iter()
+        .any(|&member| !matches!(db.ty(member), Type::Atom(_) | Type::Pair(_)))
+}
+
+/// Whether a value of the type can be the rest of a list: nil, a pair, or not known.
+fn may_be_list(db: &Database, ty: TypeId) -> bool {
+    let mut members = Vec::new();
+    shape_members(db, ty, FIELDS_DEPTH, &mut members);
+    members.iter().any(|&member| match db.ty(member) {
+        Type::Atom(atom) => {
+            matches!(&atom.restriction, Some(AtomRestriction::Value(value)) if value.is_empty())
+        }
+        Type::Struct(_) => false,
+        _ => true,
+    })
+}
+
+/// Whether a node's type is a cons cell: a pair whose rest is nil, a list or another cons cell.
+/// Only for positions whose shape isn't known, where it can match a tuple too (fail closed).
+fn is_cons_typed(db: &Database, hir: HirId) -> bool {
+    let mut ty = db.hir_type(hir);
+    for _ in 0..FIELDS_DEPTH {
+        let Some(id) = ty else { return false };
+        match db.ty(id) {
+            Type::Ref(inner) => ty = Some(*inner),
+            Type::Alias(alias) => ty = Some(alias.inner),
+            Type::Pair(pair) => match db.ty(pair.rest) {
+                Type::Atom(_) => return true,
+                _ => ty = Some(pair.rest),
+            },
+            Type::Apply(_) | Type::Union(_) => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether a node is an atom: a literal, or atom-typed (a constant or parameter of an atom
+/// type — see `is_atom_typed`).
+fn is_atom(db: &Database, hir: HirId) -> bool {
+    matches!(
+        db.hir(hir),
+        Hir::Nil | Hir::Int(_) | Hir::Bytes(_) | Hir::String(_) | Hir::Bool(_)
+    ) || is_atom_typed(db, hir)
+}
+
+/// The shape of the slot a field is laid out in: the field of that name, or for a struct cast to
+/// one with other names, whatever the slot holds.
+fn slot_shape(slots: &Slots, path: &[TypePath], name: &str) -> Rc<Shape> {
+    if let Some(shape) = slots.get(&(path.to_vec(), name.to_string())) {
+        return shape.clone();
+    }
+    slots
+        .iter()
+        .filter(|((slot, _), _)| slot[..] == *path)
+        .map(|(_, shape)| shape.clone())
+        .reduce(|a, b| merge_shapes(&a, &b))
+        .unwrap_or_else(|| Rc::new(Shape::Data))
+}
+
+/// Where each field of a struct type is laid out.
+fn field_paths(db: &Database, ty: TypeId) -> HashMap<String, Vec<TypePath>> {
+    let mut current = ty;
+    for _ in 0..FIELDS_DEPTH {
+        match db.ty(current) {
+            Type::Ref(inner) => current = *inner,
+            Type::Alias(alias) => current = alias.inner,
+            Type::Apply(apply) => current = apply.inner,
+            Type::Struct(struct_) => {
+                let shape = struct_.shape();
+                return struct_
+                    .fields
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, name)| Some((name.clone(), shape.path(index)?)))
+                    .collect();
+            }
+            _ => break,
+        }
+    }
+    HashMap::new()
+}
+
+/// Whether a node is a list node, looking through references, bindings and constants — a
+/// `let`-bound nested list is still a nested list when it appears as an item.
+fn is_list_node(db: &Database, hir: HirId) -> bool {
+    let mut hir = hir;
+    for _ in 0..CALLEE_DEPTH {
+        match db.hir(hir) {
+            Hir::List(_) => return true,
+            Hir::Reference(symbol) => match db.symbol(*symbol) {
+                Symbol::Binding(binding) => hir = binding.value.hir,
+                Symbol::Constant(constant) => hir = constant.value.hir,
+                _ => return false,
+            },
+            Hir::Cast(inner) => hir = *inner,
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Whether a list item is a pair whose first element is an atom — a condition written with
+/// its opcode inline, whose rest is arguments rather than conditions (see the `List` arm).
+fn pair_opens_with_atom(db: &Database, hir: HirId) -> bool {
+    match db.hir(hir) {
+        Hir::Pair(first, _) => is_atom(db, *first),
+        _ => false,
+    }
+}
+
+fn must_of(
+    region: usize,
+    regions: &[Region],
+    children: &[Vec<usize>],
+    bound_entries: &[Vec<Flow>],
+    must: &mut [Option<Flows>],
+    guaranteed_source: Option<&[Option<Flows>]>,
+) -> Flows {
+    if let Some(cached) = &must[region] {
+        return cached.clone();
+    }
+    let mut result: Flows = bound_entries[region].iter().cloned().collect();
+    // Group sibling branch regions by their group id; intersect each group. Optional and
+    // raising regions contribute nothing: they may not execute, or fail the spend.
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for &child in &children[region] {
+        let child_region = &regions[child];
+        if !child_region.optional
+            && !child_region.raising
+            && let Some(group) = child_region.group
+        {
+            groups.entry(group).or_default().push(child);
+        }
+    }
+    let mut group_ids: Vec<usize> = groups.keys().copied().collect();
+    group_ids.sort_unstable();
+    for group in group_ids {
+        let mut siblings = groups[&group].clone();
+        siblings.sort_unstable();
+        let mut intersection: Option<Flows> = None;
+        for child in siblings {
+            let child_must = must_of(
+                child,
+                regions,
+                children,
+                bound_entries,
+                must,
+                guaranteed_source,
+            );
+            intersection = Some(match intersection {
+                None => child_must,
+                Some(current) => current.intersection(&child_must).cloned().collect(),
+            });
+        }
+        if let Some(intersection) = intersection {
+            result.extend(intersection);
+        }
+    }
+    // A transparent region (a callee's body root) stands in for the body having been walked
+    // in this region directly: its must-set holds on every path through this region.
+    for &child in &children[region] {
+        if regions[child].transparent {
+            result.extend(must_of(
+                child,
+                regions,
+                children,
+                bound_entries,
+                must,
+                guaranteed_source,
+            ));
+        }
+    }
+    // A loop's base case executes exactly once on every run, so its bindings hold on every path
+    // through the loop body — add them directly rather than through the branch intersection.
+    // The bindings added are read from `guaranteed_source` when it is given: a binding reached
+    // through a parameter's argument walk proves only that the base case evaluates the
+    // parameter, not that it outputs the call's argument — in a fold the parameter holds the
+    // accumulated value, which an iterating branch may have discarded — so those bindings are
+    // left out (see `Candidate::via_arg`).
+    for &child in &children[region] {
+        if regions[child].guaranteed_once {
+            let child_must = match guaranteed_source {
+                Some(source) => source[child].clone().unwrap_or_default(),
+                None => must_of(
+                    child,
+                    regions,
+                    children,
+                    bound_entries,
+                    must,
+                    guaranteed_source,
+                ),
+            };
+            result.extend(child_must);
+        }
+        // The base case is also reached when the list is empty, so what it binds holds outside of
+        // the loop too: a signature after a spread loop covers what's before it. What it binds
+        // through the loop's own parameter is only what's left of the list at the end.
+        if regions[child].loop_body && !regions[child].raising {
+            for &base in &children[child] {
+                if !regions[base].guaranteed_once {
+                    continue;
+                }
+                let base_must = match guaranteed_source {
+                    Some(source) => source[base].clone().unwrap_or_default(),
+                    None => must_of(
+                        base,
+                        regions,
+                        children,
+                        bound_entries,
+                        must,
+                        guaranteed_source,
+                    ),
+                };
+                result.extend(base_must.into_iter().filter(|(_, _, roots)| {
+                    roots
+                        .iter()
+                        .all(|&(symbol, _)| Some(symbol) != regions[child].loop_symbol)
+                }));
+            }
+        }
+    }
+    must[region] = Some(result.clone());
+    result
+}
+
+/// The must-set of a region over the from-cut bindings recorded in `entries`: the flows bound
+/// on every path through the region. Mirrors `must_of` over the cut entries, with one
+/// addition: an ungrouped child that isn't optional or raising is passed through on every path
+/// (a nested cut's argument walk, a callee's transparent body, the continuation after a
+/// control statement that can't return — may-return continuations are marked optional when
+/// walked), so its must-set holds on every path through the parent.
+fn cut_must_of(
+    region: usize,
+    regions: &[Region],
+    children: &[Vec<usize>],
+    entries: &[Vec<Flow>],
+    must: &mut [Option<Flows>],
+) -> Flows {
+    if let Some(cached) = &must[region] {
+        return cached.clone();
+    }
+    let mut result: Flows = entries[region].iter().cloned().collect();
+    // Group sibling branch regions by their group id; intersect each group. Optional and
+    // raising regions contribute nothing: they may not execute, or fail the spend. An
+    // ungrouped child that isn't optional or raising is passed through on every path.
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for &child in &children[region] {
+        let child_region = &regions[child];
+        if child_region.optional || child_region.raising {
+            continue;
+        }
+        match child_region.group {
+            Some(group) => groups.entry(group).or_default().push(child),
+            None => result.extend(cut_must_of(child, regions, children, entries, must)),
+        }
+    }
+    let mut group_ids: Vec<usize> = groups.keys().copied().collect();
+    group_ids.sort_unstable();
+    for group in group_ids {
+        let mut siblings = groups[&group].clone();
+        siblings.sort_unstable();
+        let mut intersection: Option<Flows> = None;
+        for child in siblings {
+            let child_must = cut_must_of(child, regions, children, entries, must);
+            intersection = Some(match intersection {
+                None => child_must,
+                Some(current) => current.intersection(&child_must).cloned().collect(),
+            });
+        }
+        if let Some(intersection) = intersection {
+            result.extend(intersection);
+        }
+    }
+    must[region] = Some(result.clone());
+    result
+}
+
+/// Whether the region or any of its ancestors always raises.
+fn region_raises(mut region: usize, regions: &[Region]) -> bool {
+    loop {
+        if regions[region].raising {
+            return true;
+        }
+        match regions[region].parent {
+            Some(parent) => region = parent,
+            None => return false,
+        }
+    }
+}
+
+/// Whether the flow is bound on every path through the region, checking the region's must-set
+/// and its ancestors'.
+/// The binding information a coverage check reads: the region tree, the must-sets, and the
+/// bindings found while walking recursive-call arguments, which cover cut findings only.
+struct Coverage<'a> {
+    regions: &'a [Region],
+    must: &'a [Option<Flows>],
+    cut_bindings: &'a [Vec<Flow>],
+}
+
+fn bound_at(
+    mut region: usize,
+    parameter: SymbolId,
+    path: &[String],
+    loop_root: &RootStack,
+    coverage: &Coverage<'_>,
+    for_cut: bool,
+) -> bool {
+    loop {
+        let bound = coverage.must[region].as_ref().is_some_and(|flows| {
+            flows
+                .iter()
+                .any(|(bound_parameter, bound_path, bound_root)| {
+                    *bound_parameter == parameter
+                        && loop_binding_covers(bound_path, bound_root, path, loop_root)
+                })
+        }) || (for_cut
+            && coverage.cut_bindings[region].iter().any(
+                |(bound_parameter, bound_path, bound_root)| {
+                    *bound_parameter == parameter
+                        && loop_binding_covers(bound_path, bound_root, path, loop_root)
+                },
+            ));
+        if bound {
+            return true;
+        }
+        match coverage.regions[region].parent {
+            Some(parent) => region = parent,
+            None => return false,
+        }
+    }
+}
+
+/// Whether a binding covers a use at every iteration depth of a loop. Both paths are as
+/// recorded at depth 0. The cases:
+/// - an empty binding path covers everything at every depth;
+/// - binding and use share the loop root (same loop, same base path): they shift together
+///   through the iterations, so the depth-0 prefix check holds at every depth;
+/// - different roots: the `rest` segments insert at different positions, so only an empty
+///   binding path (handled above) covers;
+/// - a constant binding (no root) and a shifting use: the binding covers every depth only
+///   when it is a prefix of the loop parameter's base path as well as of the use — signing
+///   `sol.payouts` covers a loop over `sol.payouts`, but signing `payouts.first` does not
+///   cover the loop's later iterations;
+/// - a shifting binding and a constant use: the depth-0 execution's binding already covers
+///   the use, and that signature is in the output;
+/// - both constant: the plain prefix check.
+fn loop_binding_covers(
+    binding_path: &[String],
+    binding_root: &RootStack,
+    use_path: &[String],
+    use_root: &RootStack,
+) -> bool {
+    if binding_path.is_empty() {
+        return true;
+    }
+    // Same loops, same bases: binding and use shift together through the iterations, so the
+    // depth-0 prefix check holds at every depth.
+    if binding_root == use_root {
+        return is_prefix(binding_path, use_path);
+    }
+    // The binding shifts with fewer loops than the use (its stack is a prefix of the use's):
+    // at the extra inner depths the binding is constant, so it must contain the whole list
+    // each extra loop iterates — signing the outer item covers its items at every outer depth.
+    if !binding_root.is_empty() && use_root.starts_with(binding_root) {
+        return is_prefix(binding_path, use_path)
+            && use_root[binding_root.len()..]
+                .iter()
+                .all(|(_, base)| is_prefix(binding_path, base));
+    }
+    // A constant binding (empty stack) against a shifting use: it must contain the whole list
+    // every loop in the use's stack iterates — signing `sol.payouts` covers a loop over
+    // `sol.payouts`, but signing `payouts.first` covers only the first iteration.
+    if binding_root.is_empty() && !use_root.is_empty() {
+        return is_prefix(binding_path, use_path)
+            && use_root
+                .iter()
+                .all(|(_, base)| is_prefix(binding_path, base));
+    }
+    // Everything else — the binding shifts with loops the use doesn't, or the stacks are
+    // incomparable — fails closed: a conditional can skip the depth the binding was written
+    // for while a later depth still emits the use.
+    false
+}
+
+/// Whether a binding found while walking a recursive call's argument may cover the cut. The
+/// signature must survive every enclosing cut's handling of the argument it flows through: at
+/// each level the callee must forward the argument on its recursing path — the argument
+/// evaluates to a value containing the parameter, on every path, so a fresh construction that
+/// replaces the accumulator drops the signatures it carried — and output it on every exit
+/// path, so a base case that drops the accumulator leaves the signature signing nothing. Loop
+/// levels keep the induction rule (see `loop_covered`).
+fn from_cut_binding_counts(
+    candidate: &Candidate,
+    referenced_params: &[HashSet<SymbolId>],
+    regions: &[Region],
+    children: &[Vec<usize>],
+) -> bool {
+    if candidate.cut_stack.is_empty() {
+        return false;
+    }
+    for level in &candidate.cut_stack {
+        let Some(parameter) = level.arg_param else {
+            return false;
+        };
+        if level.is_loop {
+            if !candidate.via_arg {
+                return false;
+            }
+            let mut cursor = Some(candidate.region);
+            let mut referenced = false;
+            while let Some(id) = cursor {
+                if referenced_params[id].contains(&parameter) {
+                    referenced = true;
+                    break;
+                }
+                if id == level.region {
+                    break;
+                }
+                cursor = regions[id].parent;
+            }
+            if !referenced {
+                return false;
+            }
+        } else {
+            // The callee must output the parameter on every exit path. References inside a
+            // recursive call's argument walk don't count (see `Region::cut_arg`): the callee
+            // may drop the argument, so only that cut's own level checking its argument for
+            // this parameter proves the value carries it.
+            let Some(body_root) = level.body_root else {
+                return false;
+            };
+            if !every_path_refs(
+                regions,
+                children,
+                referenced_params,
+                level.arg_region,
+                parameter,
+                None,
+            ) {
+                return false;
+            }
+            if !every_path_refs(
+                regions,
+                children,
+                referenced_params,
+                body_root,
+                parameter,
+                Some(level.region),
+            ) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Whether `parameter` is referenced in output position on every path through the region
+/// subtree rooted at `root`, skipping the subtree rooted at `skip` (the recursing path, which
+/// the forwarding check covers). A region's own straight-line references hold on every path
+/// through it; otherwise a single ungrouped child that guarantees the reference suffices
+/// (every path passes through it), or a sibling group whose every branch guarantees it.
+/// Recursive-cut argument walks (`Region::cut_arg`) are read through only for the argument
+/// of the parameter being checked: the callee may drop an argument, so a reference inside an
+/// argument for a different parameter proves only that it is evaluated.
+fn every_path_refs(
+    regions: &[Region],
+    children: &[Vec<usize>],
+    referenced_params: &[HashSet<SymbolId>],
+    root: usize,
+    parameter: SymbolId,
+    skip: Option<usize>,
+) -> bool {
+    fn go(
+        regions: &[Region],
+        children: &[Vec<usize>],
+        referenced_params: &[HashSet<SymbolId>],
+        skipped: &HashSet<usize>,
+        r: usize,
+        parameter: SymbolId,
+    ) -> bool {
+        if skipped.contains(&r) || referenced_params[r].contains(&parameter) {
+            return true;
+        }
+        let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+        for &c in &children[r] {
+            if skipped.contains(&c) || regions[c].optional || regions[c].raising {
+                continue;
+            }
+            // A recursive cut's argument walk is read through only for the argument of the
+            // very parameter being checked: the callee may drop an argument, so a reference
+            // inside an argument for a different parameter proves only that it is evaluated,
+            // while a recursing path carries the parameter only through the argument for that
+            // same parameter forwarding it.
+            if regions[c].cut_arg && regions[c].cut_arg_param != Some(parameter) {
+                continue;
+            }
+            match regions[c].group {
+                Some(g) => groups.entry(g).or_default().push(c),
+                None => {
+                    if go(regions, children, referenced_params, skipped, c, parameter) {
+                        return true;
+                    }
+                }
+            }
+        }
+        groups.values().any(|siblings| {
+            !siblings.is_empty()
+                && siblings
+                    .iter()
+                    .all(|&s| go(regions, children, referenced_params, skipped, s, parameter))
+        })
+    }
+    let mut skipped = HashSet::new();
+    if let Some(skip) = skip {
+        let mut stack = vec![skip];
+        while let Some(id) = stack.pop() {
+            if skipped.insert(id) {
+                stack.extend(children[id].iter().copied());
+            }
+        }
+    }
+    go(
+        regions,
+        children,
+        referenced_params,
+        &skipped,
+        root,
+        parameter,
+    )
+}
+
+/// Whether a recursive call cut in a compiler-generated loop is covered by induction. The loop
+/// body re-executes for every iteration, so a use of the list's data that is bound within the
+/// body is bound at every depth: the binding shifts by one `rest` per iteration, exactly as the
+/// use does. Above the loop, only a binding of the whole parameter (an empty path) covers every
+/// depth — a binding on part of the data covers only the iteration it was written for, which is
+/// what the check exists to catch (a signature on the first payout does not cover the rest).
+fn loop_covered(
+    call: &Unexamined,
+    root: usize,
+    candidates: &[Candidate],
+    roles: &[Option<Role>],
+    regions: &[Region],
+    must: &[Option<Flows>],
+    cut_bindings: &[Vec<Flow>],
+) -> bool {
+    // Whether any use in the body carries this solution data at all. With none, there is
+    // nothing the induction could cover — but the body may still use the data at deeper
+    // iterations (the depth-0 item can be a constant), so that fails closed and reports.
+    let mut matched = false;
+    let covered = candidates.iter().enumerate().all(|(index, candidate)| {
+        // Dropped candidates — deferred conditions, data inside non-condition structs, derived
+        // signature messages — are uses the lint has already decided not to report, so they
+        // don't block the induction either.
+        if matches!(roles[index], Some(Role::Dropped)) {
+            return true;
+        }
+        // Only uses inside the loop body, and only of the same solution data.
+        let mut cursor = Some(candidate.region);
+        let mut inside = false;
+        while let Some(id) = cursor {
+            if id == root {
+                inside = true;
+                break;
+            }
+            cursor = regions[id].parent;
+        }
+        if !inside {
+            return true;
+        }
+        candidate.taint.iter().all(|entry| {
+            // The candidate must carry the same data through the same loops: matching on the
+            // parameter alone would let an unrelated field of the same struct (or a constant
+            // depth-0 item) stand in for the cut entry's path.
+            if entry.parameter != call.parameter || entry.loop_root != call.entry_root {
+                return true;
+            }
+            matched = true;
+            // Walk the whole ancestor chain: bindings inside the body shift with the
+            // iterations when they share the use's loop root, and bindings above the loop
+            // cover every depth only through the base-path rule in `loop_binding_covers`.
+            let mut cursor = Some(candidate.region);
+            while let Some(id) = cursor {
+                let bound = must[id].as_ref().is_some_and(|flows| {
+                    flows.iter().any(|(parameter, path, root)| {
+                        *parameter == entry.parameter
+                            && loop_binding_covers(path, root, &entry.path, &entry.loop_root)
+                    })
+                }) || cut_bindings[id].iter().any(|(parameter, path, root)| {
+                    *parameter == entry.parameter
+                        && loop_binding_covers(path, root, &entry.path, &entry.loop_root)
+                });
+                if bound {
+                    return true;
+                }
+                cursor = regions[id].parent;
+            }
+            false
+        })
+    });
+    matched && covered
+}
+
+/// The malleable conditions of an entrypoint: the fields of the output conditions that data from
+/// the entrypoint's unmarked parameters reaches, without a signature covering the data or an
+/// assertion pinning it to the coin. `function` must be a function that's built as an
+/// entrypoint, such as a file's `main` or an export; anything else returns no findings.
+pub fn malleable_conditions(db: &mut Database, function: SymbolId) -> Vec<MalleableCondition> {
+    let Symbol::Function(symbol) = db.symbol(function) else {
+        return Vec::new();
+    };
+    if symbol.kind == FunctionKind::External {
+        return Vec::new();
+    }
+    let function = symbol.clone();
+
+    let sources = solution_parameters(db, &function);
+    if sources.is_empty() {
+        return Vec::new();
+    }
+
+    let (elements, elements_overflow) = condition_elements(db, function.return_type);
+    // With no condition element in the return type, no candidate can classify as a condition
+    // and no unexamined call is reported, so the analysis would find nothing: skip the walk.
+    // An overflowed walk fails closed instead: every struct is treated as a condition.
+    if elements.is_empty() && !elements_overflow {
+        return Vec::new();
+    }
+
+    let return_type = rue_types::substitute(db.types_mut(), function.return_type);
+    let shape = shape_of(
+        db,
+        return_type,
+        SHAPE_DEPTH,
+        SPINE_DEPTH,
+        &mut ShapeBudget {
+            nodes: 0,
+            limit: SHAPE_NODE_CAP,
+            structs: Vec::new(),
+        },
+    );
+
+    // The walk only reads the database, so it holds it immutably; the classification below needs
+    // it mutably, and runs once the walk is done.
+    let mut walker = Walker {
+        db,
+        shape,
+        sources: &sources,
+        visiting: HashSet::new(),
+        unrolling: HashSet::new(),
+        rewalking: HashSet::new(),
+        loop_fields: Vec::new(),
+        cut_field: None,
+        projections: Vec::new(),
+        positions: Vec::new(),
+        loop_reads: Vec::new(),
+        casts: HashSet::new(),
+        read_as: Vec::new(),
+        same_types: HashMap::new(),
+        hides_struct: HashMap::new(),
+        opaque: HashMap::new(),
+        elements: &elements,
+        in_cast: false,
+        casts_lost: false,
+        regions: vec![Region {
+            parent: None,
+            group: None,
+            loop_body: false,
+            loop_symbol: None,
+            guaranteed_once: false,
+            optional: false,
+            raising: false,
+            transparent: false,
+            cut_arg: false,
+            cut_arg_param: None,
+        }],
+        candidates: Vec::new(),
+        enclosing: Vec::new(),
+        unexamined: Vec::new(),
+        last_srcloc: None,
+        cut_fired: HashSet::new(),
+        in_cut_args: false,
+        loop_bodies: Vec::new(),
+        in_arg_walk: false,
+        cut_stack: Vec::new(),
+        body_stack: Vec::new(),
+        referenced_params: vec![HashSet::new()],
+        in_binding_value: false,
+        cut_conditional: false,
+        in_list_item: false,
+        memo: HashMap::new(),
+        frames: HashMap::new(),
+        cut_loops: HashSet::new(),
+        next_frame_id: 0,
+        steps: 0,
+        budget_exceeded: false,
+    };
+    walker.walk_output(function.body, &Vec::new(), 0, true);
+    let Walker {
+        regions,
+        candidates,
+        unexamined,
+        referenced_params,
+        casts,
+        casts_lost,
+        budget_exceeded,
+        ..
+    } = walker;
+
+    // The children of each region, precomputed so must_of doesn't scan every region per call.
+    let mut children: Vec<Vec<usize>> = vec![Vec::new(); regions.len()];
+    for (child, region) in regions.iter().enumerate() {
+        if let Some(parent) = region.parent {
+            children[parent].push(child);
+        }
+    }
+
+    // Classify each candidate's struct, grouped by struct so an `AggSig*`'s key can be checked
+    // before its message is trusted. A variant of the element type is a condition; anything else
+    // (a `Morph` holding conditions, a `Memos` inside a `CreateCoin`) isn't, and its candidates
+    // are dropped — the structure walk already looked inside it for conditions of its own.
+    let mut by_struct: HashMap<HirId, Vec<usize>> = HashMap::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        by_struct.entry(candidate.hir).or_default().push(index);
+    }
+    // Classify each struct once, in deterministic order (by first candidate index).
+    let mut structs: Vec<(HirId, Vec<usize>)> = by_struct.into_iter().collect();
+    structs.sort_by_key(|(_, indices)| indices[0]);
+
+    let mut cache: HashMap<HirId, Option<Classified>> = HashMap::new();
+    let (cast_conditions, cast_parts) = cast_conditions(db, casts, &elements);
+    let in_casts: HashSet<HirId> = candidates
+        .iter()
+        .filter(|candidate| candidate.in_cast || casts_lost)
+        .map(|candidate| candidate.hir)
+        .collect();
+    let mut cast_types: HashMap<HirId, Option<TypeId>> = HashMap::new();
+    let mut cast_type = |db: &mut Database, hir: HirId| {
+        *cast_types
+            .entry(hir)
+            .or_insert_with(|| classify(db, hir).map(|(_, ty)| ty))
+    };
+    let mut roles: Vec<Option<Role>> = vec![None; candidates.len()];
+    let mut variant_by_struct: HashMap<HirId, String> = HashMap::new();
+    let mut bound_entries: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    // The same bindings without the ones reached through a parameter's argument walk: a
+    // parameter in a loop's base case holds the accumulated value, not the call's argument,
+    // so those bindings cannot prove the base case outputs them (see `must_of`).
+    let mut bound_entries_noarg: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    // Bindings found while walking a recursive call's arguments: they cover the cut finding
+    // itself only, never ordinary uses (see `Candidate::from_cut`).
+    let mut cut_bindings: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    // The same bindings recorded per region while classifying, and the cut levels they were
+    // found at: extended into `cut_bindings` once every candidate is classified, filtered to
+    // the flows that hold on every path through each level's argument walk (see `cut_must_of`).
+    let mut cut_entries: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    let mut cut_levels: Vec<CutLevel> = Vec::new();
+    for (hir, indices) in structs {
+        let Some(classified) = classify_struct(db, hir, &elements, elements_overflow, &mut cache)
+        else {
+            continue;
+        };
+        variant_by_struct.insert(hir, classified.variant.clone());
+        let opcode = classified.opcode;
+        if !classified.is_condition {
+            // A struct that isn't a variant of the element type is still read as a condition if
+            // it's cast to one
+            let ty = cast_type(db, hir);
+            let is_condition = ty.is_some_and(|ty| cast_conditions.contains(&ty));
+            let is_part = ty.is_some_and(|ty| cast_parts.contains(&ty));
+            for &index in &indices {
+                // Inside of a condition's fields it's data, which the condition is reported for
+                let is_data = candidates[index].enclosing.iter().any(|&(enclosing, _)| {
+                    classify_struct(db, enclosing, &elements, elements_overflow, &mut cache)
+                        .is_some_and(|classified| classified.is_condition)
+                });
+                // So is what's inside of a struct that's cast to one, or that's a part of one, as
+                // long as that struct is reported
+                let is_cast = is_condition
+                    || is_part
+                        && !candidates[index].enclosing.iter().any(|&(enclosing, _)| {
+                            in_casts.contains(&enclosing)
+                                && cast_type(db, enclosing).is_some_and(|ty| {
+                                    cast_conditions.contains(&ty) || cast_parts.contains(&ty)
+                                })
+                        });
+                let in_cast = candidates[index].in_cast || casts_lost;
+                roles[index] = Some(if is_cast && in_cast && !is_data {
+                    Role::Use
+                } else {
+                    Role::Dropped
+                });
+            }
+        } else if opcode.is_some_and(|op| DEFERRED_OPCODES.contains(&op)) {
+            for &index in &indices {
+                roles[index] = Some(Role::Dropped);
+            }
+        } else if opcode.is_some_and(|op| PIN_OPCODES.contains(&op)) {
+            // Pinning: structural flows into the field that's laid out in the slot the opcode
+            // reads on chain are bound to the coin's actual property. Any other field,
+            // and a spread, which can put solution data in that slot, binds nothing. A
+            // non-structural flow pins only the derived value, which can only fail the spend
+            // when changed — dropped, not reported.
+            let pin_field = classified.field_at(&FIRST_ARGUMENT);
+            for &index in &indices {
+                let candidate = &candidates[index];
+                // A spread field splices its value into the output: only its first element
+                // lands in the pin slot, so the whole value pins nothing.
+                if Some(candidate.field.as_str()) != pin_field {
+                    roles[index] = Some(Role::Use);
+                    continue;
+                }
+                let structural: Flows = candidate
+                    .taint
+                    .iter()
+                    .filter(|entry| entry.structural)
+                    .map(|entry| (entry.parameter, entry.path.clone(), entry.loop_root.clone()))
+                    .collect();
+                if structural.is_empty() {
+                    roles[index] = Some(Role::Dropped);
+                } else if binding_allowed(db, candidate, &elements, elements_overflow, &mut cache) {
+                    if candidate.from_cut {
+                        if from_cut_binding_counts(
+                            candidate,
+                            &referenced_params,
+                            &regions,
+                            &children,
+                        ) {
+                            cut_entries[candidate.region].extend(structural.iter().cloned());
+                            cut_levels.extend(candidate.cut_stack.iter().cloned());
+                        }
+                    } else {
+                        if !candidate.via_arg {
+                            bound_entries_noarg[candidate.region]
+                                .extend(structural.iter().cloned());
+                        }
+                        bound_entries[candidate.region].extend(structural);
+                    }
+                    roles[index] = Some(Role::Bound);
+                } else {
+                    // Not in true output position, so it binds nothing — but its flows still
+                    // reach output data and are reported.
+                    roles[index] = Some(Role::Use);
+                }
+            }
+        } else if opcode.is_some_and(|op| AGGSIG_OPCODES.contains(&op)) {
+            // A signature binds only when its key is trusted: no solution data and nothing
+            // unknown in the key slot — the field that's laid out where the opcode reads the
+            // public key on chain, whatever it's named, or that the slot is a part of — or the
+            // spread, and not `AggSigUnsafe`, which commits to no coin data. The message is the
+            // field that's laid out in the slot after it.
+            let key_field = classified.field_at(&FIRST_ARGUMENT);
+            let message_field = classified.field_at(&SECOND_ARGUMENT);
+            let key_tainted = indices.iter().any(|&index| {
+                let candidate = &candidates[index];
+                (classified.holds(&candidate.field, &FIRST_ARGUMENT)
+                    || candidate.field == "(spread)")
+                    && (!candidate.taint.is_empty() || candidate.unknown)
+            });
+            let signs = key_field.is_some() && !key_tainted && opcode != Some(AGGSIG_UNSAFE);
+            for &index in &indices {
+                let candidate = &candidates[index];
+                if Some(candidate.field.as_str()) == message_field && signs {
+                    let structural: Flows = candidate
+                        .taint
+                        .iter()
+                        .filter(|entry| entry.structural)
+                        .map(|entry| (entry.parameter, entry.path.clone(), entry.loop_root.clone()))
+                        .collect();
+                    if structural.is_empty() {
+                        // The signature covers a derived value; changing the inputs can leave it
+                        // the same, so nothing is bound — but the message itself can only fail
+                        // the spend when changed under a trusted key.
+                        roles[index] = Some(Role::Dropped);
+                    } else if binding_allowed(
+                        db,
+                        candidate,
+                        &elements,
+                        elements_overflow,
+                        &mut cache,
+                    ) {
+                        if candidate.from_cut {
+                            if from_cut_binding_counts(
+                                candidate,
+                                &referenced_params,
+                                &regions,
+                                &children,
+                            ) {
+                                cut_entries[candidate.region].extend(structural.iter().cloned());
+                                cut_levels.extend(candidate.cut_stack.iter().cloned());
+                            }
+                        } else {
+                            if !candidate.via_arg {
+                                bound_entries_noarg[candidate.region]
+                                    .extend(structural.iter().cloned());
+                            }
+                            bound_entries[candidate.region].extend(structural);
+                        }
+                        roles[index] = Some(Role::Bound);
+                    } else {
+                        roles[index] = Some(Role::Use);
+                    }
+                } else {
+                    roles[index] = Some(Role::Use);
+                }
+            }
+        } else {
+            for &index in &indices {
+                roles[index] = Some(Role::Use);
+            }
+        }
+    }
+
+    // A from-cut binding covers its cut only when the signature holds on every path through
+    // the cut's argument walk: a signature added on one branch of an `if` in the argument, in
+    // a helper that returns early without signing, or in a loop body that may not execute
+    // signs nothing on the paths that skip it.
+    let mut cut_must: Vec<Option<Flows>> = vec![None; regions.len()];
+    for level in &cut_levels {
+        let flows = cut_must_of(
+            level.arg_region,
+            &regions,
+            &children,
+            &cut_entries,
+            &mut cut_must,
+        );
+        cut_bindings[level.region].extend(flows.iter().cloned());
+    }
+
+    // Two must-set passes: one without the via-argument bindings, which the guaranteed-once
+    // extension of the full pass reads (see `must_of`), and the full pass itself, which every
+    // coverage check reads.
+    let mut must_noarg: Vec<Option<Flows>> = vec![None; regions.len()];
+    for region in 0..regions.len() {
+        must_of(
+            region,
+            &regions,
+            &children,
+            &bound_entries_noarg,
+            &mut must_noarg,
+            None,
+        );
+    }
+    let mut must: Vec<Option<Flows>> = vec![None; regions.len()];
+    for region in 0..regions.len() {
+        must_of(
+            region,
+            &regions,
+            &children,
+            &bound_entries,
+            &mut must,
+            Some(&must_noarg),
+        );
+    }
+
+    let coverage = Coverage {
+        regions: &regions,
+        must: &must,
+        cut_bindings: &cut_bindings,
+    };
+    // Collect the uses, dropping those bound on every path and those in regions that always
+    // raise (the spend fails, so nothing there is output).
+    let mut findings: Vec<Finding> = Vec::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        if !matches!(roles[index], Some(Role::Use))
+            || candidate.from_cut
+            || region_raises(candidate.region, &regions)
+        {
+            continue;
+        }
+        for entry in &candidate.taint {
+            if !bound_at(
+                candidate.region,
+                entry.parameter,
+                &entry.path,
+                &entry.loop_root,
+                &coverage,
+                false,
+            ) {
+                findings.push(Finding {
+                    parameter: entry.parameter,
+                    path: shown_path(&entry.path),
+                    condition: variant_by_struct
+                        .get(&candidate.hir)
+                        .cloned()
+                        .unwrap_or_default(),
+                    field: candidate.field.clone(),
+                    hir: candidate.hir,
+                    field_hir: candidate.field_hir,
+                    srcloc: None,
+                    fallback_srcloc: candidate.fallback_srcloc.clone(),
+                });
+            }
+        }
+    }
+    // The step budget ran out: report every solution parameter loudly, since its flows may not
+    // have been fully examined.
+    if budget_exceeded {
+        for &parameter in &sources {
+            findings.push(Finding {
+                parameter,
+                path: Vec::new(),
+                condition: "(analysis)".to_string(),
+                field: "(budget exceeded)".to_string(),
+                hir: function.body,
+                field_hir: function.body,
+                srcloc: None,
+                fallback_srcloc: None,
+            });
+        }
+    }
+    // Solution data passed to a recursive call whose deeper iterations aren't examined. Only
+    // when the entrypoint returns conditions at all: otherwise nothing reaches an output
+    // condition.
+    if !elements.is_empty() || elements_overflow {
+        for call in &unexamined {
+            if region_raises(call.region, &regions) {
+                continue;
+            }
+            let covered = match call.loop_root {
+                Some(root) => loop_covered(
+                    call,
+                    root,
+                    &candidates,
+                    &roles,
+                    &regions,
+                    &must,
+                    &cut_bindings,
+                ),
+                None => bound_at(
+                    call.region,
+                    call.parameter,
+                    &call.path,
+                    &call.entry_root,
+                    &coverage,
+                    true,
+                ),
+            };
+            if covered {
+                continue;
+            }
+            // The message differs for a call this analysis cannot see into (an if-selected or
+            // computed callee) versus a recursion cut.
+            let field = if call.callee == "(a call this analysis cannot see into)" {
+                "(opaque call)"
+            } else {
+                "(recursive call)"
+            };
+            findings.push(Finding {
+                parameter: call.parameter,
+                path: shown_path(&call.path),
+                condition: call.callee.clone(),
+                field: field.to_string(),
+                hir: call.hir,
+                field_hir: call.hir,
+                srcloc: call.srcloc.clone(),
+                fallback_srcloc: None,
+            });
+        }
+    }
+    findings.retain(|finding| !finding.condition.is_empty());
+
+    // One finding per condition site, parameter and field, keeping the shortest path (then the
+    // lexicographically smallest, so the choice doesn't depend on hash iteration order), reported
+    // in source order so the diagnostics don't depend on hash iteration order.
+    let mut shortest: HashMap<(HirId, SymbolId, String), Finding> = HashMap::new();
+    for finding in findings {
+        let key = (finding.hir, finding.parameter, finding.field.clone());
+        match shortest.get(&key) {
+            Some(existing)
+                if (existing.path.len(), &existing.path) <= (finding.path.len(), &finding.path) =>
+            {
+                // Keep the existing one
+            }
+            _ => {
+                shortest.insert(key, finding);
+            }
+        }
+    }
+    let mut findings: Vec<Finding> = shortest.into_values().collect();
+    findings.sort_by_key(|finding| {
+        (
+            db.hir_srcloc(finding.hir)
+                .map(|srcloc| (format!("{:?}", srcloc.source.kind), srcloc.span.start))
+                .unwrap_or_default(),
+            finding.parameter.index(),
+            finding.field.clone(),
+            finding.path.clone(),
+        )
+    });
+
+    findings
+        .into_iter()
+        .filter_map(|finding| {
+            // The finding's own node when it's user code; otherwise the user-code call site
+            // remembered where it was found (a struct built inside the standard library, or a
+            // synthesized recursive call, has no user location of its own), then the field's
+            // node, then the standard-library location — better than dropping the finding.
+            let own = db.hir_srcloc(finding.hir).cloned();
+            let srcloc = match own {
+                Some(srcloc) if matches!(srcloc.source.kind, SourceKind::File(_)) => Some(srcloc),
+                own => finding
+                    .fallback_srcloc
+                    .clone()
+                    .or_else(|| finding.srcloc.clone())
+                    .or(own)
+                    .or_else(|| db.hir_srcloc(finding.field_hir).cloned())
+                    // A finding is never dropped for want of a location
+                    .or_else(|| db.hir_srcloc(function.body).cloned()),
+            }?;
+            Some(MalleableCondition {
+                parameter: finding.parameter,
+                // The tail of a struct that's updated isn't a field, so the struct is reported
+                path: finding
+                    .path
+                    .into_iter()
+                    .take_while(|name| !name.starts_with('{'))
+                    .collect(),
+                condition: finding.condition,
+                field: finding.field,
+                srcloc,
+            })
+        })
+        .collect()
+}
+
+/// What a struct initializer constructs, once classified: its variant name without the enum's
+/// qualification, its opcode (the variant's discriminant, which is what the chain sees), and
+/// whether it's a variant of the element type the return type lists.
+#[derive(Clone)]
+struct Classified {
+    variant: String,
+    opcode: Option<i64>,
+    is_condition: bool,
+    /// Where each of the variant's fields is laid out: the slots the opcode reads on chain, so a
+    /// spoofed variant can't move the key or the pin to another slot by renaming its fields. If the
+    /// last field is spread, or the variant is laid out as a tree, a slot can be only a part of a
+    /// field, whose whole value never binds.
+    fields: HashMap<String, Vec<TypePath>>,
+}
+
+impl Classified {
+    /// The field that's laid out in exactly the slot.
+    fn field_at(&self, slot: &[TypePath]) -> Option<&str> {
+        let (name, _) = self.fields.iter().find(|(_, path)| path[..] == *slot)?;
+        Some(name)
+    }
+
+    /// Whether the slot is the field, or a part of it.
+    fn holds(&self, field: &str, slot: &[TypePath]) -> bool {
+        self.fields
+            .get(field)
+            .is_some_and(|path| slot.starts_with(path))
+    }
+}
+
+/// Classify a struct initializer, caching the result: the same struct is classified once per
+/// analysis, and enclosing structs are classified on demand.
+fn classify_struct(
+    db: &mut Database,
+    hir: HirId,
+    elements: &[TypeId],
+    elements_overflow: bool,
+    cache: &mut HashMap<HirId, Option<Classified>>,
+) -> Option<Classified> {
+    if let Some(cached) = cache.get(&hir) {
+        return cached.clone();
+    }
+    let classified = classify(db, hir).map(|(variant, variant_type)| {
+        Classified {
+            variant,
+            opcode: variant_opcode(db, variant_type),
+            // An overflowed return-type walk fails closed: every struct is a condition.
+            is_condition: elements_overflow
+                || elements
+                    .iter()
+                    .any(|element| is_member(db, *element, variant_type, &mut HashSet::new())),
+            fields: field_paths(db, variant_type),
+        }
+    });
+    cache.insert(hir, classified.clone());
+    classified
+}
+
+/// Whether a candidate's struct is in true output position, so its flows can bind: the walk
+/// reached it through output structure (not the fallback that walks a whole base), and no
+/// enclosing struct is a condition — a condition's fields are data on chain, so a condition
+/// nested inside one (an `AggSigMe` in a `Remark`'s rest) is data too and binds nothing.
+fn binding_allowed(
+    db: &mut Database,
+    candidate: &Candidate,
+    elements: &[TypeId],
+    elements_overflow: bool,
+    cache: &mut HashMap<HirId, Option<Classified>>,
+) -> bool {
+    if !candidate.structure {
+        return false;
+    }
+    if candidate.enclosing.iter().any(|&(enclosing, _)| {
+        classify_struct(db, enclosing, elements, elements_overflow, cache)
+            .is_some_and(|classified| classified.is_condition)
+    }) {
+        return false;
+    }
+    // A struct walked in item position is read on chain as one condition whose opcode is its
+    // first field, so when it isn't a condition its fields are data: a condition nested inside
+    // one (an `AggSigMe` in a plain struct's field, output as a list item) signs nothing. A
+    // struct that encloses the output without being an item itself (a returned struct whose
+    // conditions field is spliced into the output) doesn't make its fields data.
+    !candidate.enclosing.iter().any(|&(enclosing, item)| {
+        item && classify_struct(db, enclosing, elements, elements_overflow, cache)
+            .is_some_and(|classified| !classified.is_condition)
+    })
+}
+
+/// The types that values are cast to and from. If the value is only a part of what's cast to the
+/// type, that's where in it the part is (see `ReadAs`).
+type Casts = HashSet<(TypeId, Vec<TypePath>, TypeId)>;
+
+/// What a value is read as: a type, or a part of one.
+#[derive(Clone)]
+struct ReadAs {
+    ty: TypeId,
+    /// Where in the type the value is, if it's a part of a list, tuple or struct that's read as it.
+    path: Vec<TypePath>,
+    /// Where in the value is what's read as the type, if only a part of the value is.
+    from: Vec<TypePath>,
+}
+
+/// The parts of a substituted type at a path, and whether any of them is inside of a condition.
+fn types_at(
+    db: &Database,
+    ty: TypeId,
+    path: &[TypePath],
+    elements: &[TypeId],
+) -> (Vec<TypeId>, bool) {
+    let mut types = vec![ty];
+    let mut in_condition = false;
+    for step in path {
+        let mut parts = Vec::new();
+        let mut visited = HashSet::new();
+        while let Some(ty) = types.pop() {
+            if !visited.insert(ty) {
+                continue;
+            }
+            match db.ty(ty) {
+                Type::Ref(inner) => types.push(*inner),
+                Type::Alias(alias) => types.push(alias.inner),
+                Type::Union(union) => types.extend(union.types.iter().copied()),
+                Type::Struct(struct_) => {
+                    in_condition |= is_variant(db, struct_, elements);
+                    types.push(struct_.inner);
+                }
+                Type::Pair(pair) => parts.push(match step {
+                    TypePath::First => pair.first,
+                    TypePath::Rest => pair.rest,
+                }),
+                _ => {}
+            }
+        }
+        types = parts;
+    }
+    (types, in_condition)
+}
+
+/// Whether a struct is an enum variant or a variant of the element type.
+fn is_variant(db: &Database, struct_: &rue_types::Struct, elements: &[TypeId]) -> bool {
+    struct_.fields.contains(DISCRIMINANT_FIELD)
+        || elements
+            .iter()
+            .any(|&element| is_member(db, element, struct_.semantic, &mut HashSet::new()))
+}
+
+/// The structs that are read as conditions through some casts, by their declared type: the ones laid
+/// out where the type they're cast to has a condition.
+///
+/// A struct found by one cast is a condition for the others too, such as `Pay` in
+/// `(other as Pay) as Condition`, so this repeats until no more are found.
+///
+/// Also the structs that are read as only a part of a condition, such as everything after its opcode.
+fn cast_conditions(
+    db: &mut Database,
+    casts: Casts,
+    elements: &[TypeId],
+) -> (HashSet<TypeId>, HashSet<TypeId>) {
+    let mut casts: Vec<(TypeId, Vec<TypePath>, TypeId)> = casts.into_iter().collect();
+    casts.sort_unstable_by(|(to, path, from), (other_to, other_path, other_from)| {
+        (to.index(), path, from.index()).cmp(&(other_to.index(), other_path, other_from.index()))
+    });
+
+    // Once for the whole type, since a recursive one is only a cycle once it's substituted
+    let mut substituted = HashMap::new();
+    let mut compared = Vec::new();
+    let mut seen = HashSet::new();
+    let mut parts = HashSet::new();
+    for (to, path, from) in casts {
+        let [to, from] = [to, from].map(|ty| {
+            *substituted
+                .entry(ty)
+                .or_insert_with(|| rue_types::substitute(db.types_mut(), ty))
+        });
+        let structs = structs_in(db, from);
+        if structs.is_empty() {
+            continue;
+        }
+        let (types, in_condition) = types_at(db, to, &path, elements);
+        if in_condition {
+            parts.extend(structs);
+        }
+        for to in types {
+            if seen.insert((to, from)) {
+                compared.push((to, from));
+            }
+        }
+    }
+
+    let mut found = HashSet::new();
+    loop {
+        let before = found.len();
+        for &(to, from) in &compared {
+            if !compare_cast(db, to, from, elements, &mut found) {
+                // Too large to compare, so any of them can be (fail closed)
+                found.extend(structs_in(db, from));
+            }
+        }
+        if found.len() == before {
+            return (found, parts);
+        }
+    }
+}
+
+/// Follows both sides of a cast at once, and collects the structs on the inner side that are laid
+/// out where the outer side has a condition: an enum variant, a variant of the element type or a
+/// struct that's already been found. False if the types are too large to follow.
+fn compare_cast(
+    db: &Database,
+    to: TypeId,
+    from: TypeId,
+    elements: &[TypeId],
+    found: &mut HashSet<TypeId>,
+) -> bool {
+    let is_variant = |struct_: &rue_types::Struct| is_variant(db, struct_, elements);
+    let mut visited = HashSet::new();
+    // The last is the struct that the inner type is a part of, but not a field's whole struct
+    let mut stack: Vec<(TypeId, TypeId, Option<TypeId>)> = vec![(to, from, None)];
+    while let Some((to, from, owner)) = stack.pop() {
+        let (to, from) = (resolved_type(db, to), resolved_type(db, from));
+        if !visited.insert((to, from, owner)) {
+            continue;
+        }
+        if visited.len() > COLLECT_NODE_CAP {
+            return false;
+        }
+        let mut members = Vec::new();
+        shape_members(db, to, FIELDS_DEPTH, &mut members);
+        match db.ty(from) {
+            Type::Union(union) => {
+                stack.extend(union.types.iter().map(|&member| (to, member, owner)));
+            }
+            Type::Struct(struct_) => {
+                let mut is_condition = false;
+                let mut is_same = false;
+                for member in members {
+                    if let Type::Struct(member) = db.ty(member) {
+                        is_same |= member.semantic == struct_.semantic;
+                        is_condition |= found.contains(&member.semantic) || is_variant(member);
+                    }
+                }
+                if !is_condition {
+                    stack.push((to, struct_.inner, Some(struct_.semantic)));
+                } else if !is_same || !struct_.fields.contains(DISCRIMINANT_FIELD) {
+                    // A variant cast to its own enum is still the same variant, but a struct cast
+                    // to a union with conditions can be narrowed to one
+                    found.insert(struct_.semantic);
+                }
+            }
+            Type::Pair(pair) => {
+                // A condition starts with its opcode. A type such as `Condition | (Int, Condition)`
+                // has a pair of its own that does too, whose rest is compared instead.
+                let opens_with_atom = may_be_atom(db, pair.first)
+                    && !members.iter().any(|&member| {
+                        matches!(db.ty(member), Type::Pair(to)
+                            if may_be_atom(db, to.first)
+                                && !matches!(db.ty(resolved_type(db, to.rest)), Type::Any)
+                                && reaches_variant(db, to.rest))
+                    });
+                let mut is_condition = false;
+                for member in members {
+                    match db.ty(member) {
+                        Type::Struct(struct_) if is_variant(struct_) => {
+                            is_condition |= opens_with_atom;
+                        }
+                        Type::Struct(struct_) => {
+                            is_condition |= opens_with_atom && found.contains(&struct_.semantic);
+                            stack.push((struct_.inner, from, owner));
+                        }
+                        Type::Pair(to) => {
+                            stack.push((to.first, pair.first, owner));
+                            stack.push((to.rest, pair.rest, owner));
+                        }
+                        // Nested past what `shape_members` flattens
+                        Type::Union(_) => stack.push((member, from, owner)),
+                        _ => {}
+                    }
+                }
+                // The condition isn't a struct of its own, but a part of one, such as the rest of
+                // `(Int, Condition)`, or a tuple that ends in one
+                if is_condition {
+                    found.extend(owner);
+                    found.extend(structs_in(db, from));
+                }
+            }
+            // What the function returns is read as what the cast says that it does, and what it's
+            // called with the other way around
+            Type::Function(from) => {
+                for member in members {
+                    if let Type::Function(to) = db.ty(member) {
+                        stack.push((to.ret, from.ret, None));
+                        for (to, from) in to.params.iter().zip(&from.params) {
+                            stack.push((from.ty, to.ty, None));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Whether a value of the type can be an atom, such as a condition's opcode. A struct is one if its
+/// only field is spread, and so is a variant of an enum without any fields.
+fn may_be_atom(db: &Database, ty: TypeId) -> bool {
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Struct(struct_) => stack.push(struct_.inner),
+            Type::Pair(_) | Type::Never => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// The structs anywhere inside a substituted type, by their declared type.
+fn structs_in(db: &Database, ty: TypeId) -> HashSet<TypeId> {
+    let mut structs = HashSet::new();
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
+            Type::Struct(struct_) => {
+                structs.insert(struct_.semantic);
+                stack.push(struct_.inner);
+            }
+            Type::Function(function) => {
+                stack.push(function.ret);
+                stack.extend(function.params.iter().map(|param| param.ty));
+            }
+            _ => {}
+        }
+    }
+    structs
+}
+
+/// The variant a struct initializer constructs: its name, without the enum's qualification, and
+/// its declared type, which is stable where the types arena isn't.
+fn classify(db: &mut Database, hir: HirId) -> Option<(String, TypeId)> {
+    let ty = match db.hir(hir) {
+        Hir::Struct(initializer) => initializer.ty,
+        _ => return None,
+    };
+    let semantic = rue_types::unwrap_semantic(db.types_mut(), ty, true);
+    let Type::Struct(struct_) = db.ty(semantic) else {
+        return None;
+    };
+    let name = struct_.name.as_ref()?.text();
+    // The name is qualified by the enum, such as `Condition::CreateCoin`
+    let name = name.rsplit("::").next().unwrap_or(name).to_string();
+    Some((name, struct_.semantic))
+}
+
+/// The opcode of an enum variant: the value of its `{discriminant}` field's type, which is what
+/// the chain sees — so classification by opcode can't be spoofed by a variant's name.
+fn variant_opcode(db: &mut Database, variant_type: TypeId) -> Option<i64> {
+    let semantic = rue_types::unwrap_semantic(db.types_mut(), variant_type, true);
+    let struct_ = match db.ty(semantic) {
+        Type::Struct(struct_) => struct_.clone(),
+        _ => return None,
+    };
+    let index = struct_.fields.get_index_of(DISCRIMINANT_FIELD)?;
+    let field_types = rue_types::extract_field_types(db.types_mut(), &struct_);
+    let mut current = *field_types.get(index)?.as_ref()?;
+    let mut visited = HashSet::new();
+    loop {
+        if !visited.insert(current) {
+            return None;
+        }
+        match db.ty(current) {
+            Type::Ref(inner) => current = *inner,
+            Type::Alias(alias) => current = alias.inner,
+            Type::Atom(atom) => {
+                return match &atom.restriction {
+                    Some(AtomRestriction::Value(bytes)) => decode_clvm_int(bytes),
+                    _ => None,
+                };
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// The integer a CLVM atom encodes: big-endian two's complement, empty for zero.
+fn decode_clvm_int(bytes: &[u8]) -> Option<i64> {
+    if bytes.len() > 8 {
+        return None;
+    }
+    let mut value: i64 = if bytes.first().is_some_and(|byte| byte & 0x80 != 0) {
+        -1
+    } else {
+        0
+    };
+    for &byte in bytes {
+        value = (value << 8) | i64::from(byte);
+    }
+    Some(value)
+}
+
+/// Whether a cast reinterprets the value's layout — both sides structs whose fields differ in
+/// name or order — so paths of field names into it are meaningless.
+fn cast_reinterprets(db: &Database, cast: HirId, inner: HirId) -> bool {
+    let (Some(cast_type), Some(inner_type)) = (db.hir_type(cast), db.hir_type(inner)) else {
+        return false;
+    };
+    if cast_type == inner_type {
+        return false;
+    }
+    match (
+        layout_key(db, cast_type, EXIT_DEPTH, &mut 0),
+        layout_key(db, inner_type, EXIT_DEPTH, &mut 0),
+    ) {
+        (Some(cast_key), Some(inner_key)) => cast_key != inner_key,
+        // An opaque type (a function, a generic, …) can hide a different layout: treat the
+        // cast as reinterpreting, so paths are cleared rather than trusted.
+        _ => true,
+    }
+}
+
+/// Whether a function is the `unchecked_cast` builtin, which has no source location, rather than one
+/// that shadows it.
+fn is_unchecked_cast(db: &Database, function: &FunctionSymbol) -> bool {
+    function
+        .name
+        .as_ref()
+        .is_some_and(|name| name.text() == "unchecked_cast")
+        && db.hir_srcloc(function.body).is_none()
+}
+
+/// Whether a value of the type can have a struct in it that's only a condition once it's cast to
+/// one: any that isn't a variant of the element type already, whose fields are data.
+fn hides_struct(db: &Database, ty: TypeId, elements: &[TypeId]) -> bool {
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
+            Type::Struct(struct_) => {
+                if !elements
+                    .iter()
+                    .any(|&element| is_member(db, element, struct_.semantic, &mut HashSet::new()))
+                {
+                    return true;
+                }
+            }
+            Type::Atom(_) | Type::Never => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Whether a type doesn't say everything that's in a value of it, such as `List<Any>` or the `T` of a
+/// generic function. What's in a variant of the element type is data.
+fn is_opaque(db: &Database, ty: TypeId, elements: &[TypeId]) -> bool {
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
+            Type::Struct(struct_) => {
+                if !elements
+                    .iter()
+                    .any(|&element| is_member(db, element, struct_.semantic, &mut HashSet::new()))
+                {
+                    stack.push(struct_.inner);
+                }
+            }
+            Type::Atom(_) | Type::Never => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Whether two types are the same one, such as a field's type that's substituted again each time
+/// that it's read. False if they're too large to compare, which only treats a value as being cast.
+fn same_type(db: &Database, a: TypeId, b: TypeId) -> bool {
+    let mut visited = HashSet::new();
+    let mut stack = vec![(a, b)];
+    while let Some((a, b)) = stack.pop() {
+        let (a, b) = (resolved_type(db, a), resolved_type(db, b));
+        if a == b || !visited.insert((a, b)) {
+            continue;
+        }
+        if visited.len() > LAYOUT_NODE_CAP {
+            return false;
+        }
+        match (db.ty(a), db.ty(b)) {
+            // Which atom it is doesn't matter, since there's no struct in one
+            (Type::Atom(_), Type::Atom(_))
+            | (Type::Any, Type::Any)
+            | (Type::Never, Type::Never) => {}
+            (Type::Pair(a), Type::Pair(b)) => {
+                stack.extend([(a.first, b.first), (a.rest, b.rest)]);
+            }
+            (Type::Struct(a), Type::Struct(b)) if a.semantic == b.semantic => {
+                stack.push((a.inner, b.inner));
+            }
+            (Type::Union(a), Type::Union(b)) if a.types.len() == b.types.len() => {
+                stack.extend(a.types.iter().copied().zip(b.types.iter().copied()));
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Remembers a cast that's walked or looked through. Whether it's to another type.
+fn see_cast(db: &Database, casts: &mut Casts, cast: HirId, inner: HirId) -> bool {
+    match (db.hir_type(cast), db.hir_type(inner)) {
+        (Some(to), Some(from)) if to != from => {
+            casts.insert((to, Vec::new(), from));
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The most types a layout key looks at, past which the rest are opaque.
+const LAYOUT_NODE_CAP: usize = 1024;
+
+/// A type without the references and aliases around it.
+fn resolved_type(db: &Database, ty: TypeId) -> TypeId {
+    let mut current = ty;
+    let mut visited = HashSet::new();
+    while visited.insert(current) {
+        match db.ty(current) {
+            Type::Ref(inner) => current = *inner,
+            Type::Alias(alias) => current = alias.inner,
+            _ => break,
+        }
+    }
+    current
+}
+
+/// A canonical key for a type's layout: the name of every field with the path it's read from and
+/// its own layout, recursively, with enum discriminants' values — two types with the same key lay
+/// their values out identically, so field-name paths mean the same thing on both sides of a cast
+/// between them. `None` for types whose layout can't be determined.
+fn layout_key(db: &Database, ty: TypeId, depth: usize, nodes: &mut usize) -> Option<String> {
+    *nodes += 1;
+    if depth == 0 || *nodes > LAYOUT_NODE_CAP {
+        return None;
+    }
+    match db.ty(resolved_type(db, ty)) {
+        Type::Atom(atom) => Some(match &atom.restriction {
+            Some(AtomRestriction::Value(bytes)) => format!("a{}", hex(bytes)),
+            _ => "a".to_string(),
+        }),
+        Type::Any => Some("any".to_string()),
+        Type::Never => Some("never".to_string()),
+        Type::Union(union) => {
+            let mut parts: Vec<String> = union
+                .types
+                .iter()
+                .map(|&member| {
+                    layout_key(db, member, depth - 1, nodes).unwrap_or_else(|| opaque_key(member))
+                })
+                .collect();
+            parts.sort();
+            Some(format!("u[{}]", parts.join(",")))
+        }
+        Type::Pair(pair) => {
+            let first = layout_key(db, pair.first, depth - 1, nodes)?;
+            let rest = layout_key(db, pair.rest, depth - 1, nodes)?;
+            Some(format!("p({first},{rest})"))
+        }
+        // What a function takes and returns is read by the names on its own side of a cast
+        Type::Function(function) if function.generics.is_empty() => {
+            let mut key = String::from("f[");
+            for param in &function.params {
+                let param = layout_key(db, param.ty, depth - 1, nodes)
+                    .unwrap_or_else(|| opaque_key(param.ty));
+                key += &[&param, ","].concat();
+            }
+            let ret = layout_key(db, function.ret, depth - 1, nodes)
+                .unwrap_or_else(|| opaque_key(function.ret));
+            Some(format!("{key}{}]{ret}", function.nil_terminated))
+        }
+        Type::Struct(struct_) => {
+            let shape = struct_.shape();
+            let mut key = String::from("s[");
+            let mut parts = vec![(&shape, struct_.inner, String::new())];
+            while let Some((part, ty, path)) = parts.pop() {
+                match part {
+                    FieldShape::Nil => {}
+                    FieldShape::Field(index) => {
+                        let name = &struct_.fields[*index];
+                        let field = match layout_key(db, ty, depth - 1, nodes) {
+                            Some(field) => field,
+                            // The discriminant's value is part of the layout: two variants with
+                            // the same fields but different opcodes lay out differently on chain
+                            None if name == DISCRIMINANT_FIELD => return None,
+                            None => opaque_key(ty),
+                        };
+                        key += &[name.as_str(), "@", &path, ":", &field, ","].concat();
+                    }
+                    FieldShape::Pair(first, rest) => {
+                        // Narrowed to a union on the way to the field
+                        let Type::Pair(pair) = db.ty(resolved_type(db, ty)) else {
+                            return None;
+                        };
+                        parts.push((rest, pair.rest, format!("{path}r")));
+                        parts.push((first, pair.first, format!("{path}f")));
+                    }
+                }
+            }
+            key.push(']');
+            Some(key)
+        }
+        _ => None,
+    }
+}
+
+/// The key of a type whose layout can't be determined, which only matches the same type: two of
+/// them can hide different field names.
+fn opaque_key(ty: TypeId) -> String {
+    format!("?{}", ty.index())
+}
+
+/// The lowercase hex of bytes, for layout keys.
+fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+/// Whether every path through the node ends in a `raise`, so nothing it builds is output.
+/// Conservative: only clear cases are recognized, and the search is depth-limited.
+fn always_raises(db: &Database, hir: HirId, depth: usize) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    // A branch that can return outputs what it returns, so it is not raising — marking it
+    // raising would drop its uses and hide real findings.
+    if control_may_return(db, hir) {
+        return false;
+    }
+    match db.hir(hir) {
+        Hir::Block(block) => {
+            if block.reachable_body().is_some() {
+                return false;
+            }
+            match block.reachable_statements().last() {
+                Some(Statement::Raise(..)) => true,
+                Some(Statement::Control(statement)) => {
+                    statement.fallthroughs == 0 && always_raises(db, statement.hir, depth - 1)
+                }
+                _ => false,
+            }
+        }
+        Hir::If(_, then, else_, _) => {
+            always_raises(db, *then, depth - 1) && always_raises(db, *else_, depth - 1)
+        }
+        _ => false,
+    }
+}
+
+/// A field of a struct initializer in output position, with the taint of its value. Classified
+/// once the walk is done, since that needs the types arena mutably.
+#[allow(clippy::struct_excessive_bools)] // each flag is a distinct path property
+/// One enclosing recursive cut whose argument walk a `from_cut` candidate was found in. A
+/// candidate found in nested cuts records every level: the signature must survive each
+/// callee's handling of the argument it flows through (see `from_cut_binding_counts`).
+#[derive(Clone)]
+struct CutLevel {
+    /// The callee parameter the argument maps to.
+    arg_param: Option<SymbolId>,
+    /// The region the cut call was walked in.
+    region: usize,
+    /// Whether the cut is a compiler-generated loop's own recursion (induction applies).
+    is_loop: bool,
+    /// The region the callee's active body walk is rooted in: scopes the exit check. None
+    /// when the cut fires outside any body walk of the callee — the exit check fails closed.
+    body_root: Option<usize>,
+    /// The fresh region the argument was walked in: scopes the forwarding check.
+    arg_region: usize,
+}
+
+#[allow(clippy::struct_excessive_bools)] // each flag is a distinct walk property
+struct Candidate {
+    /// The struct initializer node.
+    hir: HirId,
+    /// The field's name, or `(spread)` for the struct's tail.
+    field: String,
+    /// The field's value, which the srcloc falls back to.
+    field_hir: HirId,
+    taint: Taint,
+    /// The value comes from somewhere the analysis can't see (an opaque call, a recursive cut):
+    /// reported as a use where it flows, never treated as binding, and makes a key untrusted.
+    unknown: bool,
+    /// Whether the struct was reached through a cast to another type (see `Walker::in_cast`).
+    in_cast: bool,
+    /// The region the field is constructed in.
+    region: usize,
+    /// Whether the walk reached the struct through output structure. The fallback that walks a
+    /// whole base when a field can't be resolved may look inside more than is output, so
+    /// candidates found there are uses only, never bindings.
+    structure: bool,
+    /// Whether the walk reached this struct through a recursive call's arguments. Such
+    /// candidates are examined so a signature among the arguments can cover the cut itself,
+    /// but their bindings never cover ordinary uses (the callee may discard its arguments) and
+    /// their uses are not reported (the cut finding already covers them).
+    from_cut: bool,
+    /// Whether the walk reached this struct through a parameter's argument walk (a parameter
+    /// in output position is walked to the argument it was called with). Such a binding says
+    /// nothing about a loop's base case, where the parameter holds the accumulated value
+    /// rather than the call's argument, so it is kept out of the guaranteed-once extension
+    /// (see `must_of`).
+    via_arg: bool,
+    /// The parameters of the loops whose lists it was reached through (see `Walker::projections`).
+    projections: Vec<SymbolId>,
+    /// Where it is in the structs and pairs around it (see `Walker::positions`).
+    positions: Vec<Position>,
+    /// The enclosing recursive cuts whose argument walks this candidate was found in,
+    /// outermost first (see `from_cut_binding_counts`).
+    cut_stack: Vec<CutLevel>,
+    /// The struct initializers enclosing this one, outermost first, each with whether it was
+    /// walked in list-item position. An item that is a pair is read on chain as one condition
+    /// whose opcode is its first element, so a struct that isn't a condition holds its fields
+    /// as data (see `binding_allowed`).
+    enclosing: Vec<(HirId, bool)>,
+    /// Where to report the finding when the struct has no location in user code: the nearest user
+    /// code walked, such as the call site that reached the standard library, so the warning lands
+    /// where the user can see it and `#[allow]` can silence it (see `Walker::fallback_srcloc`).
+    fallback_srcloc: Option<SrcLoc>,
+}
+
+/// A candidate's role once its struct is classified.
+#[derive(Clone, Copy)]
+enum Role {
+    /// A binding entry: signs or pins its flows, in its region.
+    Bound,
+    /// A malleable use, unless a binding covers it on every path.
+    Use,
+    /// Neither: deferred conditions, non-structural assertion fields, non-conditions.
+    Dropped,
+}
+
+/// A malleable use before the bound set is applied.
+struct Finding {
+    parameter: SymbolId,
+    path: Vec<String>,
+    condition: String,
+    field: String,
+    /// The condition's struct initializer, which the srcloc is read from.
+    hir: HirId,
+    field_hir: HirId,
+    /// A location remembered where the finding arose, for findings whose own nodes are
+    /// synthesized and have no source location (an unexamined recursive call of a `for` loop).
+    srcloc: Option<SrcLoc>,
+    /// The user-code call site to report at, for a finding whose struct is built inside
+    /// standard-library code.
+    fallback_srcloc: Option<SrcLoc>,
+}
+
+/// Solution data passed to a recursive call that was cut where the function was already being
+/// walked: deeper iterations aren't examined, so the data is reported as reaching the output
+/// unexamined.
+struct Unexamined {
+    parameter: SymbolId,
+    path: Vec<String>,
+    /// The recursive call site, which the srcloc is read from.
+    hir: HirId,
+    /// The nearest user code walked when the call was cut, for a synthesized call site that
+    /// has no source location of its own.
+    srcloc: Option<SrcLoc>,
+    /// For a compiler-generated loop's own recursive call, the loop body's region: the body
+    /// re-executes for every iteration, so its bindings cover every depth (see `loop_covered`).
+    loop_root: Option<usize>,
+    /// The loop root of the taint entry (see `Entry::loop_root`).
+    entry_root: RootStack,
+    /// The callee's name, reported as the condition.
+    callee: String,
+    region: usize,
+}
+
+/// What a memoized value depends on (see `Walker::memo`).
+type MemoKey = (HirId, usize, u64, Option<Vec<SymbolId>>, usize);
+type FrameKey = (HirId, usize, u64, Option<Vec<SymbolId>>);
+
+/// The field read from a node that's the base of a field access.
+struct CutField {
+    name: String,
+    /// Whether it's read through a cast to another layout, where a field of the same name is
+    /// another part.
+    is_elsewhere: bool,
+    /// All of the fields, outermost access first, if what's read is output whole.
+    whole: Option<Vec<String>>,
+}
+
+/// Where a value is in the struct or pair that's built around it.
+#[derive(Debug, Clone)]
+enum Position {
+    Field(String),
+    /// The rest of a pair, which can be the rest of a list.
+    Rest,
+    /// Somewhere else than its fields say: later in a list, after what's spread or what a loop adds
+    /// before it, or in a value that's cast to another layout.
+    Elsewhere,
+    /// The tail of a struct that's updated, which has the fields that aren't written before it.
+    Tail(Vec<String>),
+}
+
+impl Position {
+    fn name(&self) -> &str {
+        match self {
+            Self::Field(name) => name,
+            Self::Rest => "rest",
+            Self::Elsewhere => "{elsewhere}",
+            Self::Tail(_) => "{rest}",
+        }
+    }
+
+    /// Whether what's at the other position is a part of what's at this one.
+    fn covers(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Elsewhere, _) | (_, Self::Elsewhere) => false,
+            (Self::Tail(written), Self::Tail(others)) => {
+                written.iter().all(|name| others.contains(name))
+            }
+            (Self::Tail(written), _) => !written.iter().any(|name| name == other.name()),
+            (_, Self::Tail(_)) => false,
+            _ => self.name() == other.name(),
+        }
+    }
+}
+
+/// A compiler-generated loop whose body is being walked.
+struct LoopBody {
+    symbol: SymbolId,
+    region: usize,
+    /// The field of its result that's walked, if it's only one of them.
+    field: Option<Position>,
+    /// How many candidates, reads, projections and positions there were before it.
+    candidates: usize,
+    reads: usize,
+    projections: usize,
+    positions: usize,
+    in_list_item: bool,
+    /// Whether the loop lists the results of its iterations.
+    is_map: bool,
+}
+
+impl LoopBody {
+    /// Where a value in the loop's body is in the loop's result.
+    fn path(&self, positions: &[Position]) -> Vec<Position> {
+        let inner = positions.get(self.positions..).unwrap_or_default();
+        self.field.iter().chain(inner).cloned().collect()
+    }
+}
+
+/// A loop's body reading the result of the iteration before.
+struct LoopRead {
+    symbol: SymbolId,
+    region: usize,
+    /// Which part of the iteration's own result it's output as, if it's the same part of the one
+    /// before. Otherwise it's only a part of it, such as `acc.rest`, or somewhere else.
+    path: Option<Vec<Position>>,
+    /// Whether something is added before it, which moves it to a later part of a list.
+    is_moved: bool,
+    /// Where it is (see `Walker::positions`).
+    positions: Vec<Position>,
+}
+
+#[allow(clippy::struct_excessive_bools)] // each flag is a distinct path property
+struct Walker<'a> {
+    db: &'a Database,
+    /// What the output position being walked holds, from the entrypoint's return type down.
+    shape: Rc<Shape>,
+    sources: &'a HashSet<SymbolId>,
+    /// The functions on the current call stack, whose recursive calls are cut.
+    visiting: HashSet<SymbolId>,
+    /// The loops whose bodies are being evaluated once more for the solution data their results
+    /// capture (see `captured_by_loop`).
+    unrolling: HashSet<SymbolId>,
+    /// The loops whose bodies are being walked once more, whole, since only one field of the
+    /// result was walked and an iteration can move another one into it.
+    rewalking: HashSet<SymbolId>,
+    /// The loops being walked for one field of their result only, and the field.
+    loop_fields: Vec<(SymbolId, String)>,
+    /// The field read from the node being walked, when it's the base of a field access.
+    cut_field: Option<CutField>,
+    /// The parameters of the loops whose items, or the rest of whose lists, are being walked. The
+    /// whole list is walked for them, but a fold can output only some of its items.
+    projections: Vec<SymbolId>,
+    /// The fields of the structs and pairs being walked, outermost first.
+    positions: Vec<Position>,
+    /// The results of loops that their own bodies read, so far (see `LoopRead`).
+    loop_reads: Vec<LoopRead>,
+    /// Every cast walked or looked through so far (see `cast_conditions`).
+    casts: Casts,
+    /// The types that the value being walked is read as, by the nodes it was reached through: a
+    /// value is read as another type without a cast around it when it's passed to `unchecked_cast`,
+    /// which is a call, or narrowed to a member of a union (see `Walker::see_type`). What's inside of
+    /// a value is read as a part of the types that the whole value is (see `Walker::read_part`).
+    read_as: Vec<ReadAs>,
+    /// Memoized comparisons of two types (see `Walker::is_same_type`).
+    same_types: HashMap<(TypeId, TypeId), bool>,
+    /// Memoized types that a cast can turn a struct of into a condition (see `hides_struct`).
+    hides_struct: HashMap<TypeId, bool>,
+    /// Memoized types that don't say what's in them (see `is_opaque`).
+    opaque: HashMap<TypeId, bool>,
+    /// The types that the entrypoint's return type has conditions of.
+    elements: &'a [TypeId],
+    /// Whether the node being walked is inside of a cast to another type, where any struct can be
+    /// one that's cast to a condition.
+    in_cast: bool,
+    /// Whether a struct can be output through a cast that isn't around it in the walk: a loop's body
+    /// is only walked once, so what one iteration casts can be built by the iteration before, and
+    /// a field access or a call is followed through the casts of what it's on. Structs are then
+    /// examined by their type alone, like conditions are.
+    casts_lost: bool,
+    regions: Vec<Region>,
+    candidates: Vec<Candidate>,
+    /// The struct initializers the walk is currently inside, outermost first, each with
+    /// whether it was walked in list-item position.
+    enclosing: Vec<(HirId, bool)>,
+    /// Solution data passed to recursive calls that were cut.
+    unexamined: Vec<Unexamined>,
+    /// The source location of the most recent user-code node walked in the output walk,
+    /// remembered so a finding whose own node is synthesized (a `for` loop's recursive call)
+    /// can still be reported rather than dropped for want of a location.
+    last_srcloc: Option<SrcLoc>,
+    /// The functions whose recursive calls were cut while walking a loop body's branch, so the
+    /// loop's own `if` can tell its recursing branch from its base case (see the `If` arm). Which
+    /// function it was matters: the branch may hold another loop, whose cut says nothing about
+    /// whether this loop's result is output.
+    cut_fired: HashSet<SymbolId>,
+    /// Whether the walk is inside a recursive call's arguments (see `Candidate::from_cut`).
+    in_cut_args: bool,
+    /// The compiler-generated loop functions being walked and the region each one's body was
+    /// walked in, innermost last. A recursive call is attributed to its callee's active body
+    /// region rather than the nearest enclosing loop body: a list tail after a spread loop is
+    /// walked inside that loop's base case, so an outer loop's recursion can be walked inside
+    /// an inner loop's regions (see `Unexamined::loop_root`).
+    loop_bodies: Vec<LoopBody>,
+    /// Whether the walk is inside a parameter's argument walk (see `Candidate::via_arg`).
+    in_arg_walk: bool,
+    /// The recursive-call argument walks in progress, outermost first (see
+    /// `Candidate::cut_stack`).
+    cut_stack: Vec<CutLevel>,
+    /// The function body walks in progress and the region each body is walked in, outermost
+    /// first: a cut records its callee's body region so the from-cut check can scope the
+    /// callee's exit paths (see `from_cut_binding_counts`).
+    body_stack: Vec<(SymbolId, usize)>,
+    /// The parameters referenced in output position in each region, so a `from_cut` binding can
+    /// check whether the callee outputs the argument its signature came in on.
+    referenced_params: Vec<HashSet<SymbolId>>,
+    /// Whether the walk is inside a binding's value, reached through a reference to the
+    /// binding. A recursive call reached this way is output only on the paths that reference
+    /// the binding, so a loop base case tagged from such a cut is not guaranteed to be in the
+    /// output (see `cut_conditional`).
+    in_binding_value: bool,
+    /// Set when a recursive call is cut while walking a binding's value, an argument walk, or
+    /// without output structure: the recursive result reaches the output only conditionally,
+    /// so the loop's base case must not be tagged `guaranteed_once` (see the `If` arm).
+    cut_conditional: bool,
+    /// Whether the walk is inside a list item. The atom-first pair rule (a raw condition
+    /// written with its opcode inline) applies only to list items: an entrypoint returning a
+    /// tuple keeps its conditions in the tuple's rest, and the lint's model treats conditions
+    /// nested anywhere in the return type as output (see `condition_elements`).
+    in_list_item: bool,
+    /// Memoized values and the loops that were cut in them (see `cut_loops`), by node, innermost
+    /// frame, the functions being walked, the loops being unrolled if any were cut, and depth.
+    memo: HashMap<MemoKey, (Value, HashSet<SymbolId>)>,
+    /// Memoized frames of the calls evaluated, by the same things (see `value_frame`).
+    frames: HashMap<FrameKey, (Rc<Frame>, HashSet<SymbolId>)>,
+    /// The loops whose recursive calls were cut while evaluating the current value.
+    cut_loops: HashSet<SymbolId>,
+    /// The id the next frame gets, so memo keys can name an environment.
+    next_frame_id: usize,
+    /// Walk and value steps taken so far, against [`STEP_BUDGET`].
+    steps: usize,
+    /// Whether the step budget ran out: the results may be incomplete, and this is reported
+    /// loudly rather than returned silently.
+    budget_exceeded: bool,
+}
+
+impl Walker<'_> {
+    /// The value of a node: its taint, its fields resolved through constructors and bindings
+    /// while the depth lasts, and whether it's unknown. Memoized by the node, the innermost
+    /// frame, the functions being walked (a recursive cut changes the result) and the depth —
+    /// without the memo, a chain of `let`s that each reference the previous twice is
+    /// exponential.
+    fn value_of(&mut self, hir: HirId, env: &Env, depth: usize) -> Value {
+        self.steps += 1;
+        if self.steps > STEP_BUDGET {
+            // Fail loud: an unknown value is reported as a use wherever it flows, never
+            // treated as binding.
+            self.budget_exceeded = true;
+            return Value {
+                unknown: true,
+                ..Value::default()
+            };
+        }
+        // A value that no loop was cut in is the same whichever loops are being evaluated once
+        // more. Without this, a fold whose initial value is another fold is evaluated twice as
+        // often for each fold in the chain.
+        let (frame, visiting, unrolling) = self.memo_context(env);
+        let independent = (hir, frame, visiting, None, depth);
+        let key = (hir, frame, visiting, Some(unrolling), depth);
+        if let Some((cached, cut)) = self.memo.get(&independent).or_else(|| self.memo.get(&key)) {
+            self.cut_loops.extend(cut);
+            return cached.clone();
+        }
+        let outer_cut = std::mem::take(&mut self.cut_loops);
+        let mut value = rue_types::grow_stack(|| self.value_of_inner(hir, env, depth));
+        let cut = std::mem::replace(&mut self.cut_loops, outer_cut);
+        self.cut_loops.extend(&cut);
+        // The size of the taint sets is work too: a chain that doubles its entries each call
+        // is exponential in memory within a step budget that only counts calls. Count the
+        // entries, and cap the set — truncation is fail-loud because the value is marked
+        // unknown, which is reported wherever it flows and never treated as binding.
+        self.steps = self.steps.saturating_add(value.taint.len());
+        if value.taint.len() > TAINT_CAP {
+            let mut entries: Vec<Entry> = value.taint.drain().collect();
+            entries.sort_by(|a, b| {
+                (a.parameter.index(), &a.path, a.structural).cmp(&(
+                    b.parameter.index(),
+                    &b.path,
+                    b.structural,
+                ))
+            });
+            value.taint = entries.into_iter().take(TAINT_CAP).collect();
+            value.unknown = true;
+            self.budget_exceeded = true;
+        }
+        if self.steps > STEP_BUDGET {
+            self.budget_exceeded = true;
+        }
+        let key = if cut.is_empty() { independent } else { key };
+        self.memo.insert(key, (value.clone(), cut));
+        value
+    }
+
+    /// What a memoized value depends on besides its node and depth: the innermost frame, the
+    /// functions being walked, and the loops being evaluated once more.
+    fn memo_context(&self, env: &Env) -> (usize, u64, Vec<SymbolId>) {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut visiting: Vec<usize> = self.visiting.iter().map(Id::index).collect();
+        visiting.sort_unstable();
+        visiting.hash(&mut hasher);
+        let mut unrolling: Vec<SymbolId> = self.unrolling.iter().copied().collect();
+        unrolling.sort_unstable_by_key(Id::index);
+        let frame = env.last().map_or(0, |frame| frame.id);
+        (frame, hasher.finish(), unrolling)
+    }
+
+    /// The frame of a call that's being evaluated, memoized like its value: the values inside the
+    /// callee are memoized by the frame, so a new one for each depth the call is evaluated at
+    /// would evaluate a chain of calls exponentially often.
+    fn value_frame(
+        &mut self,
+        hir: HirId,
+        callee: SymbolId,
+        function: &FunctionSymbol,
+        args: &[HirId],
+        env: &Env,
+    ) -> Rc<Frame> {
+        let (frame, visiting, unrolling) = self.memo_context(env);
+        let independent = (hir, frame, visiting, None);
+        let key = (hir, frame, visiting, Some(unrolling));
+        if let Some((cached, cut)) = self
+            .frames
+            .get(&independent)
+            .or_else(|| self.frames.get(&key))
+        {
+            self.cut_loops.extend(cut);
+            return cached.clone();
+        }
+        let outer_cut = std::mem::take(&mut self.cut_loops);
+        let frame = self.call_frame(callee, function, args, env);
+        let cut = std::mem::replace(&mut self.cut_loops, outer_cut);
+        self.cut_loops.extend(&cut);
+        let key = if cut.is_empty() { independent } else { key };
+        self.frames.insert(key, (frame.clone(), cut));
+        frame
+    }
+
+    /// The value of a projection (`first`, `rest`) on a base: resolved through the base's
+    /// fields when they're known, otherwise extending every path the base may hold,
+    /// structurally only when the base is a single parameter path.
+    fn project(&mut self, value: &mut Value, child: HirId, env: &Env, depth: usize, name: &str) {
+        let base = self.value_of(child, env, depth.saturating_sub(1));
+        if let Some(field) = base.fields.get(name) {
+            *value = field.clone();
+            return;
+        }
+        let distinct: HashSet<(SymbolId, Vec<String>)> = base
+            .taint
+            .iter()
+            .map(|entry| (entry.parameter, entry.path.clone()))
+            .collect();
+        let precise = base.pure && distinct.len() <= 1;
+        let name = viewed_name(name, base.view, false);
+        for entry in &base.taint {
+            // Extending the path is only sound when the base is a single precise projection
+            // chain: projecting an impure value (a constructed container, a merged aggregate)
+            // would invent a path segment that a binding elsewhere could then appear to cover.
+            // Keeping the base path is conservative — it can only over-report.
+            let mut path = entry.path.clone();
+            if precise {
+                path.push(name.clone());
+            }
+            value.taint.insert(Entry {
+                parameter: entry.parameter,
+                path,
+                structural: entry.structural && precise,
+                loop_root: entry.loop_root.clone(),
+            });
+        }
+        value.unknown = base.unknown;
+        value.pure = precise;
+        value.view = base.view;
+    }
+
+    /// Reads a value as the type that `unchecked_cast` gives it. It's the same value, but its fields
+    /// are read by the names of that type, which can be laid out differently.
+    fn view_as(&self, value: &mut Value, cast: HirId, inner: HirId) {
+        let (Some(ty), Some(_)) = (self.db.hir_type(cast), self.db.hir_type(inner)) else {
+            value.fields.clear();
+            value.pure = false;
+            return;
+        };
+        if !cast_reinterprets(self.db, cast, inner) {
+            return;
+        }
+        value.fields.clear();
+        value.view = layout_key(self.db, ty, EXIT_DEPTH, &mut 0).map(|key| {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            key.hash(&mut hasher);
+            hasher.finish()
+        });
+        value.pure &= value.view.is_some();
+    }
+
+    fn value_of_inner(&mut self, hir: HirId, env: &Env, depth: usize) -> Value {
+        let mut value = Value::default();
+        match self.db.hir(hir) {
+            Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                Symbol::Parameter(_) => {
+                    if let Some(passed) = lookup(env, *symbol) {
+                        value = passed.clone();
+                    } else if self.sources.contains(symbol) {
+                        value.taint.insert(Entry {
+                            parameter: *symbol,
+                            path: Vec::new(),
+                            structural: true,
+                            loop_root: Vec::new(),
+                        });
+                        value.pure = true;
+                    }
+                }
+                Symbol::Binding(binding) => value = self.value_of(binding.value.hir, env, depth),
+                Symbol::Constant(constant) => value = self.value_of(constant.value.hir, env, depth),
+                _ => {}
+            },
+            Hir::FieldAccess(access) => {
+                let base = self.value_of(access.value, env, depth.saturating_sub(1));
+                let name = match &access.kind {
+                    FieldKind::Path(_) => access.name.as_str(),
+                    FieldKind::Length => "length",
+                };
+                // A field resolved through the base's constructor is followed to what it holds;
+                // anything else extends every path the base may hold.
+                if let FieldKind::Path(_) = &access.kind
+                    && let Some(field) = base.fields.get(name)
+                {
+                    value = field.clone();
+                } else {
+                    let structural = matches!(&access.kind, FieldKind::Path(_));
+                    // A projection extends the path precisely only when the base is a single
+                    // parameter path (possibly through constructors whose fields resolved).
+                    // Anything else — a merged aggregate, a call result, a constructed list —
+                    // may hold several different values, so the projection can't be attributed
+                    // to a single path: non-structural.
+                    let distinct: HashSet<(SymbolId, Vec<String>)> = base
+                        .taint
+                        .iter()
+                        .map(|entry| (entry.parameter, entry.path.clone()))
+                        .collect();
+                    let precise = base.pure && distinct.len() <= 1;
+                    let is_struct = self
+                        .db
+                        .hir_type(access.value)
+                        .is_none_or(|ty| may_be_struct(self.db, ty));
+                    let name = viewed_name(name, base.view, is_struct);
+                    // What's inside of a pair is still read by the layout
+                    if !is_struct {
+                        value.view = base.view;
+                    }
+                    for entry in &base.taint {
+                        // Extending the path is only sound for a single precise projection
+                        // chain (see `project`); anything else keeps the base path, which can
+                        // only over-report.
+                        let mut path = entry.path.clone();
+                        if precise {
+                            path.push(name.clone());
+                        }
+                        value.taint.insert(Entry {
+                            parameter: entry.parameter,
+                            path,
+                            structural: structural && entry.structural && precise,
+                            loop_root: entry.loop_root.clone(),
+                        });
+                    }
+                    value.unknown = base.unknown;
+                    value.pure = precise && structural;
+                }
+            }
+            Hir::Struct(initializer) => {
+                for field in &initializer.fields {
+                    let field_value = self.value_of(field.value, env, depth.saturating_sub(1));
+                    value.taint.extend(field_value.taint.iter().cloned());
+                    value.unknown |= field_value.unknown;
+                    if depth > 0 {
+                        value.fields.insert(field.name.clone(), field_value);
+                    }
+                }
+                if let Some(tail) = &initializer.tail {
+                    let tail_value = self.value_of(tail.value, env, depth.saturating_sub(1));
+                    value.taint.extend(tail_value.taint.iter().cloned());
+                    value.unknown |= tail_value.unknown;
+                }
+            }
+            Hir::Pair(first, rest) => {
+                let first_value = self.value_of(*first, env, depth.saturating_sub(1));
+                let rest_value = self.value_of(*rest, env, depth.saturating_sub(1));
+                value.taint.extend(first_value.taint.iter().cloned());
+                value.taint.extend(rest_value.taint.iter().cloned());
+                value.unknown |= first_value.unknown || rest_value.unknown;
+                if depth > 0 {
+                    value.fields.insert("first".to_string(), first_value);
+                    value.fields.insert("rest".to_string(), rest_value);
+                }
+            }
+            Hir::List(list) => {
+                for &item in &list.items {
+                    let item_value = self.value_of(item, env, FIELDS_DEPTH);
+                    value.taint.extend(item_value.taint.iter().cloned());
+                    value.unknown |= item_value.unknown;
+                }
+            }
+            // The branches' values derive from the solution, but which branch is taken depends
+            // on the condition, so the derivation isn't structural (see the module docs).
+            Hir::If(_, then, else_, _) => {
+                let then_value = self.value_of(*then, env, depth.saturating_sub(1));
+                value.taint = derived(then_value.taint);
+                value.unknown = then_value.unknown;
+                let else_value = self.value_of(*else_, env, depth.saturating_sub(1));
+                value.taint.extend(derived(else_value.taint));
+                value.unknown |= else_value.unknown;
+            }
+            Hir::Block(block) => {
+                value = self.block_value(block, env, depth);
+            }
+            Hir::FunctionCall(call) => {
+                if let Some((symbol, function, mut callee_env)) =
+                    self.visible_callee(call.function, env, CALLEE_DEPTH)
+                {
+                    // The standard library's `tree_hash` is a structural hash: it binds the
+                    // whole value, so the flows keep their structural flag instead of being
+                    // walked through its body. A user function that shadows the name isn't one.
+                    let structural_hash = function
+                        .name
+                        .as_ref()
+                        .is_some_and(|name| name.text() == "tree_hash")
+                        && self
+                            .db
+                            .hir_srcloc(function.body)
+                            .is_some_and(|srcloc| matches!(srcloc.source.kind, SourceKind::Std(_)));
+                    // The arguments are evaluated before the callee is marked as being walked,
+                    // so a nested call to the same function in an argument isn't cut as
+                    // recursive; only a call from inside the body is.
+                    let frame = self.value_frame(hir, symbol, &function, &call.args, env);
+                    if is_unchecked_cast(self.db, &function) {
+                        for &arg in &call.args {
+                            value = self.value_of(arg, env, depth);
+                            self.view_as(&mut value, hir, arg);
+                        }
+                    } else if structural_hash {
+                        for &arg in &call.args {
+                            let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                            value.taint.extend(arg_value.taint.iter().cloned());
+                            value.unknown |= arg_value.unknown;
+                        }
+                    } else if self.visiting.insert(symbol) {
+                        // The callee's body runs in the environment its expression was written
+                        // in (a lambda passed as an argument captures its definition site),
+                        // plus the frame mapping its parameters to the arguments.
+                        callee_env.push(frame);
+                        let body = self.value_of(function.body, &callee_env, depth);
+                        value.taint = body.taint;
+                        value.unknown = body.unknown;
+                        // The result is exactly what the body constructs, so its resolved
+                        // fields and its purity carry over: a call that returns a parameter
+                        // unchanged keeps the parameter's path.
+                        value.pure = body.pure;
+                        value.view = body.view;
+                        if depth > 0 {
+                            value.fields = body.fields;
+                        }
+                        self.visiting.remove(&symbol);
+                        self.cut_loops.remove(&symbol);
+                    } else {
+                        // A recursive call, cut where the function is already being walked. Fail
+                        // closed: the result derives from the arguments, non-structurally, and is
+                        // unknown — deeper iterations aren't examined (see the module docs).
+                        for &arg in &call.args {
+                            let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                            value.taint.extend(derived(arg_value.taint));
+                            value.unknown = true;
+                        }
+                        if function.kind == FunctionKind::Loop {
+                            self.cut_loops.insert(symbol);
+                            value
+                                .taint
+                                .extend(self.captured_by_loop(symbol, &function, env));
+                        }
+                    }
+                } else if let Hir::Reference(symbol) = self.db.hir(call.function)
+                    && let Symbol::Function(function) = self.db.symbol(*symbol)
+                    && function.kind == FunctionKind::External
+                {
+                    // An external (a builtin such as `sha256`) derives its result from its
+                    // arguments, non-structurally: the inputs can change while the result stays
+                    // the same (byte boundaries move under concatenation).
+                    for &arg in &call.args {
+                        let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                        value.taint.extend(derived(arg_value.taint));
+                        value.unknown |= arg_value.unknown;
+                    }
+                } else {
+                    // Any other callee — a function-typed parameter, an `if` result — is opaque:
+                    // the relayer chooses what it returns, so the result is unknown rather than
+                    // clean. It derives from the arguments and from the callee expression
+                    // itself, non-structurally — the callee may be a helper's parameter holding
+                    // an entrypoint parameter, or a lambda capturing solution data.
+                    for &arg in &call.args {
+                        let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                        value.taint.extend(derived(arg_value.taint));
+                    }
+                    let callee_value = self.value_of(call.function, env, FIELDS_DEPTH);
+                    value.taint.extend(derived(callee_value.taint));
+                    value.unknown = true;
+                }
+            }
+            // A function value: whatever it returns derives from its captures, which are read
+            // in the environment it was defined in. Its parameters are bound at the call site,
+            // so they read clean here; the result is unknown because the arguments aren't known.
+            Hir::Lambda(symbol) => {
+                if let Symbol::Function(function) = self.db.symbol(*symbol)
+                    && function.kind != FunctionKind::External
+                {
+                    let body = self.value_of(function.body, env, depth.saturating_sub(1));
+                    value.taint = derived(body.taint);
+                    value.unknown = true;
+                }
+            }
+            // A guard's value is a Bool that doesn't carry the checked value's data.
+            Hir::Guard(_) => {}
+            Hir::Const(expression) => {
+                value = self.value_of(expression.result.unwrap_or(expression.value), env, depth);
+            }
+            Hir::Cast(inner) => {
+                value = self.value_of(*inner, env, depth);
+                if cast_reinterprets(self.db, hir, *inner) {
+                    // The cast reinterprets the value's layout, so paths of field names into it
+                    // are meaningless and the resolved fields belong to the old layout:
+                    // attribute the flows to the whole parameter, non-structurally, and drop
+                    // the fields.
+                    value.taint = value
+                        .taint
+                        .into_iter()
+                        .map(|entry| Entry {
+                            parameter: entry.parameter,
+                            path: Vec::new(),
+                            structural: false,
+                            // The base path is meaningless after a reinterpreting cast; keep
+                            // the loop identity with an empty base, which fails closed.
+                            loop_root: entry
+                                .loop_root
+                                .iter()
+                                .map(|(symbol, _)| (*symbol, Vec::new()))
+                                .collect(),
+                        })
+                        .collect();
+                    value.fields.clear();
+                    value.pure = false;
+                    value.view = None;
+                }
+            }
+            // A coin id is a structural hash of its components: the parent and puzzle hash are
+            // fixed width, so the boundaries are fixed and changing any component changes the
+            // id — like `tree_hash`, it binds what it hashes.
+            Hir::CoinId(..) => {
+                for child in self.db.hir(hir).children() {
+                    let child_value = self.value_of(child, env, FIELDS_DEPTH);
+                    value.taint.extend(child_value.taint.iter().cloned());
+                    value.unknown |= child_value.unknown;
+                }
+            }
+            // `first` and `rest` are projections, like field accesses: they extend the path
+            // precisely when the base is a single parameter path. (Loop items are read with
+            // these operations, so without this a loop item would keep the whole list's path
+            // and a signature over the first item would appear to cover every item.)
+            Hir::Unary(UnaryOp::First, child) => {
+                self.project(&mut value, *child, env, depth, "first");
+            }
+            Hir::Unary(UnaryOp::Rest, child) => {
+                self.project(&mut value, *child, env, depth, "rest");
+            }
+            // Operations derive a new value from their operands: the inputs can change while the
+            // result stays the same, so the flows are non-structural.
+            node => {
+                for child in node.children() {
+                    let child_value = self.value_of(child, env, FIELDS_DEPTH);
+                    value.taint.extend(derived(child_value.taint));
+                    value.unknown |= child_value.unknown;
+                }
+            }
+        }
+        value
+    }
+
+    /// The solution data a loop's result holds that isn't passed to it: its recursive call only
+    /// passes on what's left of the list, while the body captures the rest, such as a fold's
+    /// initial value (`fold s = State { left: total }`) or what an iteration puts in the state
+    /// for the next one to use. Which iteration a value comes from isn't known, so it's
+    /// non-structural. What comes from the items is left out, since the list is passed on.
+    fn captured_by_loop(
+        &mut self,
+        symbol: SymbolId,
+        function: &FunctionSymbol,
+        env: &Env,
+    ) -> Taint {
+        if !self.unrolling.insert(symbol) {
+            return Taint::new();
+        }
+        let body = self.value_of(function.body, env, FIELDS_DEPTH);
+        self.unrolling.remove(&symbol);
+        derived(body.taint)
+            .into_iter()
+            .filter(|entry| entry.loop_root.iter().all(|(callee, _)| *callee != symbol))
+            .collect()
+    }
+
+    /// The value of a block: the union of its exit values — the values of its `return`
+    /// statements and its final body. Returns inside conditionals are conditional exits, so
+    /// their flows are non-structural: which exit is taken depends on the condition.
+    fn block_value(&mut self, block: &Block, env: &Env, depth: usize) -> Value {
+        let mut value = Value::default();
+        // Whether an earlier statement can return from the function: then the final body is
+        // only the result on the paths that didn't return, so its flows are conditional too.
+        let mut may_return = false;
+        for statement in block.reachable_statements() {
+            match statement {
+                Statement::Return(hir, _) => {
+                    let returned = self.value_of(*hir, env, depth);
+                    value.taint.extend(returned.taint.iter().cloned());
+                    value.unknown |= returned.unknown;
+                }
+                Statement::If(statement) => {
+                    let exits = self.exits_of(statement.then, env, depth);
+                    value.taint.extend(derived(exits.taint));
+                    value.unknown |= exits.unknown;
+                    may_return |= control_may_return(self.db, statement.then);
+                }
+                Statement::Control(statement) => {
+                    let exits = self.exits_of(statement.hir, env, depth);
+                    value.taint.extend(derived(exits.taint));
+                    value.unknown |= exits.unknown;
+                    may_return |= statement.may_return;
+                }
+                _ => {}
+            }
+        }
+        if let Some(body) = block.reachable_body() {
+            let body_value = self.value_of(body, env, depth);
+            if may_return {
+                value.taint.extend(derived(body_value.taint));
+            } else {
+                value.taint.extend(body_value.taint.iter().cloned());
+            }
+            value.unknown |= body_value.unknown;
+        }
+        value
+    }
+
+    /// The flows of every `return` reachable inside the node, looking through nested blocks and
+    /// `if` chains. All of them are conditional exits, so the caller marks them non-structural.
+    fn exits_of(&mut self, hir: HirId, env: &Env, depth: usize) -> Value {
+        let mut value = Value::default();
+        match self.db.hir(hir) {
+            Hir::Block(block) => {
+                for statement in block.reachable_statements() {
+                    match statement {
+                        Statement::Return(hir, _) => {
+                            let returned = self.value_of(*hir, env, depth.saturating_sub(1));
+                            value.taint.extend(returned.taint.iter().cloned());
+                            value.unknown |= returned.unknown;
+                        }
+                        Statement::If(statement) => {
+                            let exits = self.exits_of(statement.then, env, depth.saturating_sub(1));
+                            value.taint.extend(exits.taint.iter().cloned());
+                            value.unknown |= exits.unknown;
+                        }
+                        Statement::Control(statement) => {
+                            let exits = self.exits_of(statement.hir, env, depth.saturating_sub(1));
+                            value.taint.extend(exits.taint.iter().cloned());
+                            value.unknown |= exits.unknown;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Hir::If(_, then, else_, _) => {
+                for branch in [then, else_] {
+                    let exits = self.exits_of(*branch, env, depth.saturating_sub(1));
+                    value.taint.extend(exits.taint.iter().cloned());
+                    value.unknown |= exits.unknown;
+                }
+            }
+            _ => {}
+        }
+        value
+    }
+
+    /// Walks the structure of the output conditions, recording the taint of every struct field
+    /// in output position and following calls, bindings and field accesses to the conditions
+    /// they build. `region` is the branch region the node is constructed in; `structure` is
+    /// false once the walk is looking inside more than is output (the fallback that walks a
+    /// whole base), whose candidates are uses only, never bindings.
+    /// Walk every value a expression can `return` from the function: the values of `return`
+    /// statements in any block inside it, looking through if-expressions and casts. Used for
+    /// returns hidden inside a let or expression statement, whose value the output walk would
+    /// otherwise never see. Anything that can't be followed is walked whole, uses only.
+    fn walk_output(&mut self, hir: HirId, env: &Env, region: usize, structure: bool) {
+        let shape = self.shape.clone();
+        let in_cast = self.in_cast;
+        rue_types::grow_stack(|| self.walk_output_inner(hir, env, region, structure));
+        self.in_cast = in_cast;
+        self.read_as.clear();
+        self.shape = shape;
+    }
+
+    /// Walk a node that has the same value as the one it's reached from, which is read as the types.
+    fn walk_same(
+        &mut self,
+        read_as: &[ReadAs],
+        hir: HirId,
+        env: &Env,
+        region: usize,
+        structure: bool,
+    ) {
+        self.read_as = read_as.to_vec();
+        self.walk_output(hir, env, region, structure);
+    }
+
+    /// Remembers that the value being walked has the type. If it's read as another one, that's a
+    /// cast, whether or not there's a node for it.
+    fn see_type(&mut self, read_as: &mut Vec<ReadAs>, ty: TypeId) {
+        let ty = resolved_type(self.db, ty);
+        if read_as.iter().any(|outer| {
+            outer.path.is_empty() && outer.from.is_empty() && self.is_same_type(outer.ty, ty)
+        }) {
+            return;
+        }
+        let elements = self.elements;
+        let hides_struct = *self
+            .hides_struct
+            .entry(ty)
+            .or_insert_with(|| hides_struct(self.db, ty, elements));
+        if hides_struct {
+            for outer in read_as.iter().filter(|outer| outer.from.is_empty()) {
+                self.casts.insert((outer.ty, outer.path.clone(), ty));
+                self.in_cast = true;
+            }
+        }
+        read_as.push(ReadAs {
+            ty,
+            path: Vec::new(),
+            from: Vec::new(),
+        });
+    }
+
+    /// What a part of a value is read as, given what the value is: the same part of each type. It's
+    /// only needed if the value's own type doesn't say what's in it, such as a list of a generic
+    /// function's `T`, since the types are compared as a whole otherwise. If only a part of the value
+    /// is read as the type, such as the rest of a list, they weren't compared.
+    fn read_part(
+        &mut self,
+        read_as: &[ReadAs],
+        ty: Option<TypeId>,
+        path: &[TypePath],
+    ) -> Vec<ReadAs> {
+        if read_as.is_empty() {
+            return Vec::new();
+        }
+        let elements = self.elements;
+        let opaque = self.in_cast
+            && ty.is_none_or(|ty| {
+                *self
+                    .opaque
+                    .entry(ty)
+                    .or_insert_with(|| is_opaque(self.db, ty, elements))
+            });
+        let own = ty.map(|ty| resolved_type(self.db, ty));
+        // What a recursive function adds to a list may come after what the calls inside of it add
+        let any_cell = !self.visiting.is_empty();
+        let mut parts = Vec::new();
+        'types: for outer in read_as {
+            // The parts were already checked to be the ones that the value's own type has
+            if outer.from.is_empty()
+                && (outer.path.is_empty()
+                    && own.is_some_and(|own| self.is_same_type(outer.ty, own))
+                    || !path.is_empty() && !opaque)
+            {
+                continue;
+            }
+            let mut part = outer.clone();
+            let mut from = outer.from.iter().copied().peekable();
+            let mut path = path;
+            while let Some((&step, rest)) = path.split_first() {
+                if any_cell && step == TypePath::First {
+                    while from.next_if_eq(&TypePath::Rest).is_some() {}
+                }
+                match from.next() {
+                    Some(read) if read != step => continue 'types,
+                    Some(_) => path = rest,
+                    None => break,
+                }
+            }
+            part.from = from.collect();
+            for &step in path {
+                // The rest of a long list has the same type as the list
+                let is_long = part.path.len() >= SPINE_DEPTH
+                    && part.path[part.path.len() - SPINE_DEPTH..]
+                        .iter()
+                        .all(|&step| step == TypePath::Rest);
+                if step == TypePath::First || !is_long {
+                    part.path.push(step);
+                }
+            }
+            parts.push(part);
+        }
+        parts
+    }
+
+    /// What a value is read as, given what one of its fields is. The length of a value isn't a part
+    /// of it.
+    fn read_whole(read_as: &[ReadAs], field: &FieldKind) -> Vec<ReadAs> {
+        let FieldKind::Path(path) = field else {
+            return Vec::new();
+        };
+        read_as
+            .iter()
+            .map(|part| {
+                let mut whole = part.clone();
+                whole.from.splice(0..0, path.iter().copied());
+                whole
+            })
+            .collect()
+    }
+
+    /// Whether the types are the same, however many times they were allocated (see `same_type`).
+    fn is_same_type(&mut self, a: TypeId, b: TypeId) -> bool {
+        a == b
+            || *self
+                .same_types
+                .entry((a, b))
+                .or_insert_with(|| same_type(self.db, a, b))
+    }
+
+    /// Walk a node in an output position of its own.
+    fn walk_as(&mut self, shape: Rc<Shape>, hir: HirId, env: &Env, region: usize, structure: bool) {
+        let saved_item = self.in_list_item;
+        let mut structure = structure;
+        let shape = match &*shape {
+            Shape::Item => {
+                self.in_list_item = true;
+                Rc::new(Shape::Unknown)
+            }
+            // What's read as an atom isn't a condition either, whatever is cast to it
+            Shape::Data | Shape::Atom | Shape::Nil => {
+                structure = false;
+                Rc::new(Shape::Unknown)
+            }
+            _ => shape,
+        };
+        let saved = std::mem::replace(&mut self.shape, shape);
+        self.walk_output(hir, env, region, structure);
+        self.shape = saved;
+        self.in_list_item = saved_item;
+    }
+
+    fn walk_output_inner(&mut self, hir: HirId, env: &Env, region: usize, structure: bool) {
+        // Only kept through the bindings between a field access and the call it reads
+        let cut_field = self.cut_field.take();
+        let mut read_as = std::mem::take(&mut self.read_as);
+        if let Some(ty) = self.db.hir_type(hir) {
+            self.see_type(&mut read_as, ty);
+        }
+        self.steps += 1;
+        if self.steps > STEP_BUDGET {
+            self.budget_exceeded = true;
+            return;
+        }
+        // Remember the most recent user-code node, so a finding whose own node is synthesized
+        // (a `for` loop's recursive call) is reported where the user wrote the code, not where
+        // a standard-library body happened to be walked last.
+        if let Some(srcloc) = self.db.hir_srcloc(hir)
+            && matches!(srcloc.source.kind, SourceKind::File(_))
+        {
+            self.last_srcloc = Some(srcloc.clone());
+        }
+        // Position, not syntax: a list or pair reached in item position is data on chain — an
+        // item that is itself a list or pair is read as a condition whose opcode is its first
+        // element — however it was written (a call result, an if branch, a let binding, a
+        // union-typed parameter). The whole subtree is walked without output structure.
+        let structure = structure
+            && !(self.in_list_item
+                && (matches!(self.db.hir(hir), Hir::List(_) | Hir::Pair(..))
+                    || is_list_typed(self.db, hir)));
+        match self.db.hir(hir) {
+            Hir::List(list) => {
+                let list_type = self.db.hir_type(hir);
+                // What the list is output as, which is a tuple or a struct if it's cast to one
+                let mut output = self.shape.clone();
+                for (index, &item) in list.items.iter().enumerate() {
+                    // An item that is a pair with an atom first is a condition whose opcode
+                    // is that atom — a `(1, AggSigMe { .. })` item outputs as a Remark whose
+                    // memo holds the signature, which signs nothing. Its rest is arguments,
+                    // data rather than conditions, so nothing inside it binds. The same
+                    // holds for an item that is itself a list: on chain a nested list element
+                    // is read as a condition whose opcode is its first element, so a
+                    // signature wrapped in one signs nothing either. The last item of a list
+                    // that does not end in nil is the spread value instead: its elements are
+                    // spliced into this list as items of their own, so it stays output
+                    // structure whatever it is — a spread reference to a signed list keeps
+                    // its signatures binding, and a spread list's own items are checked when
+                    // it is walked.
+                    let spread = !list.nil_terminated && index + 1 == list.items.len();
+                    let item_structure = structure
+                        && (spread
+                            || (!pair_opens_with_atom(self.db, item)
+                                && !is_list_node(self.db, item)
+                                && !is_list_typed(self.db, item)));
+                    let saved = self.in_list_item;
+                    // A spread value is the list's tail, not an item: its own elements are
+                    // items and are marked when it is walked.
+                    self.in_list_item = !spread;
+                    let (part, rest) = match &*output {
+                        Shape::Pair(first, rest) => (first.clone(), rest.clone()),
+                        Shape::Struct(_) => (Rc::new(Shape::Data), output.clone()),
+                        _ => (Rc::new(Shape::Unknown), Rc::new(Shape::List)),
+                    };
+                    let shape = match (&*output, &*part) {
+                        (Shape::Pair(..) | Shape::Struct(_), _) if spread => output,
+                        _ if spread => Rc::new(Shape::List),
+                        (_, Shape::Data | Shape::Atom | Shape::Nil) => Rc::new(Shape::Data),
+                        _ => Rc::new(Shape::Unknown),
+                    };
+                    output = rest;
+                    let mut path = vec![TypePath::Rest; index];
+                    path.extend((!spread).then_some(TypePath::First));
+                    self.read_as = self.read_part(&read_as, list_type, &path);
+                    let positions = self.positions.len();
+                    if spread {
+                        self.positions
+                            .extend(std::iter::repeat_n(Position::Rest, index));
+                    }
+                    self.walk_as(shape, item, env, region, item_structure);
+                    self.positions.truncate(positions);
+                    self.in_list_item = saved;
+                }
+            }
+            Hir::Pair(first, rest) => {
+                // A list item that is a pair whose first element is an atom is a condition
+                // written with its opcode inline: the rest is the condition's arguments —
+                // data, not conditions — so a signature inside the rest signs nothing and
+                // binds nothing. Reached through bindings, calls, if-expressions and casts,
+                // this catches what the syntactic check in the `List` arm cannot see. Outside
+                // a list item the rule does not apply: an entrypoint returning a tuple keeps
+                // its conditions in the tuple's rest, and the lint's model treats conditions
+                // nested anywhere in the return type as output (see `condition_elements`).
+                let rest_structure = structure && !(self.in_list_item && is_atom(self.db, *first));
+                // A cons cell — a pair whose type is a list — holds list items in its first
+                // element and its rest, so the rule above applies inside both. List literals
+                // lower as cons chains as often as as `List` nodes, and synthesized cons
+                // cells often carry no type of their own, so the mark propagates down the
+                // chain rather than being re-derived at each cell.
+                let saved = self.in_list_item;
+                let unknown = Rc::new(Shape::Unknown);
+                let shape = match &*self.shape {
+                    Shape::Either(pair, _) => pair.clone(),
+                    _ => self.shape.clone(),
+                };
+                // A pair cast to a struct: the fields can't be told apart here
+                let structure = structure && !matches!(&*shape, Shape::Struct(_));
+                let rest_structure = rest_structure && structure;
+                let (cons, first_shape, rest_shape) = match &*shape {
+                    Shape::List => (true, unknown, Rc::new(Shape::List)),
+                    Shape::Pair(first, rest) => (false, first.clone(), rest.clone()),
+                    // A struct output through a cast, or a position whose shape isn't known
+                    _ if is_list_typed(self.db, hir) => (true, unknown, Rc::new(Shape::List)),
+                    _ => (false, unknown.clone(), unknown),
+                };
+                if cons {
+                    // The first element of a cons cell is an item; the rest is still the
+                    // list, and marks its own first element when it is walked.
+                    self.in_list_item = true;
+                }
+                let ty = self.db.hir_type(hir);
+                self.read_as = self.read_part(&read_as, ty, &[TypePath::First]);
+                self.positions.push(Position::Field("first".to_string()));
+                self.walk_as(first_shape, *first, env, region, structure);
+                self.positions.pop();
+                self.in_list_item = saved;
+                self.read_as = self.read_part(&read_as, ty, &[TypePath::Rest]);
+                self.positions.push(Position::Rest);
+                self.walk_as(rest_shape, *rest, env, region, rest_structure);
+                self.positions.pop();
+                self.in_list_item = saved;
+            }
+            Hir::Struct(initializer) => {
+                let paths = field_paths(self.db, initializer.ty);
+                for field in &initializer.fields {
+                    let field_value = self.value_of(field.value, env, FIELDS_DEPTH);
+                    if !field_value.taint.is_empty() || field_value.unknown {
+                        self.candidates.push(Candidate {
+                            hir,
+                            field: field.name.clone(),
+                            field_hir: field.value,
+                            taint: field_value.taint,
+                            unknown: field_value.unknown,
+                            in_cast: self.in_cast,
+                            region,
+                            structure,
+                            from_cut: self.in_cut_args,
+                            via_arg: self.in_arg_walk,
+                            projections: self.projections.clone(),
+                            positions: self.positions.clone(),
+                            cut_stack: self.cut_stack.clone(),
+                            enclosing: self.enclosing.clone(),
+                            fallback_srcloc: self.fallback_srcloc(hir),
+                        });
+                    }
+                    // Looked inside for conditions of its own: a struct that isn't a condition
+                    // (a `Morph`, or a returned struct holding a conditions field) can hold
+                    // conditions in its fields. The struct itself encloses them, so a condition
+                    // nested inside a condition's fields is data and binds nothing.
+                    self.enclosing.push((hir, self.in_list_item));
+                    let saved = self.in_list_item;
+                    let path = paths.get(&field.name);
+                    let shape = match &*self.shape {
+                        // A struct output as a list lays its fields out as the list's items, and a
+                        // last field that isn't nil-terminated as the rest of the list. In a tree,
+                        // a field can also be only a part of an item, such as the memo of a Remark.
+                        Shape::List | Shape::Unknown if !path.is_some_and(|path| is_cell(path)) => {
+                            Rc::new(Shape::Data)
+                        }
+                        Shape::List
+                            if path.and_then(|path| path.last()) == Some(&TypePath::First) =>
+                        {
+                            self.in_list_item = true;
+                            Rc::new(Shape::Unknown)
+                        }
+                        Shape::List => Rc::new(Shape::List),
+                        // A union of a list and a struct: a struct with other fields may be
+                        // cast to the list
+                        Shape::Either(_, fields)
+                            if !fields.keys().any(|(_, name)| *name == field.name) =>
+                        {
+                            Rc::new(Shape::Data)
+                        }
+                        Shape::Struct(fields) | Shape::Either(_, fields) => path.map_or_else(
+                            || Rc::new(Shape::Data),
+                            |path| slot_shape(fields, path, &field.name),
+                        ),
+                        // A struct cast to a pair, laid out as something else
+                        Shape::Pair(..) => Rc::new(Shape::Data),
+                        _ => Rc::new(Shape::Unknown),
+                    };
+                    if let Some(path) = path {
+                        let ty = Some(initializer.ty);
+                        self.read_as = self.read_part(&read_as, ty, path);
+                    }
+                    self.positions.push(Position::Field(field.name.clone()));
+                    self.walk_as(shape, field.value, env, region, structure);
+                    self.positions.pop();
+                    self.in_list_item = saved;
+                    self.enclosing.pop();
+                }
+                if let Some(tail) = &initializer.tail {
+                    let tail_value = self.value_of(tail.value, env, FIELDS_DEPTH);
+                    if !tail_value.taint.is_empty() || tail_value.unknown {
+                        self.candidates.push(Candidate {
+                            hir,
+                            field: "(spread)".to_string(),
+                            field_hir: tail.value,
+                            taint: tail_value.taint,
+                            unknown: tail_value.unknown,
+                            in_cast: self.in_cast,
+                            region,
+                            structure,
+                            from_cut: self.in_cut_args,
+                            via_arg: self.in_arg_walk,
+                            projections: self.projections.clone(),
+                            positions: self.positions.clone(),
+                            cut_stack: self.cut_stack.clone(),
+                            enclosing: self.enclosing.clone(),
+                            fallback_srcloc: self.fallback_srcloc(hir),
+                        });
+                    }
+                    self.enclosing.push((hir, self.in_list_item));
+                    // Only a list has a tail, which is what comes after each of the fields
+                    let path = vec![TypePath::Rest; initializer.fields.len()];
+                    let tail_as = self.read_part(&read_as, Some(initializer.ty), &path);
+                    let written = initializer.fields.iter().map(|field| field.name.clone());
+                    self.positions.push(Position::Tail(written.collect()));
+                    self.walk_same(&tail_as, tail.value, env, region, structure);
+                    self.positions.pop();
+                    self.enclosing.pop();
+                }
+            }
+            Hir::FieldAccess(access) => {
+                // A field of a constructor or binding is followed to the field's value; anything
+                // else is walked whole, which can only look inside more than is output, so what
+                // it finds are uses only, never bindings.
+                match self.resolve_field(access.value, &access.name) {
+                    Some(field) => self.walk_same(&read_as, field, env, region, structure),
+                    None => match self.call_result_field(access.value, &access.name, env) {
+                        // A field of a call's result: walk just that field of the struct the
+                        // callee returns, in the callee's environment, so a signature or an
+                        // assertion inside the helper still binds.
+                        Some((fields, callee_env, symbol)) => {
+                            if self.visiting.insert(symbol) {
+                                // The callee's return paths are walked in a body region of
+                                // their own, pushed on the body stack like a direct call's
+                                // body: a recursive cut inside them scopes its exit check to
+                                // this region instead of falling back to the cut's own region.
+                                // The region is transparent, so bindings attribute to the
+                                // field access exactly as if the paths were walked in it.
+                                let body_region = self.child_region(region, None, false, false);
+                                self.regions[body_region].transparent = true;
+                                self.body_stack.push((symbol, body_region));
+                                self.loop_fields.push((symbol, access.name.clone()));
+                                let field = Position::Field(access.name.clone());
+                                self.enter_loop(symbol, body_region, Some(field));
+                                if fields.len() == 1 {
+                                    self.walk_same(
+                                        &read_as,
+                                        fields[0],
+                                        &callee_env,
+                                        body_region,
+                                        structure,
+                                    );
+                                } else {
+                                    // Several return paths (early returns, an if-expression
+                                    // body): walk each in a sibling region, so a signature on
+                                    // one path doesn't cover the others — the group's must-set
+                                    // is the intersection, so a use after the call is covered
+                                    // only when every path binds it.
+                                    let group = self.regions.len();
+                                    for field in fields {
+                                        let raising = always_raises(self.db, field, EXIT_DEPTH);
+                                        let path_region = self.child_region(
+                                            body_region,
+                                            Some(group),
+                                            false,
+                                            raising,
+                                        );
+                                        self.walk_same(
+                                            &read_as,
+                                            field,
+                                            &callee_env,
+                                            path_region,
+                                            structure,
+                                        );
+                                    }
+                                }
+                                self.exit_loop(symbol);
+                                self.loop_fields.pop();
+                                self.body_stack.pop();
+                                self.visiting.remove(&symbol);
+                            } else {
+                                self.walk_output(access.value, env, region, false);
+                            }
+                        }
+                        None => {
+                            // A field of a parameter (`ps.first`): the parameter holds the
+                            // argument it was called with, so follow the argument's field
+                            // precisely, keeping the structure flag — a signature inside an
+                            // argument still binds. Anything unresolvable falls back to walking
+                            // the base whole, uses only.
+                            if !self.walk_param_field(
+                                &read_as,
+                                access.value,
+                                (&access.name, &access.kind),
+                                env,
+                                region,
+                                structure,
+                                CALLEE_DEPTH,
+                            ) {
+                                // What a field of what's read is read from isn't output itself
+                                let mut whole = match &cut_field {
+                                    Some(outer) => outer.whole.clone(),
+                                    None => structure.then(Vec::new),
+                                };
+                                if let Some(names) = &mut whole {
+                                    names.push(access.name.clone());
+                                }
+                                self.cut_field = Some(CutField {
+                                    name: access.name.clone(),
+                                    is_elsewhere: false,
+                                    whole,
+                                });
+                                let whole = Self::read_whole(&read_as, &access.kind);
+                                self.walk_same(&whole, access.value, env, region, false);
+                                self.cut_field = None;
+                            }
+                        }
+                    },
+                }
+            }
+            Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                Symbol::Binding(binding) => {
+                    let saved = self.in_binding_value;
+                    self.in_binding_value = true;
+                    self.cut_field = cut_field;
+                    self.see_type(&mut read_as, binding.value.ty);
+                    self.walk_same(&read_as, binding.value.hir, env, region, structure);
+                    self.in_binding_value = saved;
+                }
+                Symbol::Constant(constant) => {
+                    self.walk_same(&read_as, constant.value.hir, env, region, structure);
+                }
+                Symbol::Parameter(parameter) => {
+                    self.see_type(&mut read_as, parameter.ty);
+                    // A parameter in output position holds the arguments it was called with:
+                    // walk them in the caller's context, so conditions passed to a helper as
+                    // an argument are examined. The callee is removed from `visiting` while
+                    // its arguments are walked: a call in an argument is evaluated before the
+                    // call, not inside the body, so it isn't recursion.
+                    // Only a reference in true output position counts as evidence that the
+                    // callee outputs the parameter: not inside a condition's fields, which
+                    // are data — a signature that only ever lands in a Remark memo signs
+                    // nothing.
+                    if structure && !self.in_list_item && self.enclosing.is_empty() {
+                        self.referenced_params[region].insert(*symbol);
+                    }
+                    if let Some((args, frame)) = lookup_arg(env, *symbol) {
+                        let visiting =
+                            std::mem::replace(&mut self.visiting, frame.visiting.clone());
+                        let saved = self.in_arg_walk;
+                        self.in_arg_walk = true;
+                        for arg in args {
+                            self.walk_same(&read_as, arg, &frame.caller, region, structure);
+                        }
+                        self.in_arg_walk = saved;
+                        self.visiting = visiting;
+                    }
+                    // Otherwise it's a value passed through from the solution, which the
+                    // `passthrough_conditions` lint covers (roadmap 1.4).
+                }
+                _ => {}
+            },
+            Hir::Cast(inner) => {
+                self.cut_field = cut_field;
+                let positions = self.positions.len();
+                // A field can have the same name in another layout, but it's another part
+                if cast_reinterprets(self.db, hir, *inner) {
+                    self.positions.push(Position::Elsewhere);
+                    if let Some(field) = &mut self.cut_field {
+                        field.whole = None;
+                        field.is_elsewhere = true;
+                    }
+                }
+                self.walk_same(&read_as, *inner, env, region, structure);
+                self.positions.truncate(positions);
+            }
+            Hir::If(_, then, else_, _) => {
+                // The branches are sibling regions: a binding in one doesn't hold on the other's
+                // paths, so their must-sets are intersected (see the module docs). A branch that
+                // always raises fails the spend, so it doesn't dilute the intersection.
+                let group = self.regions.len();
+                let then_region = self.child_region(
+                    region,
+                    Some(group),
+                    false,
+                    always_raises(self.db, *then, EXIT_DEPTH),
+                );
+                let else_region = self.child_region(
+                    region,
+                    Some(group),
+                    false,
+                    always_raises(self.db, *else_, EXIT_DEPTH),
+                );
+                if self.regions[region].loop_body {
+                    // The loop body's own `if` — the compiler-generated nil check that drives
+                    // the iteration. One branch recurses into the loop, the other is the base
+                    // case, which executes exactly once at the end on every run: a signature in
+                    // it (a tail appended after a spread loop, say) is in the output on every
+                    // path, so it covers uses in the iterating branch too. Tag the base case so
+                    // `must_of` adds its bindings to the loop body's must-set.
+                    let own = self
+                        .loop_bodies
+                        .last()
+                        .filter(|body| body.region == region)
+                        .map(|body| body.symbol);
+                    let saved = std::mem::take(&mut self.cut_fired);
+                    let saved_conditional = self.cut_conditional;
+                    self.cut_conditional = false;
+                    self.walk_same(&read_as, *then, env, then_region, structure);
+                    let mut then_cut = std::mem::take(&mut self.cut_fired);
+                    let then_fired = own.is_some_and(|own| then_cut.remove(&own));
+                    let then_conditional = self.cut_conditional;
+                    self.cut_conditional = false;
+                    self.walk_same(&read_as, *else_, env, else_region, structure);
+                    let mut else_cut = std::mem::replace(&mut self.cut_fired, saved);
+                    let else_fired = own.is_some_and(|own| else_cut.remove(&own));
+                    let else_conditional = self.cut_conditional;
+                    self.cut_fired.extend(then_cut);
+                    self.cut_fired.extend(else_cut);
+                    self.cut_conditional =
+                        saved_conditional || then_conditional || else_conditional;
+                    if then_fired != else_fired {
+                        // The branch that did not cut is the base case. Its bindings hold on
+                        // every path through the loop only when the recursing branch outputs
+                        // the recursive result unconditionally — a cut reached directly in
+                        // output structure (a map loop's spread). A cut reached through a
+                        // binding's value (a fold's accumulator) reaches the output only on
+                        // the paths that reference the binding, so the base case's bindings
+                        // must not be extended into the loop body's must-set. A fold with a filter
+                        // outputs the recursive result as it is for the items that it skips, so
+                        // each path has to output it, or the fold can still drop it for the others.
+                        let (base, recursing, conditional) = if then_fired {
+                            (else_region, then_region, then_conditional)
+                        } else {
+                            (then_region, else_region, else_conditional)
+                        };
+                        let is_listed = self.loop_bodies.last().is_some_and(|body| {
+                            self.regions_reading(body, &[], None).contains(&recursing)
+                        });
+                        if !conditional && is_listed {
+                            self.regions[base].guaranteed_once = true;
+                            if let Some(body) = self.loop_bodies.last_mut() {
+                                body.is_map = true;
+                            }
+                        }
+                    }
+                } else {
+                    self.walk_same(&read_as, *then, env, then_region, structure);
+                    self.walk_same(&read_as, *else_, env, else_region, structure);
+                }
+            }
+            Hir::Block(block) => {
+                let statements = block.reachable_statements();
+                let mut current = region;
+                for (index, statement) in statements.iter().enumerate() {
+                    match statement {
+                        Statement::Return(hir, _) => {
+                            self.walk_same(&read_as, *hir, env, current, structure);
+                        }
+                        Statement::Raise(..) => {}
+                        Statement::If(statement) => {
+                            let raising = always_raises(self.db, statement.then, EXIT_DEPTH);
+                            if index + 1 < statements.len() || block.reachable_body().is_some() {
+                                // The branch and the rest of the block are the two ways through
+                                // the statement, so a binding holds on every path through
+                                // `current` only when it holds on both: they are sibling regions
+                                // of one group and their must-sets are intersected (see
+                                // `must_of`). A helper that signs on every return path — an
+                                // early `return` in the branch and the signature again in the
+                                // fall-through — covers uses after a direct call. A branch that
+                                // always raises fails the spend, so it doesn't dilute the
+                                // intersection.
+                                let group = self.regions.len();
+                                let then_region =
+                                    self.child_region(current, Some(group), false, raising);
+                                self.walk_same(
+                                    &read_as,
+                                    statement.then,
+                                    env,
+                                    then_region,
+                                    structure,
+                                );
+                                current = self.child_region(current, Some(group), false, false);
+                            } else {
+                                // No continuation: the branch may not execute, so its bindings
+                                // don't hold on every path through `current`.
+                                let then_region = self.child_region(current, None, true, raising);
+                                self.walk_same(
+                                    &read_as,
+                                    statement.then,
+                                    env,
+                                    then_region,
+                                    structure,
+                                );
+                            }
+                        }
+                        Statement::Control(statement) => {
+                            // The branches are walked as sibling regions by the `if` chain's own
+                            // arm; the rest of the block is reached only on the paths that fall
+                            // through, so it's a region of its own. When a branch may return,
+                            // the rest isn't reached on every path, so the region is optional —
+                            // its references don't hold on every path through the block.
+                            self.walk_same(&read_as, statement.hir, env, current, structure);
+                            if index + 1 < statements.len() || block.reachable_body().is_some() {
+                                current =
+                                    self.child_region(current, None, statement.may_return, false);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(body) = block.reachable_body() {
+                    self.walk_same(&read_as, body, env, current, structure);
+                }
+            }
+            Hir::Const(expression) => {
+                self.walk_same(
+                    &read_as,
+                    expression.result.unwrap_or(expression.value),
+                    env,
+                    region,
+                    structure,
+                );
+            }
+            Hir::Unary(op, child) => {
+                // A projection in output position — a loop item, a tuple field: walk the base
+                // so conditions read out of a list are examined. Through a loop parameter the
+                // base resolves to the argument in the caller's context, keeping the structure
+                // flag, so a signature inside the list still binds. Other operations (length,
+                // arithmetic) output a derived scalar, not their operand's structure, so their
+                // base is walked as uses only.
+                let base_structure = structure && matches!(op, UnaryOp::First | UnaryOp::Rest);
+                // The base of a projection is the list or tuple being decomposed, not an item:
+                // clear the item mark so a list reached here is walked as a list and its own
+                // elements are marked as items (a loop item is `first` of the loop parameter).
+                let saved = self.in_list_item;
+                if matches!(op, UnaryOp::First | UnaryOp::Rest) {
+                    self.in_list_item = false;
+                    // Only loops project this way in output position: the base is their list
+                    self.shape = Rc::new(Shape::List);
+                }
+                let projections = self.projections.len();
+                if let Hir::Reference(parameter) = self.db.hir(*child) {
+                    self.projections.push(*parameter);
+                }
+                self.walk_output(*child, env, region, base_structure);
+                self.projections.truncate(projections);
+                self.in_list_item = saved;
+            }
+            Hir::FunctionCall(call) => {
+                if let Some((symbol, function, mut callee_env)) =
+                    self.visible_callee(call.function, env, CALLEE_DEPTH)
+                {
+                    // The compiler's `spread` builtin, which a list spread before the last item
+                    // is compiled to (its body is synthesized, so it has no source location and
+                    // can't be named in user code): `spread(items, rest)` outputs the items'
+                    // elements followed by rest, so both arguments are output structure — walk
+                    // them at the call site rather than through the builtin's body, which
+                    // reaches its parameters through `first`/`rest` operations.
+                    let is_spread = function
+                        .name
+                        .as_ref()
+                        .is_some_and(|name| name.text() == "spread")
+                        && self.db.hir_srcloc(function.body).is_none();
+                    if is_spread {
+                        let positions = self.positions.len();
+                        for &arg in &call.args {
+                            self.read_as.clone_from(&read_as);
+                            self.walk_as(Rc::new(Shape::List), arg, env, region, structure);
+                            self.positions.push(Position::Elsewhere);
+                        }
+                        self.positions.truncate(positions);
+                        return;
+                    }
+                    // The arguments are evaluated before the callee is marked as being walked,
+                    // so a nested call to the same function in an argument isn't cut as
+                    // recursive; only a call from inside the body is.
+                    let frame = self.call_frame(symbol, &function, &call.args, env);
+                    if self.visiting.insert(symbol) {
+                        callee_env.push(frame);
+                        // A loop body may not execute, so its bindings don't hold on every path
+                        // through the call site. It's flagged as a loop body: its bindings
+                        // re-execute for every iteration, which the unexamined-recursion check
+                        // relies on.
+                        let body_region = if function.kind == FunctionKind::Loop {
+                            let id = self.child_region(region, None, true, false);
+                            self.regions[id].loop_body = true;
+                            self.regions[id].loop_symbol = Some(symbol);
+                            id
+                        } else {
+                            let id = self.child_region(region, None, false, false);
+                            self.regions[id].transparent = true;
+                            id
+                        };
+                        self.enter_loop(symbol, body_region, None);
+                        self.body_stack.push((symbol, body_region));
+                        let positions = self.positions.len();
+                        if is_unchecked_cast(self.db, &function) {
+                            self.positions.push(Position::Elsewhere);
+                        }
+                        self.walk_same(
+                            &read_as,
+                            function.body,
+                            &callee_env,
+                            body_region,
+                            structure,
+                        );
+                        self.positions.truncate(positions);
+                        self.body_stack.pop();
+                        self.exit_loop(symbol);
+                        self.visiting.remove(&symbol);
+                    } else {
+                        self.casts_lost |= self.in_cast && function.kind == FunctionKind::Loop;
+                        // Only one field of the loop's result was walked, but the result for the
+                        // rest of the list isn't read by the same field: what the body puts in
+                        // the others is output by the iteration before, so all of it is walked,
+                        // for uses only. There can be conditions in any of them, even if its
+                        // type doesn't say so: one can be cast to a tuple, to a struct that
+                        // isn't one, or to an `Int` (see `reads_of`).
+                        let walked = self.loop_fields.iter().rev();
+                        if walked
+                            .filter(|(callee, _)| *callee == symbol)
+                            .map(|(_, field)| field)
+                            .next()
+                            .is_some_and(|walked| {
+                                cut_field
+                                    .as_ref()
+                                    .is_none_or(|field| field.is_elsewhere || field.name != *walked)
+                            })
+                            && function.kind == FunctionKind::Loop
+                            && self.rewalking.insert(symbol)
+                        {
+                            self.walk_same(&read_as, function.body, &callee_env, region, false);
+                            self.rewalking.remove(&symbol);
+                        }
+                        self.cut_fired.insert(symbol);
+                        self.read_loop(symbol, region, structure, cut_field.as_ref());
+                        // Whether the recursive result reaches the output only conditionally:
+                        // through a binding's value (a fold's accumulator, which the body may
+                        // drop), an argument walk, or without output structure. A loop base
+                        // case tagged from such a cut is not guaranteed to be in the output.
+                        self.cut_conditional |= self.in_binding_value
+                            || self.in_arg_walk
+                            || self.in_cut_args
+                            || !structure;
+                        // A recursive call, cut where the function is already being walked:
+                        // deeper iterations aren't examined, so fail closed and report the
+                        // arguments' solution data as reaching the output unexamined.
+                        // A compiler-generated loop function is named `for`, which reads as the
+                        // keyword in the message, so it's described as a loop instead.
+                        let callee = if function.kind == FunctionKind::Loop {
+                            "a `for` loop".to_string()
+                        } else {
+                            function.name.as_ref().map_or_else(
+                                || "(anonymous function)".to_string(),
+                                |name| format!("`{}`", name.text()),
+                            )
+                        };
+                        // Only a compiler-generated loop's own recursion is covered by
+                        // induction (the body re-executes per iteration); a user function's
+                        // recursion keeps the plain bound check. The cut is attributed to the
+                        // callee's active body region, not the nearest enclosing loop body: a
+                        // list tail after a spread loop is walked inside that loop's base case,
+                        // so an outer loop's recursion can be walked inside an inner loop's
+                        // regions.
+                        let loop_root = if function.kind == FunctionKind::Loop {
+                            self.loop_bodies
+                                .iter()
+                                .rev()
+                                .find(|body| body.symbol == symbol && body.field.is_none())
+                                .map(|body| body.region)
+                        } else {
+                            None
+                        };
+                        for (index, &arg) in call.args.iter().enumerate() {
+                            let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                            for entry in &arg_value.taint {
+                                self.unexamined.push(Unexamined {
+                                    parameter: entry.parameter,
+                                    path: entry.path.clone(),
+                                    hir,
+                                    loop_root,
+                                    entry_root: entry.loop_root.clone(),
+                                    // The recursive call of a compiler-generated loop is a
+                                    // synthesized node with no source location of its own, so
+                                    // the nearest user code walked is remembered as the place
+                                    // to report the finding — dropping it for want of a
+                                    // location would fail open.
+                                    srcloc: match self.db.hir_srcloc(hir) {
+                                        Some(srcloc)
+                                            if matches!(
+                                                srcloc.source.kind,
+                                                SourceKind::File(_)
+                                            ) =>
+                                        {
+                                            Some(srcloc.clone())
+                                        }
+                                        own => self.last_srcloc.clone().or_else(|| own.cloned()),
+                                    },
+                                    callee: callee.clone(),
+                                    region,
+                                });
+                            }
+                            // Walk the argument too, marked as from-cut: a signature among the
+                            // arguments (an accumulator that carries one, say) covers the cut
+                            // itself, but binds nothing else — the callee may discard its
+                            // arguments, so these bindings never cover ordinary uses, and the
+                            // uses found here are not reported (the cut finding covers them).
+                            // The argument's parameter and the cut region are remembered so the
+                            // binding can be checked against the callee's output references.
+                            let saved = self.in_cut_args;
+                            self.in_cut_args = true;
+                            // The argument is walked in a region of its own so the forwarding
+                            // check can scope the argument's own paths, and the cut is pushed
+                            // so nested cuts record every enclosing level.
+                            let arg_region = self.child_region(region, None, false, false);
+                            self.regions[arg_region].cut_arg = true;
+                            self.regions[arg_region].cut_arg_param =
+                                function.fixed_parameters().get(index).copied();
+                            let body_root = self
+                                .body_stack
+                                .iter()
+                                .rev()
+                                .find(|(callee, _)| *callee == symbol)
+                                .map(|(_, root)| *root);
+                            self.cut_stack.push(CutLevel {
+                                arg_param: function.fixed_parameters().get(index).copied(),
+                                region,
+                                is_loop: function.kind == FunctionKind::Loop,
+                                body_root,
+                                arg_region,
+                            });
+                            // The parameter may be output elsewhere than where the call is, so
+                            // outside a list the argument is classified by its own type.
+                            let shape = match &*self.shape {
+                                Shape::List => Rc::new(Shape::List),
+                                _ if is_cons_typed(self.db, arg) => Rc::new(Shape::List),
+                                _ => Rc::new(Shape::Unknown),
+                            };
+                            self.walk_as(shape, arg, env, arg_region, structure);
+                            self.cut_stack.pop();
+                            self.in_cut_args = saved;
+                        }
+                    }
+                } else if !self.callee_is_known_opaque(call.function, env) {
+                    // The callee can't be resolved — an `if`-selected function value, a field
+                    // access, a call result — so the call's output is unauditable. Fail closed:
+                    // report the arguments' solution data as reaching the output unexamined,
+                    // and walk the arguments for conditions they may carry. Known externals and
+                    // function-typed parameters (an inner puzzle) are skipped: their results
+                    // are derived values that `value_of` already reports, and conditions passed
+                    // through an inner puzzle are the `passthrough_conditions` lint's scope.
+                    // The callee expression itself can capture solution data — a closure over
+                    // a solution value calls with no arguments at all — so its taint is
+                    // reported too.
+                    let callee_value = self.value_of(call.function, env, FIELDS_DEPTH);
+                    for entry in &callee_value.taint {
+                        self.unexamined.push(Unexamined {
+                            parameter: entry.parameter,
+                            path: entry.path.clone(),
+                            hir,
+                            loop_root: None,
+                            entry_root: entry.loop_root.clone(),
+                            srcloc: match self.db.hir_srcloc(hir) {
+                                Some(srcloc)
+                                    if matches!(srcloc.source.kind, SourceKind::File(_)) =>
+                                {
+                                    Some(srcloc.clone())
+                                }
+                                own => self.last_srcloc.clone().or_else(|| own.cloned()),
+                            },
+                            callee: "(a call this analysis cannot see into)".to_string(),
+                            region,
+                        });
+                    }
+                    for &arg in &call.args {
+                        let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                        for entry in &arg_value.taint {
+                            self.unexamined.push(Unexamined {
+                                parameter: entry.parameter,
+                                path: entry.path.clone(),
+                                hir,
+                                loop_root: None,
+                                entry_root: entry.loop_root.clone(),
+                                srcloc: match self.db.hir_srcloc(hir) {
+                                    Some(srcloc)
+                                        if matches!(srcloc.source.kind, SourceKind::File(_)) =>
+                                    {
+                                        Some(srcloc.clone())
+                                    }
+                                    own => self.last_srcloc.clone().or_else(|| own.cloned()),
+                                },
+                                callee: "(a call this analysis cannot see into)".to_string(),
+                                region,
+                            });
+                        }
+                        self.walk_output(arg, env, region, false);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The nearest user code walked, for a struct whose own location can't be reported at: one in
+    /// standard-library code would put the warning where the user can't see it or silence it, and
+    /// a struct that's updated from a value that isn't a path (`Pay { ...mk(), amount: x }`) has
+    /// none, since it's inside of a block that binds the value.
+    fn fallback_srcloc(&self, hir: HirId) -> Option<SrcLoc> {
+        match self.db.hir_srcloc(hir) {
+            Some(srcloc) if matches!(srcloc.source.kind, SourceKind::File(_)) => None,
+            _ => self.last_srcloc.clone(),
+        }
+    }
+
+    /// Remembers that the function's body is being walked, if it's a loop.
+    fn enter_loop(&mut self, symbol: SymbolId, region: usize, field: Option<Position>) {
+        if let Symbol::Function(function) = self.db.symbol(symbol)
+            && function.kind == FunctionKind::Loop
+        {
+            self.loop_bodies.push(LoopBody {
+                symbol,
+                region,
+                field,
+                candidates: self.candidates.len(),
+                reads: self.loop_reads.len(),
+                projections: self.projections.len(),
+                positions: self.positions.len(),
+                in_list_item: self.in_list_item,
+                is_map: false,
+            });
+        }
+    }
+
+    /// Remembers that a loop's body reads the result of the iteration before, and which part of
+    /// the iteration's own result that is.
+    fn read_loop(
+        &mut self,
+        symbol: SymbolId,
+        region: usize,
+        structure: bool,
+        cut_field: Option<&CutField>,
+    ) {
+        let Some(body) = self
+            .loop_bodies
+            .iter()
+            .rev()
+            .find(|body| body.symbol == symbol)
+        else {
+            return;
+        };
+        let names = match cut_field {
+            Some(field) => field.whole.as_deref(),
+            None => (structure && (!self.in_list_item || body.in_list_item)).then_some(&[][..]),
+        };
+        let path = names
+            .filter(|_| self.projections.len() <= body.projections)
+            .and_then(|names| {
+                let positions = body.path(&self.positions);
+                let mut rest = positions.iter().peekable();
+                let mut path = Vec::new();
+                for name in names.iter().rev() {
+                    let position = rest.next()?;
+                    let is_same = match position {
+                        Position::Tail(_) => name.starts_with('{'),
+                        _ => position.name() == name,
+                    };
+                    if !is_same {
+                        return None;
+                    }
+                    path.push(position.clone());
+                }
+                // It can be added to, as the rest of a list
+                let is_moved = rest.peek().is_some();
+                rest.all(|position| !matches!(position, Position::Field(_)))
+                    .then_some((path, is_moved))
+            });
+        let is_moved = path.as_ref().is_some_and(|&(_, is_moved)| is_moved);
+        self.loop_reads.push(LoopRead {
+            symbol,
+            region,
+            path: path.map(|(path, _)| path),
+            is_moved,
+            positions: self.positions.clone(),
+        });
+    }
+
+    /// Stops what a loop may not output from binding, once its body has been walked.
+    ///
+    /// The whole list is walked for an item, but only a loop that lists its results outputs all of
+    /// them: a fold can drop what it has so far (`fold _acc = nil { [item] }`), so a signature in
+    /// one item says nothing about the others.
+    ///
+    /// Likewise, the initial value and what an iteration builds are walked as if they're output
+    /// whole, but a later iteration can output only a part of them (`fold acc = conditions
+    /// { acc.rest }`). What's in them only binds if each iteration that outputs any of the result so
+    /// far keeps the part that it's in where it is, or builds the same thing again.
+    fn exit_loop(&mut self, symbol: SymbolId) {
+        let Symbol::Function(function) = self.db.symbol(symbol) else {
+            return;
+        };
+        let Some(body) = self.loop_bodies.pop_if(|body| body.symbol == symbol) else {
+            return;
+        };
+        if !body.is_map {
+            self.drop_unkept(&body, &function.parameters);
+        }
+        self.move_inside(&body);
+    }
+
+    /// Stops what a fold doesn't keep from binding (see `exit_loop`).
+    fn drop_unkept(&mut self, body: &LoopBody, parameters: &[SymbolId]) {
+        for index in body.candidates..self.candidates.len() {
+            let candidate = &self.candidates[index];
+            if !candidate.structure {
+                continue;
+            }
+            let mut projections = candidate.projections.iter();
+            let is_item = projections.any(|parameter| parameters.contains(parameter));
+            // What an iteration builds is only the same as what the one before did if it doesn't
+            // depend on the item, or on one of a loop inside of this one
+            let is_same = candidate.taint.iter().all(|entry| {
+                entry
+                    .loop_root
+                    .iter()
+                    .all(|&(symbol, _)| self.loop_bodies.iter().any(|outer| outer.symbol == symbol))
+            });
+            let built_in = is_same.then_some(candidate.region);
+            if is_item || !self.keeps(body, &candidate.positions, built_in) {
+                self.candidates[index].structure = false;
+            }
+        }
+        // What's read can be what the loop around it has so far
+        for index in body.reads..self.loop_reads.len() {
+            let read = &self.loop_reads[index];
+            if read.symbol != body.symbol
+                && read.path.is_some()
+                && !self.keeps(body, &read.positions, Some(read.region))
+            {
+                self.loop_reads[index].path = None;
+            }
+        }
+    }
+
+    /// If a loop adds something before its result so far, what was found in its body is output
+    /// somewhere later in the loops around it.
+    fn move_inside(&mut self, body: &LoopBody) {
+        if !self.loop_reads[body.reads..]
+            .iter()
+            .any(|read| read.symbol == body.symbol && read.is_moved)
+        {
+            return;
+        }
+        for candidate in &mut self.candidates[body.candidates..] {
+            candidate
+                .positions
+                .insert(body.positions, Position::Elsewhere);
+        }
+        for read in &mut self.loop_reads[body.reads..] {
+            read.positions.insert(body.positions, Position::Elsewhere);
+            let outer = self
+                .loop_bodies
+                .iter()
+                .rev()
+                .find(|outer| outer.symbol == read.symbol);
+            // What's read has to be the whole loop's result, not only a part of it
+            let is_whole = outer.is_some_and(|outer| {
+                let path = read.path.as_ref().map_or(0, Vec::len);
+                path <= outer.path(&read.positions[..body.positions]).len()
+            });
+            if is_whole {
+                read.is_moved = true;
+            } else if read.symbol != body.symbol {
+                read.path = None;
+            }
+        }
+    }
+
+    /// The reads of the result of the iteration before. There can be conditions in any of them, even
+    /// if its type doesn't say so: one can be cast to a tuple or to a struct that isn't one, and
+    /// `unchecked_cast` can even make it an `Int`.
+    fn reads_of(&self, body: &LoopBody) -> impl Iterator<Item = &LoopRead> {
+        self.loop_reads[body.reads..]
+            .iter()
+            .filter(|read| read.symbol == body.symbol)
+    }
+
+    /// Whether every path through a loop's body that outputs any of the result of the iteration
+    /// before keeps the part of it at the position, or builds the same part again in the region.
+    fn keeps(&self, body: &LoopBody, positions: &[Position], built_in: Option<usize>) -> bool {
+        let regions = self.regions_reading(body, &body.path(positions), built_in);
+        self.reads_of(body).all(|read| {
+            let mut cursor = Some(read.region);
+            while let Some(region) = cursor {
+                if regions.contains(&region) {
+                    return true;
+                }
+                cursor = self.regions[region].parent;
+            }
+            false
+        })
+    }
+
+    /// The regions of a loop's body where every path keeps the part of the result of the iteration
+    /// before, or goes through the region that it's built in.
+    fn regions_reading(
+        &self,
+        body: &LoopBody,
+        part: &[Position],
+        built_in: Option<usize>,
+    ) -> HashSet<usize> {
+        let mut regions: HashSet<usize> = built_in.into_iter().collect();
+        let covers = |path: &[Position]| {
+            path.len() <= part.len() && path.iter().zip(part).all(|(a, b)| a.covers(b))
+        };
+        // If an iteration adds something before the part, it's somewhere else in the next one, but
+        // still in the whole list
+        let moved = self
+            .reads_of(body)
+            .filter(|read| read.is_moved)
+            .filter_map(|read| read.path.as_ref())
+            .filter(|path| covers(path))
+            .map(Vec::len)
+            .min()
+            .unwrap_or(usize::MAX);
+        for read in self.reads_of(body) {
+            if let Some(path) = &read.path
+                && path.len() <= moved
+                && covers(path)
+            {
+                regions.insert(read.region);
+            }
+        }
+        // A path through a region goes through one of the branches of each group in it. A region
+        // is always added after the one that it's in.
+        let mut groups: HashMap<usize, bool> = HashMap::new();
+        for id in (body.region + 1..self.regions.len()).rev() {
+            let region = &self.regions[id];
+            // The first branch of a group has the group's own id, so it's the last one seen
+            if let Some(group) = region.group {
+                let all = groups.entry(group).or_insert(true);
+                *all &= region.raising || regions.contains(&id);
+                if id == group && *all {
+                    regions.extend(region.parent);
+                }
+            } else if !region.optional && regions.contains(&id) {
+                regions.extend(region.parent);
+            }
+        }
+        regions
+    }
+
+    /// A child region of `parent`, pushed onto the region tree.
+    fn child_region(
+        &mut self,
+        parent: usize,
+        group: Option<usize>,
+        optional: bool,
+        raising: bool,
+    ) -> usize {
+        let id = self.regions.len();
+        self.regions.push(Region {
+            parent: Some(parent),
+            group,
+            loop_body: false,
+            loop_symbol: None,
+            guaranteed_once: false,
+            optional,
+            raising,
+            transparent: false,
+            cut_arg: false,
+            cut_arg_param: None,
+        });
+        self.referenced_params.push(HashSet::new());
+        id
+    }
+
+    /// The function a call targets, if its body is visible: a direct reference or lambda, or
+    /// one reached through a binding, a constant, a cast, or a parameter holding a function
+    /// value (walked to the argument it was called with). Returns the function, its symbol,
+    /// and the environment depth the callee expression is written in — a lambda passed as an
+    /// argument captures the environment it was defined in, not the call site's.
+    fn visible_callee(
+        &mut self,
+        hir: HirId,
+        env: &Env,
+        depth: usize,
+    ) -> Option<(SymbolId, FunctionSymbol, Vec<Rc<Frame>>)> {
+        if depth == 0 {
+            return None;
+        }
+        match self.db.hir(hir) {
+            Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                Symbol::Function(function) if function.kind != FunctionKind::External => {
+                    Some((*symbol, function.clone(), env.to_vec()))
+                }
+                Symbol::Binding(binding) => self.visible_callee(binding.value.hir, env, depth - 1),
+                Symbol::Constant(constant) => {
+                    self.visible_callee(constant.value.hir, env, depth - 1)
+                }
+                Symbol::Parameter(_) => {
+                    // The argument is walked in the environment it was written in, which is
+                    // the depth recorded when the frame was built — not the current depth,
+                    // which may include frames pushed after the argument was written.
+                    let (args, frame) = lookup_arg(env, *symbol)?;
+                    self.visible_callee(*args.first()?, &frame.caller, depth - 1)
+                }
+                _ => None,
+            },
+            Hir::Lambda(symbol) => match self.db.symbol(*symbol) {
+                Symbol::Function(function) if function.kind != FunctionKind::External => {
+                    Some((*symbol, function.clone(), env.to_vec()))
+                }
+                _ => None,
+            },
+            // A cast to a function type with another layout, such as a parameter whose fields are
+            // in a different order, would read the arguments by the wrong names: the call is
+            // reported as one that can't be seen into instead.
+            Hir::Cast(inner) if !cast_reinterprets(self.db, hir, *inner) => {
+                self.casts_lost |= see_cast(self.db, &mut self.casts, hir, *inner);
+                self.visible_callee(*inner, env, depth - 1)
+            }
+            _ => None,
+        }
+    }
+
+    /// The frame a call runs the callee's body in: each parameter mapped to the value of the
+    /// argument it's called with, and to the argument itself (with the environment depth it's
+    /// written in) so output-position references to the parameter can walk it in the caller's
+    /// context.
+    /// Push the loop root onto a value's taint and, recursively, onto the taint of every
+    /// resolved field: a cons-built list reads its elements through `fields`, and an entry
+    /// read from there must carry the same root as one read from the parameter directly,
+    /// or loop induction compares roots that were never tagged (a signature over the first
+    /// element of a cons-built list would appear to cover the rest).
+    fn tag_loop_root(value: &mut Value, callee: SymbolId) {
+        value.taint = value
+            .taint
+            .drain()
+            .map(|mut entry| {
+                entry.loop_root.push((callee, entry.path.clone()));
+                entry
+            })
+            .collect();
+        for field in value.fields.values_mut() {
+            Self::tag_loop_root(field, callee);
+        }
+    }
+
+    fn call_frame(
+        &mut self,
+        callee: SymbolId,
+        function: &FunctionSymbol,
+        args: &[HirId],
+        env: &Env,
+    ) -> Rc<Frame> {
+        self.next_frame_id += 1;
+        let id = self.next_frame_id;
+        let mut values = HashMap::new();
+        let mut arg_map: HashMap<SymbolId, Arguments> = HashMap::new();
+        let fixed = function.fixed_parameters();
+        for (index, &parameter) in fixed.iter().enumerate() {
+            if let Some(&arg) = args.get(index) {
+                // Clean values are bound too: when the entrypoint calls itself, its parameters
+                // would otherwise read as the solution's rather than as what's passed.
+                let value = self.value_of(arg, env, FIELDS_DEPTH);
+                values.insert(parameter, value);
+                arg_map.insert(parameter, vec![arg]);
+            }
+        }
+        if !function.nil_terminated
+            && let Some(&rest) = function.parameters.get(fixed.len())
+        {
+            // A spread parameter takes the remaining arguments; record each so conditions
+            // passed through it are examined too.
+            let mut value = Value::default();
+            let mut rest_args = Vec::new();
+            for &arg in args.iter().skip(fixed.len()) {
+                let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                value.taint.extend(arg_value.taint.iter().cloned());
+                value.unknown |= arg_value.unknown;
+                rest_args.push(arg);
+            }
+            values.insert(rest, value);
+            if !rest_args.is_empty() {
+                arg_map.insert(rest, rest_args);
+            }
+        }
+        // A compiler-generated loop's parameter holds the remaining list at each iteration:
+        // tag its entries with the loop and the base path the iteration `rest`s insert after,
+        // so bindings and uses that derive from it can be told apart from outer references
+        // (see `Entry::loop_root` and `loop_binding_covers`).
+        if function.kind == FunctionKind::Loop {
+            for value in values.values_mut() {
+                Self::tag_loop_root(value, callee);
+            }
+        }
+        Rc::new(Frame {
+            id,
+            visiting: self.visiting.clone(),
+            values,
+            args: arg_map,
+            caller: env.into(),
+        })
+    }
+
+    /// The value of a named field of a struct constructor the base resolves to, looking through
+    /// bindings and casts. `None` when the base isn't a constructor that's visible here, or the
+    /// cast reinterprets the layout so the field name means something else.
+    /// Whether a callee expression is a known opaque call whose result `value_of` already
+    /// reports: an external (a builtin such as `sha256`) or a function-typed parameter (an
+    /// inner puzzle — conditions passed through it are roadmap 1.4's scope), looking through
+    /// bindings and constants.
+    fn callee_is_known_opaque(&self, hir: HirId, env: &Env) -> bool {
+        let mut hir = hir;
+        for _ in 0..CALLEE_DEPTH {
+            match self.db.hir(hir) {
+                Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                    Symbol::Function(function) => {
+                        return function.kind == FunctionKind::External;
+                    }
+                    Symbol::Parameter(_) => {
+                        // A function-typed parameter is a known inner puzzle only when it is
+                        // passed through: the argument it was called with is itself a
+                        // parameter or an external (conditions passed through an inner puzzle
+                        // are the `passthrough_conditions` lint's scope). An argument that
+                        // computes the function — an if-expression, a call, a field access —
+                        // makes the call's output unauditable, so it is not skipped: the
+                        // caller fails closed and reports the arguments' solution data.
+                        return match lookup_arg(env, *symbol) {
+                            None => true,
+                            Some((args, frame)) => args.iter().all(|&arg| {
+                                self.is_passthrough_callee(arg, &frame.caller, CALLEE_DEPTH)
+                            }),
+                        };
+                    }
+                    Symbol::Binding(binding) => hir = binding.value.hir,
+                    Symbol::Constant(constant) => hir = constant.value.hir,
+                    _ => return false,
+                },
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// Whether a callee expression is a pass-through inner puzzle: a reference to an
+    /// external, or to a parameter whose own argument is one, looking through bindings,
+    /// constants and casts. Anything that computes the function is not a pass-through.
+    fn is_passthrough_callee(&self, hir: HirId, env: &Env, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        match self.db.hir(hir) {
+            Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                Symbol::Function(function) => function.kind == FunctionKind::External,
+                Symbol::Parameter(_) => match lookup_arg(env, *symbol) {
+                    None => true,
+                    Some((args, frame)) => args
+                        .iter()
+                        .all(|&arg| self.is_passthrough_callee(arg, &frame.caller, depth - 1)),
+                },
+                Symbol::Binding(binding) => {
+                    self.is_passthrough_callee(binding.value.hir, env, depth - 1)
+                }
+                Symbol::Constant(constant) => {
+                    self.is_passthrough_callee(constant.value.hir, env, depth - 1)
+                }
+                _ => false,
+            },
+            Hir::Cast(inner) => self.is_passthrough_callee(*inner, env, depth - 1),
+            _ => false,
+        }
+    }
+
+    /// The named field of the struct a call returns, with the callee's environment: the field's
+    /// value node, the environment to walk it in, and the callee (which the caller marks as
+    /// being walked). Only clear cases are resolved — a visible callee whose body ends in the
+    /// struct literal, through blocks and casts; anything else falls back to walking the call
+    /// whole.
+    /// Walk the field of a parameter's argument: a field access on a parameter outputs that
+    /// field of the argument the parameter was called with, so the walk follows the argument's
+    /// field with the structure flag preserved. Returns false when the base isn't a parameter
+    /// reference, so the caller falls back to walking the base whole. Arguments that are
+    /// themselves parameters are followed through; anything opaque is walked whole, uses only.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_param_field(
+        &mut self,
+        read_as: &[ReadAs],
+        base: HirId,
+        (name, kind): (&str, &FieldKind),
+        env: &Env,
+        region: usize,
+        structure: bool,
+        depth: usize,
+    ) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        // What the field is read from can be narrowed too
+        let mut base_as = Vec::new();
+        let mut hir = base;
+        for _ in 0..CALLEE_DEPTH {
+            if let Some(ty) = self.db.hir_type(hir) {
+                self.see_type(&mut base_as, ty);
+            }
+            match self.db.hir(hir) {
+                Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                    Symbol::Binding(binding) => {
+                        self.see_type(&mut base_as, binding.value.ty);
+                        hir = binding.value.hir;
+                    }
+                    Symbol::Constant(constant) => hir = constant.value.hir,
+                    Symbol::Parameter(parameter) => {
+                        self.see_type(&mut base_as, parameter.ty);
+                        break;
+                    }
+                    _ => return false,
+                },
+                _ => return false,
+            }
+        }
+        let Hir::Reference(symbol) = self.db.hir(hir) else {
+            return false;
+        };
+        if !matches!(self.db.symbol(*symbol), Symbol::Parameter(_)) {
+            return false;
+        }
+        let Some((args, frame)) = lookup_arg(env, *symbol) else {
+            return false;
+        };
+        // A call in an argument is evaluated before the call, not inside the body, so it isn't
+        // recursion: the arguments are walked with only what was being walked at the call.
+        let visiting = std::mem::replace(&mut self.visiting, frame.visiting.clone());
+        let arg_env = &*frame.caller;
+        for arg in args {
+            match self.resolve_arg_field(arg, name) {
+                Some(fields) => {
+                    // A nil-terminated list node's `rest` resolves to its remaining element
+                    // nodes, walked one by one rather than through the `List` arm that would
+                    // mark them, so they are marked as items here (see `in_list_item`). A
+                    // `first` resolution yields the single first element, walked in the
+                    // position the field access itself is in, and the `rest` of a cons
+                    // argument is the rest of the list — a list, not an item.
+                    let saved = self.in_list_item;
+                    let list_node = matches!(self.db.hir(arg), Hir::List(_));
+                    if list_node && name == "rest" {
+                        self.in_list_item = true;
+                        self.shape = Rc::new(Shape::Unknown);
+                    }
+                    // The rest of a list node is read as a list, but walked by its items
+                    let list_type = self.db.hir_type(arg);
+                    let whole = Self::read_whole(read_as, kind);
+                    for (index, field) in fields.into_iter().enumerate() {
+                        if list_node && name == "rest" {
+                            let mut path = vec![TypePath::Rest; index + 1];
+                            path.push(TypePath::First);
+                            let item = self.read_part(&whole, list_type, &path);
+                            self.walk_same(&item, field, arg_env, region, structure);
+                        } else {
+                            self.walk_same(read_as, field, arg_env, region, structure);
+                        }
+                    }
+                    self.in_list_item = saved;
+                }
+                None => {
+                    if !self.walk_param_field(
+                        read_as,
+                        arg,
+                        (name, kind),
+                        arg_env,
+                        region,
+                        structure,
+                        depth - 1,
+                    ) {
+                        let mut whole = Self::read_whole(read_as, kind);
+                        whole.extend(base_as.iter().cloned());
+                        self.walk_same(&whole, arg, arg_env, region, false);
+                    }
+                }
+            }
+        }
+        self.visiting = visiting;
+        true
+    }
+
+    /// The values a field access on an argument literal denotes: a nil-terminated list's
+    /// `first` and `rest`, or a struct or pair field resolved through constructors, bindings
+    /// and non-reinterpreting casts.
+    fn resolve_arg_field(&mut self, arg: HirId, name: &str) -> Option<Vec<HirId>> {
+        match self.db.hir(arg) {
+            Hir::List(list) if list.nil_terminated => match name {
+                "first" => list.items.first().map(|item| vec![*item]),
+                "rest" => Some(list.items.iter().skip(1).copied().collect()),
+                _ => None,
+            },
+            _ => self.resolve_field(arg, name).map(|field| vec![field]),
+        }
+    }
+
+    fn call_result_field(
+        &mut self,
+        hir: HirId,
+        name: &str,
+        env: &Env,
+    ) -> Option<(Vec<HirId>, Vec<Rc<Frame>>, SymbolId)> {
+        // Follow bindings, constants and non-reinterpreting casts to the call, the same chain
+        // resolve_field walks, so `let out = build(..); out.conditions` resolves too.
+        let mut hir = hir;
+        for _ in 0..CALLEE_DEPTH {
+            match self.db.hir(hir) {
+                Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                    Symbol::Binding(binding) => hir = binding.value.hir,
+                    Symbol::Constant(constant) => hir = constant.value.hir,
+                    _ => break,
+                },
+                Hir::Cast(inner) if !cast_reinterprets(self.db, hir, *inner) => {
+                    self.casts_lost |= see_cast(self.db, &mut self.casts, hir, *inner);
+                    hir = *inner;
+                }
+                _ => break,
+            }
+        }
+        let Hir::FunctionCall(call) = self.db.hir(hir) else {
+            return None;
+        };
+        let (symbol, function, mut callee_env) =
+            self.visible_callee(call.function, env, CALLEE_DEPTH)?;
+        if self.visiting.contains(&symbol) {
+            return None;
+        }
+        let mut casts = Casts::new();
+        let fields = returned_struct_fields(self.db, &mut casts, function.body, name, EXIT_DEPTH)?;
+        self.casts_lost |= !casts.is_empty();
+        self.casts.extend(casts);
+        let frame = self.call_frame(symbol, &function, &call.args, env);
+        callee_env.push(frame);
+        Some((fields, callee_env, symbol))
+    }
+
+    fn resolve_field(&mut self, base: HirId, name: &str) -> Option<HirId> {
+        rue_types::grow_stack(|| self.resolve_field_inner(base, name))
+    }
+
+    fn resolve_field_inner(&mut self, base: HirId, name: &str) -> Option<HirId> {
+        match self.db.hir(base) {
+            Hir::Struct(initializer) => initializer
+                .fields
+                .iter()
+                .find(|field| field.name == name)
+                .map(|field| field.value),
+            Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                Symbol::Binding(binding) => self.resolve_field(binding.value.hir, name),
+                Symbol::Constant(constant) => self.resolve_field(constant.value.hir, name),
+                _ => None,
+            },
+            Hir::Cast(inner) => {
+                if cast_reinterprets(self.db, base, *inner) {
+                    None
+                } else {
+                    self.casts_lost |= see_cast(self.db, &mut self.casts, base, *inner);
+                    self.resolve_field(*inner, name)
+                }
+            }
+            // A tuple's fields are positional
+            Hir::Pair(first, rest) => match name {
+                "first" => Some(*first),
+                "rest" => Some(*rest),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// The values of the named field of the struct literal a body returns, for every path the body
+/// can return from — the final body and each early `return`. Looks through blocks,
+/// if-expressions, casts that don't reinterpret the layout, and pairs (positional fields). Only
+/// clear cases are resolved; anything else returns None — the caller then falls back to walking
+/// the call whole, which can only over-report. Each path is returned separately so the caller
+/// can walk them in sibling regions: a signature on one return path covers nothing on the
+/// others, and bailing out whole rather than skipping a path keeps the analysis fail-closed.
+fn returned_struct_fields(
+    db: &Database,
+    casts: &mut Casts,
+    hir: HirId,
+    name: &str,
+    depth: usize,
+) -> Option<Vec<HirId>> {
+    if depth == 0 {
+        return None;
+    }
+    match db.hir(hir) {
+        Hir::Struct(initializer) => initializer
+            .fields
+            .iter()
+            .find(|field| field.name == name)
+            .map(|field| vec![field.value]),
+        Hir::Block(block) => {
+            if !control_may_return(db, hir) {
+                return returned_struct_fields(db, casts, block.reachable_body()?, name, depth - 1);
+            }
+            // Early returns: collect the named field from every return path.
+            let mut fields = Vec::new();
+            for statement in block.reachable_statements() {
+                match statement {
+                    Statement::Return(value, _) => {
+                        fields.extend(returned_struct_fields(db, casts, *value, name, depth - 1)?);
+                    }
+                    Statement::If(statement) => {
+                        if control_may_return(db, statement.then) {
+                            fields.extend(returned_struct_fields(
+                                db,
+                                casts,
+                                statement.then,
+                                name,
+                                depth - 1,
+                            )?);
+                        }
+                    }
+                    // A control chain's return paths can't be extracted reliably.
+                    Statement::Control(statement) if statement.may_return => return None,
+                    _ => {}
+                }
+            }
+            if let Some(body) = block.reachable_body() {
+                fields.extend(returned_struct_fields(db, casts, body, name, depth - 1)?);
+            }
+            if fields.is_empty() {
+                // The block may return, but no path was collected: bail out rather than
+                // silently examining only some of the paths.
+                return None;
+            }
+            Some(fields)
+        }
+        Hir::If(_, then, else_, _) => {
+            let mut fields = returned_struct_fields(db, casts, *then, name, depth - 1)?;
+            fields.extend(returned_struct_fields(db, casts, *else_, name, depth - 1)?);
+            Some(fields)
+        }
+        Hir::Cast(inner) => {
+            if cast_reinterprets(db, hir, *inner) {
+                None
+            } else {
+                see_cast(db, casts, hir, *inner);
+                returned_struct_fields(db, casts, *inner, name, depth - 1)
+            }
+        }
+        Hir::Pair(first, rest) => match name {
+            "first" => Some(vec![*first]),
+            "rest" => Some(vec![*rest]),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A value the walk has looked at: the solution data it derives from, its fields resolved
+/// through constructors and bindings, so that a field access on a parameter can be followed to
+/// what the argument actually holds rather than extending every path the argument may hold, and
+/// whether it's unknown — from somewhere the analysis can't see (an opaque call, a recursive
+/// cut). Unknown flows are reported as uses, never bind, and make a key untrusted.
+#[derive(Clone, Default)]
+struct Value {
+    taint: Taint,
+    fields: HashMap<String, Value>,
+    unknown: bool,
+    /// Whether the value is exactly a parameter or a chain of projections on one, so a
+    /// further projection extends the path precisely. Construction, calls, operations and
+    /// conditionals clear it: their results can't be named by a field path, so projecting
+    /// from them is non-structural.
+    pure: bool,
+    /// The layout that the value is read as, if it's not the one that it was given: a field that's
+    /// read from it is only the same one as another that's read as the same layout.
+    view: Option<u64>,
+}
+
+/// Separates a field's name in a path from the layout that it's read by (see `Value::view`).
+const VIEW_MARK: char = '\0';
+
+/// The name of a field in a path. If the value is read as another layout than the one it was given,
+/// that's part of the name. The parts of a pair are the same ones however it's read, but not the same
+/// as the fields that a struct can have with those names.
+fn viewed_name(name: &str, view: Option<u64>, is_struct: bool) -> String {
+    match view {
+        Some(view) if is_struct => format!("{name}{VIEW_MARK}{view:x}"),
+        Some(_) => format!("{name}{VIEW_MARK}"),
+        None => name.to_string(),
+    }
+}
+
+/// A path without the layouts that its fields are read by, to report it.
+fn shown_path(path: &[String]) -> Vec<String> {
+    path.iter()
+        .map(|name| name.split(VIEW_MARK).next().unwrap_or(name).to_string())
+        .collect()
+}
+
+/// One call's frame: the parameters mapped to the values they're called with, and to the
+/// arguments themselves. The frames form a chain, innermost last, so a loop or lambda captures
+/// the values of the function it's defined in.
+struct Frame {
+    /// A unique id, so memo keys can name the environment.
+    id: usize,
+    /// The functions being walked where the call is, which its arguments are walked with: a call
+    /// in an argument is evaluated before the call, not inside the body. Removing only the callee
+    /// isn't enough, since the reference may be inside a loop or lambda that captures the
+    /// parameter, and the argument can reach the same one again.
+    visiting: HashSet<SymbolId>,
+    values: HashMap<SymbolId, Value>,
+    /// Parameters mapped to the arguments they're called with. A spread parameter has several.
+    args: HashMap<SymbolId, Arguments>,
+    /// The environment the arguments are written in, so they can be walked in the caller's
+    /// context. It isn't always a prefix of the environment the frame is in: a lambda runs in
+    /// the one it was defined in, which can be shorter than its caller's.
+    caller: Rc<Env>,
+}
+
+/// The parameters of the functions being walked, mapped to the values and arguments they're
+/// called with.
+type Env = [Rc<Frame>];
+
+/// The value of a parameter, looking through the frame chain.
+fn lookup(env: &Env, symbol: SymbolId) -> Option<&Value> {
+    env.iter().rev().find_map(|frame| frame.values.get(&symbol))
+}
+
+/// The arguments a parameter was called with.
+type Arguments = Vec<HirId>;
+
+/// The arguments a parameter was called with, and the frame that holds them, looking through the
+/// frame chain.
+fn lookup_arg(env: &Env, symbol: SymbolId) -> Option<(Arguments, Rc<Frame>)> {
+    env.iter()
+        .rev()
+        .find_map(|frame| Some((frame.args.get(&symbol)?.clone(), frame.clone())))
+}

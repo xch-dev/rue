@@ -3,5 +3,20 @@ debug_program: (a (q 2 (q 2 (q 4 29 (c 4 6)) (c (c (i (> 4 ()) (c (q . 51) (c (f
 byte_cost: 4260000
 clvm_error: path into atom
 diagnostics:
-- Unused parameter `cat_maker` at partial_offer.dropped-my-coin-id.rue:23:5
+- Unused parameter `cat_maker` at partial_offer.dropped-my-coin-id.rue:23:16
 - Unused parameter `cat_maker_solution` at partial_offer.dropped-my-coin-id.rue:32:5
+- |-
+  `precisions.precision` comes from the solution and flows into the `amount` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds — for an amount, redirecting value to a coin they control at partial_offer.dropped-my-coin-id.rue:59:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `proof.amount` comes from the solution and flows into the `amount` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds — for an amount, redirecting value to a coin they control at partial_offer.dropped-my-coin-id.rue:59:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `proof.inner_puzzle_hash` comes from the solution and flows into the `memos` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at partial_offer.dropped-my-coin-id.rue:59:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `proof.inner_puzzle_hash` comes from the solution and flows into the `puzzle_hash` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at partial_offer.dropped-my-coin-id.rue:59:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `other_asset_amount` comes from the solution and flows into the `amount` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds — for an amount, redirecting value to a coin they control at partial_offer.dropped-my-coin-id.rue:59:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

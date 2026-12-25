@@ -17,3 +17,7 @@ tests:
   runtime_cost: 163741
   byte_cost: 16956000
   total_cost: 17119741
+diagnostics:
+- |-
+  `finishing_timelock` comes from the solution and flows into the `seconds` field of an `AssertSecondsRelative` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at rekey_completion.rue:39:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

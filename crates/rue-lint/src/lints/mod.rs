@@ -13,6 +13,7 @@ mod guards;
 mod hard_fork;
 mod inline_ifs;
 mod inline_values;
+mod malleable_condition;
 mod matches;
 mod naming;
 mod narrowing;
@@ -93,6 +94,10 @@ pub(crate) const INPUT_PASSES: &[InputPass] = &[
     InputPass {
         lints: unchecked_shape::LINTS,
         run: unchecked_shape::check,
+    },
+    InputPass {
+        lints: malleable_condition::LINTS,
+        run: malleable_condition::check,
     },
 ];
 

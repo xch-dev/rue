@@ -5,7 +5,7 @@ struct Payout {
     share: Int,
 }
 
-fn main(payouts: List<Payout>, my_amount: Int, total_shares: Int) -> List<Condition> {
+fn main(#[curried] payouts: List<Payout>, my_amount: Int, total_shares: Int) -> List<Condition> {
     [
         CreateCoinAnnouncement { message: nil },
         AssertMyAmount { amount: my_amount },

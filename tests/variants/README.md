@@ -16,16 +16,20 @@ fns and checks the snapshot as usual (`--bless` to regenerate).
 variants:
   - name: cat.dropped-ring-assert   # tests/variants/cat.dropped-ring-assert.rue
     base: examples/puzzles/cat       # the base puzzle, path without extension from the repo root
-    kind: broken                    # or: harmless
+    kind: broken                    # or: harmless, marker
     reason: "the assert rejecting ring-morph announcements is dropped"
     check: attack                   # the phase-1 check that must refuse this variant
     proof: rejects_a_ring_announcement  # optional, see below
 ```
 
 - **`kind: harmless`** — the edit changes nothing observable. The runner asserts the variant
-  compiles with no diagnostics at all and that its `program` in the snapshot is byte-identical to
-  the base puzzle's. (The harmless variants here rename a local binding, or add a `#[curried]`
-  marker, neither of which may change the compiled program.)
+  compiles and that its `program` in the snapshot is byte-identical to the base puzzle's, and
+  that its diagnostics match the base puzzle's up to source locations (a lint that flags the base
+  flags its harmless variants too). (The harmless variants here rename a local binding, neither
+  of which may change the compiled program.)
+- **`kind: marker`** — an annotation variant, such as one marking parameters `#[curried]`: the
+  marker never changes the compiled program, but it can change diagnostics — that is its purpose
+  — so only the program is compared, and the variant must still compile.
 - **`kind: broken`** — the edit plants a specific bug, described by `reason`, that the check named
   by `check` (a later phase, e.g. `attack`) must refuse the variant for. The variant must still
   compile, and its program must differ from the base puzzle's (an edit that changes nothing — say,

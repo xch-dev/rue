@@ -10,3 +10,10 @@ tests:
   runtime_cost: 370694
   byte_cost: 21672000
   total_cost: 22042694
+diagnostics:
+- |-
+  `proposal_timelock` comes from the solution and flows into the `height` field of an `AssertHeightRelative` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at dao_proposal_timer.rue:36:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `my_parent_singleton_struct.launcher_id` comes from the solution and flows into the `message` field of a `CreatePuzzleAnnouncement` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at dao_proposal_timer.rue:37:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

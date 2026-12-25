@@ -256,6 +256,7 @@ lints! {
     UnknownLint("unknown_lint", Warn, "Lint names in attributes or `Rue.toml` that don't refer to a known lint or group"),
     UnfulfilledLintExpectation("unfulfilled_lint_expectation", Warn, "`expect` attributes whose lint is never reported inside of them"),
     UncheckedShape("unchecked_shape", Warn, "Solution values compared against nil where only the comparison's truthiness is observed, without a shape guard, so a malformed value is treated as non-nil instead of failing the spend"),
+    MalleableCondition("malleable_condition", Warn, "Solution data that flows into an output condition that no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds"),
 }
 
 impl Lint {
@@ -395,6 +396,7 @@ lint_groups! {
     ]),
     Security("security", "Conditions that whoever provides the solution can change", [
         UncheckedShape,
+        MalleableCondition,
     ]),
 }
 

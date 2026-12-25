@@ -3,4 +3,4 @@ debug_program: "5"
 byte_cost: 12000
 clvm_error: path into atom
 diagnostics:
-- Unused parameter `public_key` at p2_delegated_conditions.no-signature.rue:1:9
+- Unused parameter `public_key` at p2_delegated_conditions.no-signature.rue:1:20

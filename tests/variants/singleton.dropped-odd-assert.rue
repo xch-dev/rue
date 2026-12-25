@@ -20,7 +20,7 @@ struct EveProof {
 type Proof = LineageProof | EveProof;
 
 fn main(
-    singleton: Singleton,
+    #[curried] singleton: Singleton,
     inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
     proof: Proof,
     my_amount: Int,

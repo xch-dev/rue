@@ -282,7 +282,9 @@ pub fn compile_struct_initializer_expr(
                 base.value.hir
             } else {
                 let path = FieldKind::Path(vec![TypePath::Rest; prefix]);
-                alloc_field_access(ctx, base.value.hir, "rest", path)
+                // Not a name a field can have, and a different one for each tail
+                let name = format!("{{rest {prefix}}}");
+                alloc_field_access(ctx, base.value.hir, &name, path)
             };
 
             StructTail {

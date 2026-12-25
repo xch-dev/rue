@@ -353,8 +353,10 @@ fn run_tests(filter_arg: Option<&str>, base_path: &Path, update: bool) -> Result
 }
 
 /// Checks the puzzle-variant corpus in `tests/variants` against its `corpus.yaml` manifest (roadmap
-/// 0.6): every variant file has an entry and vice versa; a harmless variant compiles without
-/// diagnostics and produces the base puzzle's exact program; a broken variant's `proof` case is
+/// 0.6): every variant file has an entry and vice versa; a harmless variant produces the base
+/// puzzle's exact program and diagnostics (up to source locations); a marker variant (an annotation
+/// such as `#[curried]`) produces the base's exact program, with diagnostics free to differ; a broken
+/// variant's `proof` case is
 /// refused by the base (`clvm_error`) and accepted by the variant (it has an `output`), which
 /// shows the planted bug at run time. The `check` a broken variant names (such as `attack`) is
 /// recorded for the later phase that runs it, and asserted once that check exists.
@@ -431,6 +433,50 @@ fn check_variants_corpus(
     Ok(())
 }
 
+/// The diagnostics with their source locations stripped, sorted: a harmless variant's file and
+/// line numbers differ from the base's, but the messages must be the same.
+fn normalize_diagnostics(diagnostics: &[String]) -> Vec<String> {
+    let mut normalized: Vec<String> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            // Strip every ` at <file>:<line>:<column>`: the primary location follows the
+            // message, and a note can carry a location of its own, which names the variant's
+            // file. A harmless variant's file and line numbers differ from the base's, but
+            // the messages must be the same.
+            let mut result = diagnostic.clone();
+            loop {
+                let mut stripped = None;
+                for (index, _) in result.match_indices(" at ") {
+                    let after = &result[index + 4..];
+                    let (head, rest) = match after.find('\n') {
+                        Some(newline) => (&after[..newline], &after[newline..]),
+                        None => (after, ""),
+                    };
+                    let mut parts = head.rsplitn(3, ':');
+                    let column = parts.next();
+                    let line = parts.next();
+                    if let (Some(column), Some(line), Some(_)) = (column, line, parts.next())
+                        && !column.is_empty()
+                        && column.chars().all(|c| c.is_ascii_digit())
+                        && !line.is_empty()
+                        && line.chars().all(|c| c.is_ascii_digit())
+                    {
+                        stripped = Some(format!("{}{}", &result[..index], rest));
+                        break;
+                    }
+                }
+                match stripped {
+                    Some(next) => result = next,
+                    None => break,
+                }
+            }
+            result
+        })
+        .collect();
+    normalized.sort();
+    normalized
+}
+
 /// Checks one entry of the variants corpus, recording problems for [`check_variants_corpus`].
 fn check_variant(
     base_path: &Path,
@@ -467,15 +513,40 @@ fn check_variant(
             let variant = read_snapshot(&variant_yaml)?;
             let base = read_snapshot(&base_yaml)?;
 
-            if !variant.diagnostics.is_empty() {
+            // A harmless edit changes nothing observable: the program is the base's, and so are
+            // the diagnostics, up to the source location, which names the variant's own file and
+            // lines. (The base puzzle may itself have diagnostics — a lint that flags it flags
+            // its harmless variants too.)
+            if normalize_diagnostics(&variant.diagnostics)
+                != normalize_diagnostics(&base.diagnostics)
+            {
                 fail(format!(
-                    "a harmless variant compiles clean, but has diagnostics: {:?}",
-                    variant.diagnostics
+                    "a harmless variant's diagnostics differ from the base puzzle's: {:?} vs {:?}",
+                    variant.diagnostics, base.diagnostics
                 ));
             }
 
-            if variant.main.program != base.main.program {
+            if variant.main.program.is_none() {
+                fail("a harmless variant doesn't compile".to_string());
+            } else if variant.main.program != base.main.program {
                 fail("a harmless variant's program differs from the base puzzle's".to_string());
+            }
+        }
+        "marker" => {
+            // An annotation variant, such as one marking parameters `#[curried]`: the marker
+            // never changes the compiled program, but it can change diagnostics — that is its
+            // purpose — so only the program is compared.
+            if entry.check.is_some() || entry.proof.is_some() {
+                fail("a marker variant has no check or proof".to_string());
+            }
+
+            let variant = read_snapshot(&variant_yaml)?;
+            let base = read_snapshot(&base_yaml)?;
+
+            if variant.main.program.is_none() {
+                fail("a marker variant doesn't compile".to_string());
+            } else if variant.main.program != base.main.program {
+                fail("a marker variant's program differs from the base puzzle's".to_string());
             }
         }
         "broken" => {
@@ -528,7 +599,7 @@ fn check_variant(
             }
         }
         kind => fail(format!(
-            "unknown kind `{kind}`, expected `broken` or `harmless`"
+            "unknown kind `{kind}`, expected `broken`, `harmless` or `marker`"
         )),
     }
 

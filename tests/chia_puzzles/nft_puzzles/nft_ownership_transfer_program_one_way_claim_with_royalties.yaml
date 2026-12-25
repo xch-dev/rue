@@ -52,3 +52,7 @@ tests:
   runtime_cost: 243778
   byte_cost: 21072000
   total_cost: 21315778
+diagnostics:
+- |-
+  `solution.trade_prices.rest` comes from the solution and is passed to a recursive call to a `for` loop, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at nft_ownership_transfer_program_one_way_claim_with_royalties.rue:93:24
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
