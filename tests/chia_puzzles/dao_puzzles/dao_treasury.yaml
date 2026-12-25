@@ -43,6 +43,12 @@ tests:
   total_cost: 29333671
 diagnostics:
 - |-
+  `delegated_puzzle_reveal` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at dao_treasury.rue:70:17
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `delegated_solution` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at dao_treasury.rue:70:17
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
   `oracle_spend_delay` comes from the solution and flows into the `height` field of an `AssertHeightRelative` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at dao_treasury.rue:91:9
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
 - |-

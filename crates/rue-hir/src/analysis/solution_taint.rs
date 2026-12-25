@@ -66,11 +66,11 @@
 //!   of the conditions that are built.
 //! - Conditions passed through from an inner puzzle (a function-typed parameter's results) are
 //!   the `passthrough_conditions` lint's scope (roadmap 1.4); here they surface only as unknown
-//!   flows attributed to the parameter the call's arguments derive from. In output position
-//!   nothing surfaces at all: a call to a function-typed parameter or to an `extern fn` loaded
-//!   from a hex file reports nothing and its arguments aren't walked, so solution data flowing
-//!   into the conditions it returns is not flagged (a known false negative; walking the
-//!   arguments for uses only is roadmap 1.4 hardening).
+//!   flows attributed to the parameter the call's arguments derive from. The arguments of a call
+//!   whose callee's body can't be seen (a function-typed parameter, an `extern fn` loaded from a
+//!   hex file, an unresolvable callee) are walked for uses only: the callee may output what it's
+//!   given, so solution data flowing into the conditions built for it is reported — but the
+//!   callee may also drop them, so a signature among the arguments binds nothing.
 //! - Recursive calls are cut where the function is already being walked: deeper iterations'
 //!   conditions aren't examined, so the arguments' solution data is reported as reaching the
 //!   output through an unexamined recursive call (conservative — it may be bound). The
@@ -4727,6 +4727,14 @@ impl Walker<'_> {
                                 region,
                             });
                         }
+                        self.walk_output(arg, env, region, false);
+                    }
+                } else {
+                    // A callee whose body can't be seen — an inner puzzle, or a function that's
+                    // loaded from a file — may output what it's given, so the conditions that
+                    // are built for it here are walked, for uses only: it may also drop them,
+                    // so a signature among them binds nothing.
+                    for &arg in &call.args {
                         self.walk_output(arg, env, region, false);
                     }
                 }

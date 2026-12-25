@@ -39,10 +39,10 @@ tests:
   clvm_error: clvm raise ()
 diagnostics:
 - |-
-  `puzzle_reveal` comes from the solution and is passed to a recursive call to a `for` loop, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at revocation_layer.rue:21:58
+  `puzzle_reveal` comes from the solution and is passed to a recursive call to a `for` loop, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at revocation_layer.rue:21:75
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
 - |-
-  `solution` comes from the solution and is passed to a recursive call to a `for` loop, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at revocation_layer.rue:21:58
+  `solution` comes from the solution and is passed to a recursive call to a `for` loop, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at revocation_layer.rue:21:75
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
 - |-
   `this_mod_hash` comes from the solution and flows into the `puzzle_hash` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at revocation_layer.rue:40:13
