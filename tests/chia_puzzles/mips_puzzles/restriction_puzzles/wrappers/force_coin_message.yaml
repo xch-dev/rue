@@ -29,5 +29,11 @@ tests:
   clvm_error: path into atom
 diagnostics:
 - |-
+  `conditions` comes from the solution and is output as conditions as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses those conditions, and a relayer can replace them and the spend still succeeds at force_coin_message.rue:10:22
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
+  `conditions.first` comes from the solution and is output as a condition as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses that condition, and a relayer can replace it and the spend still succeeds at force_coin_message.rue:16:21
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
   `conditions.rest` comes from the solution and is passed to a recursive call to `check_conditions`, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at force_coin_message.rue:22:20
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

@@ -18,6 +18,7 @@ mod matches;
 mod naming;
 mod narrowing;
 mod operators;
+mod passthrough_conditions;
 mod prelude;
 mod recursion;
 mod returns;
@@ -99,6 +100,10 @@ pub(crate) const INPUT_PASSES: &[InputPass] = &[
     InputPass {
         lints: malleable_condition::LINTS,
         run: malleable_condition::check,
+    },
+    InputPass {
+        lints: passthrough_conditions::LINTS,
+        run: passthrough_conditions::check,
     },
 ];
 

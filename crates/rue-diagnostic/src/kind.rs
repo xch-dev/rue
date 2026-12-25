@@ -1297,6 +1297,7 @@ mod tests {
             "unfulfilled_lint_expectation",
             "unchecked_shape",
             "malleable_condition",
+            "passthrough_conditions",
         ];
 
         let all_names: Vec<&str> = Lint::ALL.iter().map(|lint| lint.name()).collect();

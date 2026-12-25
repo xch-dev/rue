@@ -53,6 +53,9 @@ tests:
   total_cost: 24317460
 diagnostics:
 - |-
+  `inner_puzzle` comes from the solution and the conditions it returns are output as they are; no trusted signature covers `inner_puzzle` and no assertion pins it to the coin, so whoever provides the solution chooses the puzzle that runs and every condition it returns at graftroot_dl_offers.rue:28:22
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
   `inner_puzzle` comes from the solution and is passed to a recursive call to `assert_stores`, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at graftroot_dl_offers.rue:97:5
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
 - |-

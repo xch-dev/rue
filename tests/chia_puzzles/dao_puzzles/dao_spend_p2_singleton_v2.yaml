@@ -106,6 +106,9 @@ tests:
   total_cost: 61765112
 diagnostics:
 - |-
+  `conditions` comes from the solution and is output as conditions as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses those conditions, and a relayer can replace them and the spend still succeeds at dao_spend_p2_singleton_v2.rue:47:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
   `treasury_singleton_struct.launcher_id` comes from the solution and flows into the `memos` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at dao_spend_p2_singleton_v2.rue:57:9
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
 - |-

@@ -29,6 +29,9 @@ tests:
   clvm_error: clvm raise ()
 diagnostics:
 - |-
+  `delegated_puzzle` comes from the solution and the conditions it returns are output as they are; no trusted signature covers `delegated_puzzle` and no assertion pins it to the coin, so whoever provides the solution chooses the puzzle that runs and every condition it returns at p2_delegated_puzzle_or_hidden_puzzle.rue:13:22
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
   `original_public_key` comes from the solution and is declared `PublicKey | nil`, which nothing checks at run time; compared against nil where only the comparison's truthiness is observed, it's compiled to a truthiness test that a pair passes, so a malformed value is silently treated as non-nil instead of failing the spend at p2_delegated_puzzle_or_hidden_puzzle.rue:15:8
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), guard its shape first with a check that fails on pairs, such as `assert (original_public_key as Any) is PublicKey | nil`, or allow `unchecked_shape` if the declared type is an accepted assumption
 - |-

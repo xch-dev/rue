@@ -39,6 +39,9 @@ tests:
   clvm_error: clvm raise ()
 diagnostics:
 - |-
+  `puzzle_reveal` comes from the solution and the conditions it returns are output as they are; no trusted signature covers `puzzle_reveal` and no assertion pins it to the coin, so whoever provides the solution chooses the puzzle that runs and every condition it returns at revocation_layer.rue:17:16
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
   `puzzle_reveal` comes from the solution and is passed to a recursive call to a `for` loop, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at revocation_layer.rue:21:75
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
 - |-

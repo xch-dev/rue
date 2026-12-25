@@ -58,6 +58,9 @@ diagnostics:
   `extra_delta` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at cat.harmless-rename.rue:155:31
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
 - |-
+  The conditions returned by a call this analysis cannot see into (an if-selected or computed callee) are output as they are, and this puzzle never looks at them, so the callee can output any condition, including the ones this puzzle is meant to control at cat.harmless-rename.rue:155:31
+    note: Check or rebuild each condition before returning them (a `for` loop or a recursive function over the list), or allow `passthrough_conditions` here if the inner puzzle is meant to output anything
+- |-
   `inner_solution` comes from the solution and is passed to a recursive call to a `for` loop, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at cat.harmless-rename.rue:208:20
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
 - |-

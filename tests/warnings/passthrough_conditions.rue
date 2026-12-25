@@ -1,0 +1,346 @@
+#![warn(passthrough_conditions)]
+
+// Cases that are reported are marked "Reported"; the snapshot records each warning. Conditions
+// that the puzzle didn't build are passed through when they're output as they are: a solution
+// value, or what a function the analysis can't see into returns. A solution value, and what a
+// function from the solution returns, are reported unless a trusted signature covers the value or
+// the function (see `malleable_condition`). What a `#[curried]` function or an `extern fn`
+// returns is reported unless the puzzle looks at it somewhere.
+
+struct Sol {
+    nonce: Int,
+    conditions: List<Condition>,
+}
+
+struct Out {
+    state: Int,
+    conditions: List<Condition>,
+}
+
+struct State {
+    a: Bytes32,
+    b: Int,
+}
+
+struct Layer {
+    inner: fn(...s: Any) -> List<Condition>,
+}
+
+struct RawPayment {
+    opcode: Int,
+    puzzle_hash: Bytes32,
+    amount: Int,
+}
+
+// Reported: whoever provides the solution chooses every condition.
+fn main(conditions: List<Condition>) -> List<Condition> {
+    conditions
+}
+
+// Not reported: the signature covers the conditions, under a key that's curried.
+export fn signed(#[curried] pk: PublicKey, conditions: List<Condition>) -> List<Condition> {
+    [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+}
+
+// Reported: the signature covers another value.
+export fn wrong_message(#[curried] pk: PublicKey, conditions: List<Condition>) -> List<Condition> {
+    [AggSigMe { public_key: pk, message: tree_hash(nil) }, ...conditions]
+}
+
+// Reported: a key from the solution signs nothing.
+export fn solution_key(pk: PublicKey, conditions: List<Condition>) -> List<Condition> {
+    [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+}
+
+// Reported: `AggSigUnsafe` commits to no coin data, so it binds nothing.
+export fn unsafe_signature(
+    #[curried] pk: PublicKey,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    [AggSigUnsafe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+}
+
+// Reported: only one branch signs.
+export fn signed_on_one_path(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    if flag {
+        [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+    } else {
+        conditions
+    }
+}
+
+// Not reported: both branches sign.
+export fn signed_on_both_paths(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    if flag {
+        [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+    } else {
+        [
+            AggSigMe { public_key: pk, message: tree_hash(conditions) },
+            Remark { rest: nil },
+            ...conditions,
+        ]
+    }
+}
+
+// Not reported: the conditions are curried.
+export fn curried_conditions(#[curried] conditions: List<Condition>) -> List<Condition> {
+    conditions
+}
+
+// Reported: a single condition from the solution.
+export fn one_condition(#[curried] ph: Bytes32, condition: Condition) -> List<Condition> {
+    [condition, CreateCoin { puzzle_hash: ph, amount: 1 }]
+}
+
+// Reported: a field of the solution, before the puzzle's own conditions.
+export fn solution_field(#[curried] ph: Bytes32, sol: Sol) -> List<Condition> {
+    [...sol.conditions, CreateCoin { puzzle_hash: ph, amount: sol.nonce }]
+}
+
+// Reported: in a field of the struct that's returned.
+export fn returned_struct(sol: Sol) -> Out {
+    Out { state: 1, conditions: sol.conditions }
+}
+
+// Reported: in the tuple that's returned.
+export fn returned_tuple(conditions: List<Condition>) -> (Int, List<Condition>) {
+    (1, conditions)
+}
+
+// Not reported: the state isn't conditions, although it comes from the solution.
+export fn returned_state(#[curried] ph: Bytes32, state: State) -> (State, List<Condition>) {
+    (state, [CreateCoin { puzzle_hash: ph, amount: 1 }])
+}
+
+// Reported: an `Any` can hold a condition (fail closed).
+export fn returned_any_state(#[curried] ph: Bytes32, state: Any) -> (Any, List<Condition>) {
+    (state, [CreateCoin { puzzle_hash: ph, amount: 1 }])
+}
+
+// Reported: through a cast.
+export fn cast_from_any(sol: Any) -> List<Condition> {
+    unchecked_cast::<List<Condition>>(sol)
+}
+
+// Reported: a struct from the solution that's cast to a condition.
+export fn struct_cast_to_conditions(payment: RawPayment) -> List<Condition> {
+    unchecked_cast::<List<Condition>>([payment])
+}
+
+// Reported: through bindings, a branch and a helper that returns its parameter.
+export fn through_bindings(
+    #[curried] ph: Bytes32,
+    flag: Bool,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    let chosen = if flag {
+        conditions
+    } else {
+        [CreateCoin { puzzle_hash: ph, amount: 1 }]
+    };
+    let same = identity(chosen);
+    [Remark { rest: nil }, ...same]
+}
+
+fn identity(conditions: List<Condition>) -> List<Condition> {
+    conditions
+}
+
+// Reported: the rest of the list, without its first condition.
+export fn rest_only(conditions: List<Condition>) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    conditions.rest
+}
+
+// Reported: each item is output as it is. `malleable_condition` reports the loop too.
+export fn identity_loop(conditions: List<Condition>) -> List<Condition> {
+    for condition in conditions { condition }
+}
+
+// Reported: the conditions are checked, but whoever provides the solution still chooses them.
+export fn checked_solution(conditions: List<Condition>) -> List<Condition> {
+    for condition in conditions {
+        assert !(condition is CreateCoin);
+    }
+    conditions
+}
+
+// Not reported: solution data in the fields of conditions that the puzzle builds is
+// `malleable_condition`'s to report.
+export fn built_conditions(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    [CreateCoin { puzzle_hash: ph, amount }]
+}
+
+// Reported: the solution chooses the puzzle that's run.
+export fn solution_puzzle(
+    puzzle: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    puzzle(...solution)
+}
+
+// Not reported: the signature covers the puzzle.
+export fn signed_puzzle(
+    #[curried] pk: PublicKey,
+    puzzle: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    [AggSigMe { public_key: pk, message: tree_hash(puzzle) }, ...puzzle(...solution)]
+}
+
+// Reported: checking what it returns doesn't make the puzzle any less the solution's choice.
+export fn checked_solution_puzzle(
+    puzzle: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    let conditions = puzzle(...solution);
+    for condition in conditions {
+        assert !(condition is CreateCoin);
+    }
+    conditions
+}
+
+// Reported: a puzzle that's read from the solution.
+export fn puzzle_in_a_field(
+    sol: (fn(...solution: Any) -> List<Condition>, Any),
+) -> List<Condition> {
+    let puzzle = sol.first;
+    puzzle(...sol.rest)
+}
+
+// Reported: the inner puzzle's conditions are output after the puzzle's own assertion, which
+// doesn't restrict them.
+export fn inner_puzzle(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    my_id: Bytes32,
+    solution: Any,
+) -> List<Condition> {
+    [AssertMyCoinId { coin_id: my_id }, ...inner(...solution)]
+}
+
+// Reported once, where the inner puzzle is called: every use of the binding outputs it.
+export fn inner_puzzle_binding(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    flag: Bool,
+    solution: Any,
+) -> List<Condition> {
+    let conditions = inner(...solution);
+    if flag {
+        conditions
+    } else {
+        [Remark { rest: nil }, ...conditions]
+    }
+}
+
+// Not reported: the puzzle checks each condition before it returns them.
+export fn checked_inner_puzzle(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    let conditions = inner(...solution);
+    for condition in conditions {
+        assert !(condition is CreateCoin);
+    }
+    conditions
+}
+
+// Not reported: a helper checks them.
+export fn inner_puzzle_checked_by_helper(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    at_most_nine(inner(...solution))
+}
+
+fn at_most_nine(conditions: List<Condition>) -> List<Condition> {
+    let count = for _condition in conditions fold count = 0 { count + 1 };
+    assert count < 10;
+    conditions
+}
+
+// Reported: the helper only returns them.
+export fn inner_puzzle_through_helper(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    identity(inner(...solution))
+}
+
+// Not reported: each condition is rebuilt or output on its own.
+export fn morphed_inner_puzzle(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    #[curried] ph: Bytes32,
+    solution: Any,
+) -> List<Condition> {
+    for condition in inner(...solution) {
+        if condition is CreateCoin {
+            CreateCoin { puzzle_hash: ph, amount: condition.amount }
+        } else {
+            condition
+        }
+    }
+}
+
+// Reported: a single condition from the inner puzzle.
+export fn inner_condition(
+    #[curried] make: fn(amount: Int) -> Condition,
+    #[curried] amount: Int,
+) -> List<Condition> {
+    [make(amount)]
+}
+
+// Not reported: what the function returns is in a field of a condition, which is data.
+export fn inner_value(
+    #[curried] morpher: fn(hash: Bytes32) -> Bytes32,
+    #[curried] hash: Bytes32,
+) -> List<Condition> {
+    [CreateCoin { puzzle_hash: morpher(hash), amount: 1 }]
+}
+
+// Reported: in a field of the struct that's returned.
+export fn inner_puzzle_in_struct(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> Out {
+    Out { state: 1, conditions: inner(...solution) }
+}
+
+// Reported: a function that's read from a curried struct.
+export fn inner_puzzle_in_a_field(#[curried] layer: Layer, solution: Any) -> List<Condition> {
+    layer.inner(...solution)
+}
+
+// Reported for the function, and `malleable_condition` reports the amount: the conditions that are
+// built for a function the analysis can't see into are examined for the solution data in them.
+export fn conditions_for_inner_puzzle(
+    #[curried] ph: Bytes32,
+    #[curried] wrap: fn(conditions: List<Condition>) -> List<Condition>,
+    amount: Int,
+) -> List<Condition> {
+    wrap([CreateCoin { puzzle_hash: ph, amount }])
+}
+
+// Not reported: allowed on the statement.
+export fn allowed_statement(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    #[allow(passthrough_conditions)]
+    let conditions = inner(...solution);
+    [Remark { rest: nil }, ...conditions]
+}
+
+// Not reported: tests aren't entrypoints.
+test fn test_case(conditions: List<Condition>) -> List<Condition> {
+    conditions
+}

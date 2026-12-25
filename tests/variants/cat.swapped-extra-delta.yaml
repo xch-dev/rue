@@ -58,6 +58,9 @@ diagnostics:
   `extra_delta` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at cat.swapped-extra-delta.rue:155:31
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
 - |-
+  The conditions returned by a call this analysis cannot see into (an if-selected or computed callee) are output as they are, and this puzzle never looks at them, so the callee can output any condition, including the ones this puzzle is meant to control at cat.swapped-extra-delta.rue:155:31
+    note: Check or rebuild each condition before returning them (a `for` loop or a recursive function over the list), or allow `passthrough_conditions` here if the inner puzzle is meant to output anything
+- |-
   `extra_delta` comes from the solution and is declared `Int`, which nothing checks at run time; compared against nil where only the comparison's truthiness is observed, it's compiled to a truthiness test that a pair passes, so a malformed value is silently treated as non-nil instead of failing the spend at cat.swapped-extra-delta.rue:169:32
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), guard its shape first with a check that fails on pairs, such as `assert (extra_delta as Any) is Int`, or allow `unchecked_shape` if the declared type is an accepted assumption
 - |-
