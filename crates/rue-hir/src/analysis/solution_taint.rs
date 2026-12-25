@@ -96,7 +96,9 @@
 //! that can't be seen into, that it may be by `reach`, which looks through those the same way the
 //! walk does. So is a function that's called, when it's one of several, along with what it returns
 //! if it's one of the puzzle's own; a position in a struct or tuple that's conditions in only one
-//! reading of its type; and a list that's cast to a single condition.
+//! reading of its type; a list that's cast to a single condition; and what's in each place that can
+//! hold conditions when a tuple, list or struct is written where it's read as something with another
+//! layout, such as `(1, (conditions, nil))` that's cast to a struct (see `Walker::note_reshaped`).
 //!
 //! Known limits of the pass-through classification, on top of the general ones below:
 //! entrypoints whose return type lists no condition element are skipped; a call result that is
@@ -113,7 +115,13 @@
 //! of a recursive call is left to the malleable findings; and intended pass-through wrappers
 //! with a curried inner puzzle warn until allowed. A condition in a struct whose only field is
 //! spread is left to the malleable findings, and a condition that's built as a raw pair or list is
-//! reported by neither, even if its opcode is from the solution (`(opcode, arguments)`).
+//! reported by neither, even if its opcode is from the solution (`(opcode, arguments)`). What's
+//! signed inside of a tuple, list or struct that's written as another layout than it's read as warns
+//! on fully signed code, as it does in `malleable_condition`, and so does the state in a struct that's
+//! read back out of an `Any` by a cast. A part of a loop's or a recursive function's result
+//! (`(for c in conditions { c }).rest`) is left to the malleable findings too, and so are a function
+//! that's called again by a lambda that's passed to it, and the fields of a struct that's written in an
+//! optional field (`Outer { out: Out { .. } }` with `out: Out | nil`).
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -494,6 +502,32 @@ fn may_hold_conditions(db: &Database, ty: TypeId, elements: &[TypeId]) -> bool {
             }
             _ if in_struct => {}
             _ => return true,
+        }
+    }
+    false
+}
+
+/// Whether a type says that a value of it is, or holds, a condition. Unlike `may_hold_conditions`, a
+/// type that doesn't say what's in it, such as an `Any`, doesn't count.
+fn names_conditions(db: &Database, ty: TypeId, elements: &[TypeId]) -> bool {
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
+            Type::Struct(struct_) if is_variant(db, struct_, elements) => return true,
+            Type::Struct(struct_) => stack.push(struct_.inner),
+            Type::Apply(apply) => {
+                stack.push(apply.inner);
+                stack.extend(apply.generics.values().copied());
+            }
+            _ => {}
         }
     }
     false
@@ -1053,6 +1087,35 @@ fn holds_conditions(shape: &Shape) -> bool {
         Shape::Either(pair, fields) => {
             holds_conditions(pair) || fields.values().any(|field| holds_conditions(field))
         }
+    }
+}
+
+/// Where in a position there can be conditions, with the shape of each part that holds them.
+fn condition_slots(
+    shape: &Rc<Shape>,
+    path: &mut Vec<TypePath>,
+    slots: &mut Vec<(Vec<TypePath>, Rc<Shape>)>,
+) {
+    match &**shape {
+        Shape::Pair(first, rest) => {
+            for (step, part) in [(TypePath::First, first), (TypePath::Rest, rest)] {
+                path.push(step);
+                condition_slots(part, path, slots);
+                path.pop();
+            }
+        }
+        Shape::Struct(fields) => {
+            let mut fields: Vec<_> = fields.iter().collect();
+            fields.sort_unstable_by_key(|&(slot, _)| slot);
+            for ((field, _), part) in fields {
+                let length = path.len();
+                path.extend(field);
+                condition_slots(part, path, slots);
+                path.truncate(length);
+            }
+        }
+        _ if holds_conditions(shape) => slots.push((path.clone(), shape.clone())),
+        _ => {}
     }
 }
 
@@ -2025,6 +2088,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         reach_steps: 0,
         reach_via: Vec::new(),
         reach_functions: Vec::new(),
+        reach_trusted: false,
     };
     walker.walk_output(function.body, &Vec::new(), 0, true);
     let Walker {
@@ -3678,6 +3742,9 @@ struct Walker<'a> {
     reach_via: Vec<SymbolId>,
     /// The functions that `reach` found a callee to be, with the environment they're written in.
     reach_functions: Vec<(SymbolId, Vec<Rc<Frame>>)>,
+    /// Whether `reach` came to something that's neither from the solution nor one of the puzzle's
+    /// own functions: a `#[curried]` parameter or an `extern fn`.
+    reach_trusted: bool,
 }
 
 /// One projection that's still to be applied to a value that `reach` is following.
@@ -4487,7 +4554,11 @@ impl Walker<'_> {
         // item that is itself a list or pair is read as a condition whose opcode is its first
         // element — however it was written (a call result, an if branch, a let binding, a
         // union-typed parameter). The whole subtree is walked without output structure.
-        let is_built = matches!(self.db.hir(hir), Hir::List(_) | Hir::Pair(..));
+        let is_built = match self.db.hir(hir) {
+            // `[...list]` is the list
+            Hir::List(list) => list.nil_terminated || list.items.len() > 1,
+            node => matches!(node, Hir::Pair(..)),
+        };
         let is_list = self.in_list_item && (is_built || is_list_typed(self.db, hir));
         if structure && is_list && !is_built {
             self.note_list_item(hir, env, region, &read_as);
@@ -4498,6 +4569,15 @@ impl Walker<'_> {
                 let list_type = self.db.hir_type(hir);
                 // What the list is output as, which is a tuple or a struct if it's cast to one
                 let mut output = self.shape.clone();
+                let is_reshaped = match &*output {
+                    Shape::Struct(_) => true,
+                    Shape::Either(..) => self.is_cast_to(hir, &read_as, true),
+                    _ => false,
+                };
+                if is_reshaped {
+                    self.note_reshaped(hir, env, region, structure, &read_as);
+                    self.projecting += 1;
+                }
                 for (index, &item) in list.items.iter().enumerate() {
                     // An item that is a pair with an atom first is a condition whose opcode
                     // is that atom — a `(1, AggSigMe { .. })` item outputs as a Remark whose
@@ -4561,6 +4641,9 @@ impl Walker<'_> {
                     self.positions.truncate(positions);
                     self.in_list_item = saved;
                 }
+                if is_reshaped {
+                    self.projecting -= 1;
+                }
             }
             Hir::Pair(first, rest) => {
                 // A list item that is a pair whose first element is an atom is a condition
@@ -4584,6 +4667,9 @@ impl Walker<'_> {
                     _ => self.shape.clone(),
                 };
                 // A pair cast to a struct: the fields can't be told apart here
+                if matches!(&*self.shape, Shape::Struct(_) | Shape::Either(..)) {
+                    self.note_reshaped(hir, env, region, structure, &read_as);
+                }
                 let structure = structure && !matches!(&*shape, Shape::Struct(_));
                 let rest_structure = rest_structure && structure;
                 let (cons, first_shape, rest_shape) = match &*shape {
@@ -4612,6 +4698,12 @@ impl Walker<'_> {
             }
             Hir::Struct(initializer) => {
                 let paths = field_paths(self.db, initializer.ty);
+                if matches!(
+                    &*self.shape,
+                    Shape::Struct(_) | Shape::Pair(..) | Shape::Either(..)
+                ) {
+                    self.note_reshaped(hir, env, region, structure, &read_as);
+                }
                 for field in &initializer.fields {
                     let field_value = self.value_of(field.value, env, FIELDS_DEPTH);
                     if !field_value.taint.is_empty() || field_value.unknown {
@@ -5344,9 +5436,13 @@ impl Walker<'_> {
                         };
                         // One of the puzzle's own functions can return the solution's conditions,
                         // which checking them doesn't change
-                        let reached = self.reached(hir, env, Reading::Own);
-                        let returned = reached.into_iter().filter(|found| {
-                            matches!(found, Reached::Solution { puzzle: false, .. })
+                        let reading = self.own_reading(hir, &read_as);
+                        let reached = self.reached(hir, env, reading);
+                        // So can a function from the solution that one of them calls
+                        let is_pure = callee_value.pure && !callee_value.unknown;
+                        let returned = reached.into_iter().filter(|found| match found {
+                            Reached::Solution { puzzle, .. } => !puzzle || !is_pure,
+                            Reached::Call { .. } => false,
                         });
                         let is_typed = self.typed_as_conditions(hir, &read_as);
                         self.push_reached(hir, region, is_typed, returned.collect());
@@ -5367,9 +5463,18 @@ impl Walker<'_> {
                 } else {
                     if self.passes_whole(structure) {
                         let root = self.callee_root(call.function, env, CALLEE_DEPTH);
+                        // Past the depth that it looks through, it can still be the solution's
+                        let taint = if root == CalleeRoot::Computed {
+                            self.reached(call.function, env, Reading::Own)
+                                .into_iter()
+                                .filter_map(Reached::into_entry)
+                                .collect()
+                        } else {
+                            Taint::new()
+                        };
                         self.passed.push(Passed {
                             source: PassedSource::Call(root),
-                            taint: Taint::new(),
+                            taint,
                             region,
                             hir,
                             srcloc: self.passed_srcloc(hir),
@@ -5469,7 +5574,7 @@ impl Walker<'_> {
     ) {
         if self.passes_whole(structure) {
             let typed = self.typed_as_conditions(hir, read_as);
-            let reading = self.own_reading(hir);
+            let reading = self.own_reading(hir, read_as);
             let reached = self.reached(hir, env, reading);
             self.push_reached(hir, region, typed, reached);
         }
@@ -5484,7 +5589,7 @@ impl Walker<'_> {
             && !self.enclosing.iter().any(|&(_, in_item)| in_item)
         {
             let typed = self.typed_as_conditions(hir, &[]);
-            let reading = self.own_reading(hir);
+            let reading = self.own_reading(hir, &[]);
             let reached = self.reached(hir, env, reading);
             self.push_reached(hir, region, typed, reached);
         }
@@ -5507,12 +5612,141 @@ impl Walker<'_> {
         }
     }
 
-    /// How a value in output position is read: if its own type holds no conditions, it's only output
-    /// as them because of a cast around it, which is what's decided after the walk.
-    fn own_reading(&self, hir: HirId) -> Reading {
-        match self.db.hir_type(hir) {
-            Some(ty) if !may_hold_conditions(self.db, ty, self.elements) => Reading::Cast,
-            _ => Reading::Own,
+    /// Records the conditions in a tuple, list or struct that's written where it's read as something
+    /// with another layout, such as `(1, (conditions, nil))` that's cast to a struct. The parts of it
+    /// aren't what the output is made of, so each part of the output that can hold conditions is
+    /// followed to what's laid out there instead.
+    fn note_reshaped(
+        &mut self,
+        hir: HirId,
+        env: &Env,
+        region: usize,
+        structure: bool,
+        read_as: &[ReadAs],
+    ) {
+        if !self.passes_whole(structure) {
+            return;
+        }
+        let initializer = match self.db.hir(hir) {
+            Hir::Struct(initializer) => Some(initializer),
+            _ => None,
+        };
+        let paths = initializer.map_or_else(HashMap::new, |initializer| {
+            field_paths(self.db, initializer.ty)
+        });
+        let tail = initializer
+            .filter(|initializer| initializer.tail.is_some())
+            .map(|initializer| vec![TypePath::Rest; initializer.fields.len()]);
+        let (pair, fields) = match &*self.shape {
+            Shape::Struct(fields) => (None, Some(fields)),
+            Shape::Pair(..) => (initializer.map(|_| &self.shape), None),
+            // Which one it is depends on what it's cast to
+            Shape::Either(pair, fields) => (
+                initializer
+                    .filter(|_| self.is_cast_to(hir, read_as, false))
+                    .map(|_| pair),
+                self.is_cast_to(hir, read_as, true).then_some(fields),
+            ),
+            _ => (None, None),
+        };
+        // One of the structs that the position is declared to hold isn't read as another
+        let fields = fields.filter(|fields| {
+            initializer.is_none()
+                || !paths
+                    .iter()
+                    .all(|(name, path)| fields.contains_key(&(path.clone(), name.clone())))
+        });
+        let mut slots = Vec::new();
+        if let Some(fields) = fields {
+            // The struct's fields in the same place are walked as what's there
+            let others = fields
+                .iter()
+                .filter(|((slot, _), _)| !paths.values().any(|path| path == slot))
+                .map(|(slot, shape)| (slot.clone(), shape.clone()))
+                .collect();
+            condition_slots(&Rc::new(Shape::Struct(others)), &mut Vec::new(), &mut slots);
+        }
+        if let Some(pair) = pair {
+            condition_slots(pair, &mut Vec::new(), &mut slots);
+        }
+        // What's in the rest of a struct that's updated is walked as a whole
+        slots.retain(|(slot, _)| tail.as_ref().is_none_or(|tail| !slot.starts_with(tail)));
+        for (slot, shape) in slots {
+            // Only a slot that's declared to hold conditions makes them out of something else
+            let is_named = read_as.iter().any(|part| {
+                let path = [&part.path[..], &slot].concat();
+                part.from.is_empty()
+                    && types_at(self.db, part.ty, &path, self.elements)
+                        .0
+                        .iter()
+                        .any(|&ty| names_conditions(self.db, ty, self.elements))
+            });
+            let item = matches!(*shape, Shape::Item);
+            let reading = match is_named {
+                true if item => Reading::Item,
+                true => Reading::Cast,
+                false => Reading::Own,
+            };
+            let mut found = Vec::new();
+            let mut visited = HashSet::new();
+            for (part, rest) in literal_parts(self.db, hir, &slot) {
+                // An atom isn't conditions, whatever it's cast to
+                let reading = part_reading(self.db, reading, part);
+                let steps = layout_steps(rest);
+                self.reach(part, env, &steps, reading, &mut visited, &mut found);
+            }
+            self.reach_functions.clear();
+            let mut seen = HashSet::new();
+            found.retain(|reached| seen.insert(reached.clone()));
+            let saved = std::mem::replace(&mut self.in_list_item, item);
+            self.push_reached(hir, region, true, found);
+            self.in_list_item = saved;
+        }
+    }
+
+    /// Whether a value is read as another type than its own that holds conditions: a struct, or a tuple
+    /// or a list. A union of both doesn't tell which one it is, and the value can be either without a
+    /// cast.
+    fn is_cast_to(&self, hir: HirId, read_as: &[ReadAs], as_struct: bool) -> bool {
+        read_as.iter().any(|part| {
+            if !part.from.is_empty() {
+                return false;
+            }
+            let mut members = Vec::new();
+            for ty in types_at(self.db, part.ty, &part.path, self.elements).0 {
+                shape_members(self.db, ty, FIELDS_DEPTH, &mut members);
+            }
+            members.retain(|&ty| names_conditions(self.db, ty, self.elements));
+            !members.is_empty()
+                && members.iter().all(|&ty| {
+                    is_struct(self.db, ty) == as_struct
+                        && self
+                            .db
+                            .hir_type(hir)
+                            .is_none_or(|own| !same_type(self.db, own, ty))
+                })
+        })
+    }
+
+    /// How a value in output position is read: if its own type holds no conditions, or doesn't say
+    /// that it does, it's only output as them because of a cast around it. What's in it can have a
+    /// type that holds none either, such as a `List<Payment>` in an `Any` field.
+    fn own_reading(&self, hir: HirId, read_as: &[ReadAs]) -> Reading {
+        let Some(ty) = self.db.hir_type(hir) else {
+            return Reading::Own;
+        };
+        let is_cast = !names_conditions(self.db, ty, self.elements)
+            && read_as.iter().any(|part| {
+                part.from.is_empty()
+                    && types_at(self.db, part.ty, &part.path, self.elements)
+                        .0
+                        .iter()
+                        .any(|&ty| names_conditions(self.db, ty, self.elements))
+            });
+        if is_cast || !may_hold_conditions(self.db, ty, self.elements) {
+            Reading::Cast
+        } else {
+            Reading::Own
         }
     }
 
@@ -5572,7 +5806,8 @@ impl Walker<'_> {
         if !visited.insert((hir, frame, steps.to_vec(), reading)) {
             return;
         }
-        self.reach_steps += 1;
+        // The projections are kept for each node, so a long chain of them is work too
+        self.reach_steps += 1 + steps.len() / FIELDS_DEPTH;
         if self.reach_steps > STEP_BUDGET {
             self.budget_exceeded = true;
             return;
@@ -5611,6 +5846,7 @@ impl Walker<'_> {
                 {
                     self.reach_functions.push((*symbol, env.to_vec()));
                 }
+                Symbol::Function(_) => self.reach_trusted = true,
                 Symbol::Constant(constant) => {
                     self.reach(constant.value.hir, env, steps, reading, visited, found);
                 }
@@ -5655,6 +5891,8 @@ impl Walker<'_> {
                             path,
                             puzzle: false,
                         });
+                    } else {
+                        self.reach_trusted = true;
                     }
                 }
                 _ => {}
@@ -5807,8 +6045,11 @@ impl Walker<'_> {
                 if is_spread {
                     // Where the first list ends isn't known, so neither is which item is read
                     let mut any = steps.to_vec();
-                    if let Some(step) = any.last_mut() {
+                    for step in any.iter_mut().rev() {
                         step.exact = false;
+                        if step.name != "rest" {
+                            break;
+                        }
                     }
                     for &arg in &call.args {
                         self.reach(arg, env, &any, reading, visited, found);
@@ -5860,6 +6101,7 @@ impl Walker<'_> {
         found: &mut Vec<Reached>,
     ) {
         let functions = std::mem::take(&mut self.reach_functions);
+        let trusted = std::mem::take(&mut self.reach_trusted);
         let mut callees = Vec::new();
         // Not the nodes that were already followed, since the functions found there are needed here
         let callee_visited = &mut HashSet::new();
@@ -5872,7 +6114,8 @@ impl Walker<'_> {
             &mut callees,
         );
         let functions = std::mem::replace(&mut self.reach_functions, functions);
-        let is_own = !functions.is_empty();
+        let is_own = !functions.is_empty() && !self.reach_trusted;
+        self.reach_trusted = trusted;
         for callee in functions {
             let Symbol::Function(function) = self.db.symbol(callee.0) else {
                 continue;
@@ -5979,7 +6222,12 @@ impl Walker<'_> {
                     self.reach(tail, env, steps, reading, visited, found);
                 }
             }
-            None if reading == Reading::Item => {}
+            // `[...list]` is the list
+            None if reading == Reading::Item => {
+                if let (Some(tail), []) = (tail, items) {
+                    self.reach(tail, env, &[], reading, visited, found);
+                }
+            }
             None => {
                 for &item in items.iter().chain(&tail) {
                     let reading = part_reading(self.db, reading, item);
@@ -6827,6 +7075,72 @@ fn with_step(steps: &[Step], name: &str) -> Vec<Step> {
         exact: true,
     });
     steps
+}
+
+/// What a value that's written as a tuple, list or struct has at the path, looking through the ones
+/// that are written inside of it, each with the rest of the path that's still to be read from it.
+/// It's more than one value if the path is to several fields of a struct.
+fn literal_parts<'a>(
+    db: &Database,
+    hir: HirId,
+    path: &'a [TypePath],
+) -> Vec<(HirId, &'a [TypePath])> {
+    let mut parts = Vec::new();
+    let mut stack = vec![(hir, path)];
+    while let Some((hir, path)) = stack.pop() {
+        match (db.hir(hir), path) {
+            (Hir::Pair(first, _), [TypePath::First, path @ ..]) => stack.push((*first, path)),
+            (Hir::Pair(_, rest), [TypePath::Rest, path @ ..]) => stack.push((*rest, path)),
+            (Hir::Struct(initializer), [_, ..]) => {
+                let paths = field_paths(db, initializer.ty);
+                for field in &initializer.fields {
+                    let Some(field_path) = paths.get(&field.name) else {
+                        continue;
+                    };
+                    if let Some(path) = path.strip_prefix(&field_path[..]) {
+                        stack.push((field.value, path));
+                    } else if field_path.starts_with(path) {
+                        stack.push((field.value, &[]));
+                    }
+                }
+                if let Some(tail) = &initializer.tail {
+                    let before = vec![TypePath::Rest; initializer.fields.len()];
+                    if let Some(path) = path.strip_prefix(&before[..]) {
+                        stack.push((tail.value, path));
+                    }
+                }
+            }
+            (Hir::List(list), [..]) => {
+                let index = path
+                    .iter()
+                    .take_while(|&&step| step == TypePath::Rest)
+                    .count();
+                let items = list.items.len() - usize::from(!list.nil_terminated);
+                match &path[index..] {
+                    [TypePath::First, path @ ..] if index < items => {
+                        stack.push((list.items[index], path));
+                    }
+                    _ => parts.push((hir, path)),
+                }
+            }
+            _ => parts.push((hir, path)),
+        }
+    }
+    parts
+}
+
+/// The steps that read what's laid out at the path.
+fn layout_steps(path: &[TypePath]) -> Vec<Step> {
+    path.iter()
+        .rev()
+        .map(|step| Step {
+            name: match step {
+                TypePath::First => "first".to_string(),
+                TypePath::Rest => "rest".to_string(),
+            },
+            exact: true,
+        })
+        .collect()
 }
 
 /// A path without the layouts that its fields are read by, to report it.

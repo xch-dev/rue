@@ -592,3 +592,94 @@ export fn checked_own_function(flag: Bool, conditions: List<Condition>) -> List<
 fn nothing(_conditions: List<Condition>) -> List<Condition> {
     nil
 }
+
+struct Holder {
+    _count: Int,
+    value: Any,
+}
+
+type RunPuzzle = fn(puzzle: Puzzle, solution: Any) -> List<Condition>;
+
+// Reported for both: a field that doesn't say what's in it, whichever struct is chosen.
+export fn any_field_of_chosen(flag: Bool, a: Payments, b: Payments) -> List<Condition> {
+    let holder = if flag {
+        Holder { _count: 1, value: a.payments }
+    } else {
+        Holder { _count: 2, value: b.payments }
+    };
+    unchecked_cast::<List<Condition>>(holder.value)
+}
+
+// Not reported: whichever is chosen, a signature covers it.
+export fn any_field_of_chosen_signed(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    a: Payments,
+    b: Payments,
+) -> List<Condition> {
+    let holder = if flag {
+        Holder { _count: 1, value: a.payments }
+    } else {
+        Holder { _count: 2, value: b.payments }
+    };
+    [
+        AggSigMe { public_key: pk, message: tree_hash(a.payments) },
+        AggSigMe { public_key: pk, message: tree_hash(b) },
+        ...unchecked_cast::<List<Condition>>(holder.value),
+    ]
+}
+
+// Reported: a tuple that's cast to the struct that's returned.
+export fn tuple_as_struct(conditions: List<Condition>) -> Out {
+    (1, (conditions, nil)) as Out
+}
+
+// Reported: a struct that's cast to the tuple that's returned.
+export fn struct_as_tuple(conditions: List<Condition>) -> (Int, (List<Condition>, nil)) {
+    Out { state: 1, conditions } as (Int, (List<Condition>, nil))
+}
+
+// Not reported: the conditions are built, and the state is `malleable_condition`'s.
+export fn built_tuple_as_struct(#[curried] ph: Bytes32, amount: Int) -> Out {
+    unchecked_cast::<Out>((amount, ([CreateCoin { puzzle_hash: ph, amount }], nil)))
+}
+
+// Reported: the second condition can be either one of the last two, since the first list can be empty.
+export fn item_after_spread(
+    #[curried] first: List<Condition>,
+    condition: Condition,
+) -> List<Condition> {
+    let conditions = [...first, Remark { rest: nil }, condition];
+    if conditions is (Any, (Any, Any)) {
+        return [conditions.rest.first];
+    }
+    nil
+}
+
+// Reported: a list that's only a spread is the list.
+export fn spread_as_condition(raw: List<Any>) -> List<Condition> {
+    [unchecked_cast::<Condition>([...raw])]
+}
+
+// Reported for the puzzle, which one of the puzzle's own functions runs, although what it returns is
+// checked.
+export fn checked_own_runner(flag: Bool, puzzle: Puzzle, solution: Any) -> List<Condition> {
+    let run: RunPuzzle = if flag {
+        run_puzzle
+    } else {
+        skip_puzzle
+    };
+    let conditions = run(puzzle, solution);
+    for condition in conditions {
+        assert !(condition is CreateCoin);
+    }
+    conditions
+}
+
+fn run_puzzle(puzzle: Puzzle, solution: Any) -> List<Condition> {
+    puzzle(...solution)
+}
+
+fn skip_puzzle(_puzzle: Puzzle, _solution: Any) -> List<Condition> {
+    nil
+}
