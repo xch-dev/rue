@@ -121,7 +121,10 @@
 //! read back out of an `Any` by a cast. A part of a loop's or a recursive function's result
 //! (`(for c in conditions { c }).rest`) is left to the malleable findings too, and so are a function
 //! that's called again by a lambda that's passed to it, and the fields of a struct that's written in an
-//! optional field (`Outer { out: Out { .. } }` with `out: Out | nil`).
+//! optional field (`Outer { out: Out { .. } }` with `out: Out | nil`). A tuple or list that's written
+//! where it's cast to a union of a struct and a tuple (`unchecked_cast::<Two | (Int,
+//! List<Condition>)>((conditions, (nil, nil)))`) is read as the tuple, so conditions that are only in
+//! the struct's place are reported by neither.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -2089,6 +2092,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         reach_via: Vec::new(),
         reach_functions: Vec::new(),
         reach_trusted: false,
+        reach_hidden: None,
     };
     walker.walk_output(function.body, &Vec::new(), 0, true);
     let Walker {
@@ -3745,6 +3749,9 @@ struct Walker<'a> {
     /// Whether `reach` came to something that's neither from the solution nor one of the puzzle's
     /// own functions: a `#[curried]` parameter or an `extern fn`.
     reach_trusted: bool,
+    /// The type of the value that `reach` is following, if it's inside of one whose own type holds no
+    /// conditions. Whether a cast makes it one is only known after the walk.
+    reach_hidden: Option<TypeId>,
 }
 
 /// One projection that's still to be applied to a value that `reach` is following.
@@ -3778,19 +3785,54 @@ enum Reached {
         parameter: SymbolId,
         path: Vec<String>,
         puzzle: bool,
+        hidden: Option<TypeId>,
     },
     /// The result of a call that can't be seen into, of a function that isn't from the solution,
     /// with the bindings and parameters that carry it.
     Call {
         root: CalleeRoot,
         via: Vec<SymbolId>,
+        hidden: Option<TypeId>,
     },
 }
 
-/// The nodes that `reach` has already followed, with the frame and the projections.
-type ReachVisited = HashSet<(HirId, usize, Vec<Step>, Reading)>;
+/// The nodes that `reach` has already followed, with the frame, the projections and the type that
+/// hides them (see `Walker::reach_hidden`).
+type ReachVisited = HashSet<(HirId, usize, Vec<Step>, Reading, Option<TypeId>)>;
 
 impl Reached {
+    /// The type of the value, if it holds no conditions unless a cast makes it one.
+    fn hidden(&self) -> Option<TypeId> {
+        match self {
+            Reached::Solution { hidden, .. } | Reached::Call { hidden, .. } => *hidden,
+        }
+    }
+
+    /// Whether the other one is only a part of this one, so that whatever covers this covers it too.
+    fn has_part(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Reached::Solution {
+                    parameter,
+                    path,
+                    puzzle,
+                    hidden,
+                },
+                Reached::Solution {
+                    parameter: other_parameter,
+                    path: other_path,
+                    puzzle: other_puzzle,
+                    ..
+                },
+            ) => {
+                (parameter, puzzle, hidden) == (other_parameter, other_puzzle, &None)
+                    && other_path.len() > path.len()
+                    && other_path.starts_with(path)
+            }
+            _ => false,
+        }
+    }
+
     /// The solution data, if it's that.
     fn into_entry(self) -> Option<Entry> {
         match self {
@@ -4571,7 +4613,7 @@ impl Walker<'_> {
                 let mut output = self.shape.clone();
                 let is_reshaped = match &*output {
                     Shape::Struct(_) => true,
-                    Shape::Either(..) => self.is_cast_to(hir, &read_as, true),
+                    Shape::Either(..) => self.is_cast_to(hir, &read_as, Some(true)),
                     _ => false,
                 };
                 if is_reshaped {
@@ -5637,31 +5679,48 @@ impl Walker<'_> {
         let tail = initializer
             .filter(|initializer| initializer.tail.is_some())
             .map(|initializer| vec![TypePath::Rest; initializer.fields.len()]);
+        // One of the structs that the position is declared to hold isn't read as another
+        let is_declared = |fields: &Slots| {
+            initializer.is_some()
+                && paths
+                    .iter()
+                    .all(|(name, path)| fields.contains_key(&(path.clone(), name.clone())))
+        };
         let (pair, fields) = match &*self.shape {
             Shape::Struct(fields) => (None, Some(fields)),
             Shape::Pair(..) => (initializer.map(|_| &self.shape), None),
-            // Which one it is depends on what it's cast to
-            Shape::Either(pair, fields) => (
-                initializer
-                    .filter(|_| self.is_cast_to(hir, read_as, false))
-                    .map(|_| pair),
-                self.is_cast_to(hir, read_as, true).then_some(fields),
-            ),
+            // Which one it is depends on what it's cast to. A struct that's none of the union's own
+            // can be any of them.
+            Shape::Either(pair, fields) => {
+                let to_struct = self.is_cast_to(hir, read_as, Some(true));
+                let to_pair = initializer.is_some() && self.is_cast_to(hir, read_as, Some(false));
+                let to_any = initializer.is_some()
+                    && !is_declared(fields)
+                    && !to_struct
+                    && !to_pair
+                    && self.is_cast_to(hir, read_as, None);
+                (
+                    (to_pair || to_any).then_some(pair),
+                    (to_struct || to_any).then_some(fields),
+                )
+            }
             _ => (None, None),
         };
-        // One of the structs that the position is declared to hold isn't read as another
-        let fields = fields.filter(|fields| {
-            initializer.is_none()
-                || !paths
-                    .iter()
-                    .all(|(name, path)| fields.contains_key(&(path.clone(), name.clone())))
-        });
+        let is_either = pair.is_some() && fields.is_some();
+        let fields = fields.filter(|fields| !is_declared(fields));
         let mut slots = Vec::new();
         if let Some(fields) = fields {
-            // The struct's fields in the same place are walked as what's there
+            // The struct's fields in the same place are walked as what's there, but only the ones with
+            // the same name if it can be a pair too
+            let by_name = matches!(&*self.shape, Shape::Either(..));
+            let is_walked = |slot: &[TypePath]| {
+                paths.iter().any(|(name, path)| {
+                    path == slot && (!by_name || fields.keys().any(|(_, field)| field == name))
+                })
+            };
             let others = fields
                 .iter()
-                .filter(|((slot, _), _)| !paths.values().any(|path| path == slot))
+                .filter(|((slot, _), _)| !is_walked(slot))
                 .map(|(slot, shape)| (slot.clone(), shape.clone()))
                 .collect();
             condition_slots(&Rc::new(Shape::Struct(others)), &mut Vec::new(), &mut slots);
@@ -5671,6 +5730,7 @@ impl Walker<'_> {
         }
         // What's in the rest of a struct that's updated is walked as a whole
         slots.retain(|(slot, _)| tail.as_ref().is_none_or(|tail| !slot.starts_with(tail)));
+        let mut passed = Vec::new();
         for (slot, shape) in slots {
             // Only a slot that's declared to hold conditions makes them out of something else
             let is_named = read_as.iter().any(|part| {
@@ -5698,16 +5758,29 @@ impl Walker<'_> {
             self.reach_functions.clear();
             let mut seen = HashSet::new();
             found.retain(|reached| seen.insert(reached.clone()));
+            passed.push((item, found));
+        }
+        if is_either {
+            // What's a part of a list in one reading can be the whole list in the other
+            let all: Vec<Reached> = passed
+                .iter()
+                .flat_map(|(_, found)| found.iter().cloned())
+                .collect();
+            for (_, found) in &mut passed {
+                found.retain(|reached| !all.iter().any(|other| other.has_part(reached)));
+            }
+        }
+        for (item, found) in passed {
             let saved = std::mem::replace(&mut self.in_list_item, item);
             self.push_reached(hir, region, true, found);
             self.in_list_item = saved;
         }
     }
 
-    /// Whether a value is read as another type than its own that holds conditions: a struct, or a tuple
-    /// or a list. A union of both doesn't tell which one it is, and the value can be either without a
-    /// cast.
-    fn is_cast_to(&self, hir: HirId, read_as: &[ReadAs], as_struct: bool) -> bool {
+    /// Whether a value is read as another type than its own that holds conditions: a struct, a tuple or
+    /// a list, or a union of both. That doesn't tell which one it is, and a tuple or a list can be
+    /// either without a cast.
+    fn is_cast_to(&self, hir: HirId, read_as: &[ReadAs], as_struct: Option<bool>) -> bool {
         read_as.iter().any(|part| {
             if !part.from.is_empty() {
                 return false;
@@ -5719,7 +5792,7 @@ impl Walker<'_> {
             members.retain(|&ty| names_conditions(self.db, ty, self.elements));
             !members.is_empty()
                 && members.iter().all(|&ty| {
-                    is_struct(self.db, ty) == as_struct
+                    as_struct.is_none_or(|as_struct| is_struct(self.db, ty) == as_struct)
                         && self
                             .db
                             .hir_type(hir)
@@ -5752,6 +5825,7 @@ impl Walker<'_> {
 
     fn push_reached(&mut self, hir: HirId, region: usize, typed: bool, reached: Vec<Reached>) {
         for reached in reached {
+            let hidden = reached.hidden();
             let (source, via) = match &reached {
                 Reached::Solution { puzzle: false, .. } => (PassedSource::Solution, Vec::new()),
                 Reached::Solution { puzzle: true, .. } => {
@@ -5772,8 +5846,8 @@ impl Walker<'_> {
                 item: self.in_list_item,
                 enclosing: self.enclosing.clone(),
                 via,
-                typed,
-                ty: self.db.hir_type(hir),
+                typed: typed && hidden.is_none(),
+                ty: hidden.or_else(|| self.db.hir_type(hir)),
                 in_cast: self.in_cast,
             });
         }
@@ -5802,25 +5876,42 @@ impl Walker<'_> {
         visited: &mut ReachVisited,
         found: &mut Vec<Reached>,
     ) {
-        let frame = env.last().map_or(0, |frame| frame.id);
-        if !visited.insert((hir, frame, steps.to_vec(), reading)) {
-            return;
-        }
-        // The projections are kept for each node, so a long chain of them is work too
-        self.reach_steps += 1 + steps.len() / FIELDS_DEPTH;
-        if self.reach_steps > STEP_BUDGET {
-            self.budget_exceeded = true;
-            return;
-        }
-        // Data that's next to the conditions in what's output, such as a puzzle's state
+        let outer_hidden = self.reach_hidden;
+        // Data that's next to the conditions in what's output, such as a puzzle's state, unless a cast
+        // makes it conditions, such as the `List<Payment>` of a struct that's cast to another one
         if steps.is_empty()
             && reading == Reading::Own
-            && value_type(self.db, hir)
-                .is_some_and(|ty| !may_hold_conditions(self.db, ty, self.elements))
+            && let Some(ty) = value_type(self.db, hir)
         {
+            let is_data = !may_hold_conditions(self.db, ty, self.elements);
+            if is_data && !hides_struct(self.db, ty, self.elements) {
+                return;
+            }
+            if is_data
+                || outer_hidden.is_some()
+                    && !matches!(
+                        self.db.ty(resolved_type(self.db, ty)),
+                        Type::Any | Type::Generic(_)
+                    )
+            {
+                self.reach_hidden = Some(ty);
+            }
+        }
+        let frame = env.last().map_or(0, |frame| frame.id);
+        if !visited.insert((hir, frame, steps.to_vec(), reading, self.reach_hidden)) {
+            self.reach_hidden = outer_hidden;
             return;
         }
-        rue_types::grow_stack(|| self.reach_inner(hir, env, steps, reading, visited, found));
+        // The projections are kept for each node, so a long chain of them is work too, and so are long
+        // names
+        let length: usize = steps.iter().map(|step| 1 + step.name.len() / 64).sum();
+        self.reach_steps += 1 + length / FIELDS_DEPTH;
+        if self.reach_steps > STEP_BUDGET {
+            self.budget_exceeded = true;
+        } else {
+            rue_types::grow_stack(|| self.reach_inner(hir, env, steps, reading, visited, found));
+        }
+        self.reach_hidden = outer_hidden;
     }
 
     fn reach_inner(
@@ -5890,6 +5981,7 @@ impl Walker<'_> {
                             parameter: *symbol,
                             path,
                             puzzle: false,
+                            hidden: self.reach_hidden,
                         });
                     } else {
                         self.reach_trusted = true;
@@ -6102,6 +6194,7 @@ impl Walker<'_> {
     ) {
         let functions = std::mem::take(&mut self.reach_functions);
         let trusted = std::mem::take(&mut self.reach_trusted);
+        let hidden = self.reach_hidden.take();
         let mut callees = Vec::new();
         // Not the nodes that were already followed, since the functions found there are needed here
         let callee_visited = &mut HashSet::new();
@@ -6116,6 +6209,7 @@ impl Walker<'_> {
         let functions = std::mem::replace(&mut self.reach_functions, functions);
         let is_own = !functions.is_empty() && !self.reach_trusted;
         self.reach_trusted = trusted;
+        self.reach_hidden = hidden;
         for callee in functions {
             let Symbol::Function(function) = self.db.symbol(callee.0) else {
                 continue;
@@ -6140,6 +6234,7 @@ impl Walker<'_> {
                     parameter,
                     path,
                     puzzle: true,
+                    hidden: self.reach_hidden,
                 });
             }
         }
@@ -6147,6 +6242,7 @@ impl Walker<'_> {
             found.push(Reached::Call {
                 root: self.callee_root(call.function, env, CALLEE_DEPTH),
                 via: self.reach_via.clone(),
+                hidden: self.reach_hidden,
             });
         }
     }

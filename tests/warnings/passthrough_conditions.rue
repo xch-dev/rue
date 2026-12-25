@@ -683,3 +683,62 @@ fn run_puzzle(puzzle: Puzzle, solution: Any) -> List<Condition> {
 fn skip_puzzle(_puzzle: Puzzle, _solution: Any) -> List<Condition> {
     nil
 }
+
+// Reported: the payments are in the rest of a struct that's updated before it's cast.
+export fn updated_before_cast(payment: RawPayment) -> Out {
+    let payments = Payments { count: 1, payments: [payment] };
+    unchecked_cast::<Out>(Payments { ...payments, count: 2 })
+}
+
+// Not reported: the payments are replaced.
+export fn replaced_before_cast(payment: RawPayment) -> Out {
+    let payments = Payments { count: 1, payments: [payment] };
+    unchecked_cast::<Out>(Payments { ...payments, payments: nil })
+}
+
+struct StateAndPayments {
+    _conditions: List<Condition>,
+    _state: State,
+    _payments: List<RawPayment>,
+}
+
+struct StateAndConditions {
+    _first: List<Condition>,
+    _state: State,
+    _second: List<Condition>,
+}
+
+// Reported for the payment only: a struct that has conditions can have payments that are cast to them
+// too, and its state isn't.
+export fn payments_next_to_conditions(
+    flag: Bool,
+    state: State,
+    payment: RawPayment,
+) -> StateAndConditions {
+    let chosen = if flag {
+        (1, StateAndPayments { _conditions: nil, _state: state, _payments: [payment] })
+    } else {
+        (2, StateAndPayments { _conditions: nil, _state: state, _payments: nil })
+    };
+    unchecked_cast::<StateAndConditions>(chosen.rest)
+}
+
+struct Renamed {
+    _count: Int,
+    _list: List<Condition>,
+}
+
+// Reported: a struct that's cast to one of the types that can be returned.
+export fn struct_as_union(conditions: List<Condition>) -> Out | (Int, List<Condition>) {
+    Renamed { _count: 1, _list: conditions } as Out
+}
+
+// Not reported: the state isn't conditions in either of them.
+export fn returned_union(#[curried] pk: PublicKey, state: Int, conditions: List<Condition>) -> Out
+    | (Int, List<Condition>)
+{
+    Out {
+        state,
+        conditions: [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions],
+    }
+}
