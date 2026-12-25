@@ -1,12 +1,12 @@
 use log::debug;
 use rowan::TextRange;
 use rue_ast::{AstFieldAccessExpr, AstNode};
-use rue_diagnostic::DiagnosticKind;
+use rue_diagnostic::{DiagnosticKind, MAX_CANDIDATES, closest_matches};
 use rue_hir::Value;
 
 use crate::{
     Compiler, CompletionContext, Field, FieldResult, SyntaxField, SyntaxItemKind, compile_expr,
-    compile_field, field_container,
+    compile_field, field_container, field_name_candidates,
 };
 
 pub fn compile_field_access_expr(ctx: &mut Compiler, access: &AstFieldAccessExpr) -> Value {
@@ -51,10 +51,16 @@ pub fn compile_field_access_expr(ctx: &mut Compiler, access: &AstFieldAccessExpr
         FieldResult::Unknown => {
             debug!("Unresolved field access due to unknown field");
             let type_name = ctx.type_name(expr.ty);
+            let candidates = closest_matches(
+                name.text(),
+                field_name_candidates(ctx, expr.ty),
+                MAX_CANDIDATES,
+            );
             ctx.diagnostic(
                 &name,
                 DiagnosticKind::UnknownField(name.text().to_string(), type_name),
-            );
+            )
+            .candidates = candidates;
             ctx.unresolved()
         }
         FieldResult::Error => {

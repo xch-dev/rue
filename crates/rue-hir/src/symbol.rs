@@ -116,6 +116,13 @@ pub enum FunctionKind {
 pub struct ParameterSymbol {
     pub name: Option<Name>,
     pub ty: TypeId,
+    /// Whether the parameter is marked `#[curried]`, so its value is fixed when the coin is
+    /// created rather than chosen by whoever provides the solution. Only meaningful on the
+    /// parameters of an entrypoint; analyses treat every unmarked one as attacker-controlled.
+    /// It never changes the compiled program. The flag holds for the program's initial arguments
+    /// only: when the entrypoint calls itself, the arguments it passes are unchecked like any
+    /// other call's.
+    pub curried: bool,
 }
 
 #[derive(Debug, Clone)]

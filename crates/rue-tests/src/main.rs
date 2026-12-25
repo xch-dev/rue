@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use clvm_utils::tree_hash;
@@ -27,11 +28,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 const USAGE: &str = "\
-Usage: rue-tests [--bless] [FILTER]
+Usage: rue-tests [--bless | --time] [FILTER]
 
-Checks the .yaml snapshots under tests/ and examples/, std_tests.yaml, and the formatting of
-the .rue files in tests/, examples/ and crates/rue-compiler/src/std/. Reports each difference
-and exits 1 if there are any, without changing files.
+Checks the .yaml snapshots under tests/ and examples/, std_tests.yaml, the puzzle-variant
+corpus in tests/variants/ against its corpus.yaml, and the formatting of the .rue files in
+tests/, examples/ and crates/rue-compiler/src/std/. Reports each difference and exits 1 if there
+are any, without changing files.
 
 Arguments:
   [FILTER]  Only run the tests whose name contains FILTER, and only check the formatting of
@@ -39,6 +41,9 @@ Arguments:
 
 Options:
   --bless     Rewrite the snapshots and reformat the .rue files to match the current output
+  --time      Only compile the examples, the speed/ files and the standard library (no
+              codegen, test runs or snapshot checks) and print each one's wall-clock time and
+              `total_seconds: ...`, which CI's speed job compares against the same command on main
   -h, --help  Print this message";
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -46,6 +51,7 @@ struct Args {
     bless: bool,
     filter: Option<String>,
     help: bool,
+    time: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -54,6 +60,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     for arg in args {
         match arg.as_str() {
             "--bless" => parsed.bless = true,
+            "--time" => parsed.time = true,
             "-h" | "--help" => parsed.help = true,
             _ if arg.starts_with('-') => return Err(format!("unknown option `{arg}`")),
             _ if parsed.filter.is_some() => {
@@ -63,6 +70,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             }
             _ => parsed.filter = Some(arg),
         }
+    }
+
+    if parsed.bless && parsed.time {
+        return Err("--bless and --time can't be used together".to_string());
     }
 
     Ok(parsed)
@@ -97,6 +108,36 @@ struct TestFile {
 
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     puzzle_hashes: BTreeMap<String, String>,
+}
+
+/// The `tests/variants/corpus.yaml` manifest (roadmap 0.6): one entry per puzzle variant.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CorpusManifest {
+    variants: Vec<VariantEntry>,
+}
+
+/// One entry of the variants corpus: a `<name>.rue` file next to the manifest, which is a
+/// one-line edit of the `base` puzzle.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VariantEntry {
+    /// The variant's file stem.
+    name: String,
+    /// The base puzzle as a path without extension from the repo root, such as
+    /// `examples/puzzles/cat`, whose `.yaml` snapshot the variant is compared against.
+    base: String,
+    /// `broken` or `harmless`.
+    kind: String,
+    /// What the edit does, in one sentence.
+    reason: String,
+    /// The check of a later phase that must refuse a broken variant, such as `attack`.
+    #[serde(default)]
+    check: Option<String>,
+    /// A case that the base puzzle refuses (`clvm_error`) and the variant now accepts (an
+    /// `output`), which demonstrates the bug at run time.
+    #[serde(default)]
+    proof: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -155,6 +196,16 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if args.time {
+        let (_total, jobs) = run_timed(Path::new("."), args.filter.as_deref())?;
+        // A run that timed nothing (an empty examples/) would pass any budget
+        if args.filter.is_none() && jobs == 0 {
+            eprintln!("error: no examples found under examples/ to time");
+            process::exit(1);
+        }
+        return Ok(());
+    }
+
     let failed = run_tests(args.filter.as_deref(), Path::new("."), args.bless)?;
 
     if failed {
@@ -176,6 +227,67 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// The edit-to-diagnostics loop, timed (roadmap 0.7): compiles each example, each file in `speed/`
+/// (if that directory exists) and the standard library once, without generating code, running
+/// tests or comparing snapshots, and prints each one's wall-clock time plus `total_seconds: ...`,
+/// which the CI speed job compares against the same command run on main. Each example gets its
+/// own compiler, so each pays for compiling the standard library, like a `rue check` of one file
+/// does. Returns the total seconds and how many files were timed.
+fn run_timed(base_path: &Path, filter_arg: Option<&str>) -> Result<(f64, usize)> {
+    let total_start = Instant::now();
+
+    let mut jobs = Vec::new();
+    collect_test_files(&base_path.join("examples"), filter_arg, &mut jobs)?;
+    let speed = base_path.join("speed");
+    if speed.try_exists()? {
+        collect_test_files(&speed, filter_arg, &mut jobs)?;
+    }
+    jobs.sort_by(|a, b| a.name.cmp(&b.name));
+
+    for job in &jobs {
+        let parent = job.path.parent().unwrap();
+        let yaml_file = parent.join(format!("{}.yaml", job.name));
+        let file: TestFile = if yaml_file.try_exists()? {
+            read_snapshot(&yaml_file)?
+        } else {
+            TestFile::default()
+        };
+
+        let options = CompilerOptions {
+            operand_limits: file.operand_limits,
+            hard_fork_2: file.hard_fork_2,
+            ..CompilerOptions::default()
+        };
+        options.check_target()?;
+
+        let start = Instant::now();
+        let mut ctx = Compiler::new(options);
+        if job.is_dir {
+            FileTree::compile_path(&mut ctx, &parent.join(&job.name), &mut HashMap::new())?;
+        } else {
+            FileTree::compile_file(&mut ctx, &parent.join(format!("{}.rue", job.name)))?;
+        }
+        let diagnostics = ctx.take_diagnostics();
+        let seconds = start.elapsed().as_secs_f64();
+        println!(
+            "time {}: {seconds:.3}s ({} diagnostics)",
+            job.name,
+            diagnostics.len()
+        );
+    }
+
+    // The standard library on its own
+    let start = Instant::now();
+    let _ctx = Compiler::new(CompilerOptions::default());
+    let seconds = start.elapsed().as_secs_f64();
+    println!("time std: {seconds:.3}s");
+
+    let total = total_start.elapsed().as_secs_f64();
+    println!("total_seconds: {total:.3}");
+
+    Ok((total, jobs.len()))
+}
+
 fn run_tests(filter_arg: Option<&str>, base_path: &Path, update: bool) -> Result<bool> {
     let mut failed = false;
 
@@ -184,6 +296,7 @@ fn run_tests(filter_arg: Option<&str>, base_path: &Path, update: bool) -> Result
     collect_test_files(&base_path.join("tests"), filter_arg, &mut jobs)?;
     collect_test_files(&base_path.join("examples"), filter_arg, &mut jobs)?;
     run_test_files(&jobs, update, &mut failed)?;
+    check_variants_corpus(base_path, filter_arg, &mut failed)?;
     check_expected_parse_errors(&unparsed, filter_arg, &mut failed)?;
 
     println!("Running std tests");
@@ -238,6 +351,260 @@ fn run_tests(filter_arg: Option<&str>, base_path: &Path, update: bool) -> Result
     eprint!("{log}");
 
     Ok(failed)
+}
+
+/// Checks the puzzle-variant corpus in `tests/variants` against its `corpus.yaml` manifest (roadmap
+/// 0.6): every variant file has an entry and vice versa; a harmless variant produces the base
+/// puzzle's exact program and diagnostics (up to source locations); a marker variant (an annotation
+/// such as `#[curried]`) produces the base's exact program, with diagnostics free to differ; a broken
+/// variant's `proof` case is
+/// refused by the base (`clvm_error`) and accepted by the variant (it has an `output`), which
+/// shows the planted bug at run time. The `check` a broken variant names (such as `attack`) is
+/// recorded for the later phase that runs it, and asserted once that check exists.
+fn check_variants_corpus(
+    base_path: &Path,
+    filter_arg: Option<&str>,
+    failed: &mut bool,
+) -> Result<()> {
+    let dir = base_path.join("tests").join("variants");
+    let manifest_path = dir.join("corpus.yaml");
+
+    if !manifest_path.try_exists()? {
+        return Ok(());
+    }
+
+    let manifest: CorpusManifest = serde_saphyr::from_str(&fs::read_to_string(&manifest_path)?)
+        .with_context(|| format!("couldn't parse {}", manifest_path.display()))?;
+
+    let mut log = String::new();
+    writeln!(log, "Running variants corpus")?;
+    let mut problems = Vec::new();
+
+    let mut entries: HashMap<&str, &VariantEntry> = HashMap::new();
+    for entry in &manifest.variants {
+        if entries.insert(entry.name.as_str(), entry).is_some() {
+            problems.push(format!("{}: duplicate manifest entry", entry.name));
+        }
+    }
+
+    // Every variant file has an entry, and every entry a file (with no filter, which names jobs
+    // individually)
+    let mut files = HashSet::new();
+    for entry in fs::read_dir(&dir)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|extension| extension == "rue") {
+            files.insert(path.file_stem().unwrap().to_string_lossy().to_string());
+        }
+    }
+    if filter_arg.is_none() {
+        let entry_names: HashSet<&str> = entries.keys().copied().collect();
+        let file_names: HashSet<&str> = files.iter().map(String::as_str).collect();
+        for name in files
+            .iter()
+            .filter(|name| !entry_names.contains(name.as_str()))
+        {
+            problems.push(format!("{name}: variant file without a manifest entry"));
+        }
+        for name in entry_names
+            .iter()
+            .filter(|name| !file_names.contains(**name))
+        {
+            problems.push(format!("{name}: manifest entry without a variant file"));
+        }
+    }
+
+    for entry in manifest
+        .variants
+        .iter()
+        .filter(|entry| matches_filter(filter_arg, &entry.name))
+    {
+        check_variant(base_path, &dir, entry, &mut problems)?;
+    }
+
+    for problem in &problems {
+        writeln!(log, "  {problem}")?;
+    }
+
+    print_log(&log);
+
+    if !problems.is_empty() {
+        *failed = true;
+    }
+
+    Ok(())
+}
+
+/// The diagnostics with their source locations stripped, sorted: a harmless variant's file and
+/// line numbers differ from the base's, but the messages must be the same.
+fn normalize_diagnostics(diagnostics: &[String]) -> Vec<String> {
+    let mut normalized: Vec<String> = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            // Strip every ` at <file>:<line>:<column>`: the primary location follows the
+            // message, and a note can carry a location of its own, which names the variant's
+            // file. A harmless variant's file and line numbers differ from the base's, but
+            // the messages must be the same.
+            let mut result = diagnostic.clone();
+            loop {
+                let mut stripped = None;
+                for (index, _) in result.match_indices(" at ") {
+                    let after = &result[index + 4..];
+                    let (head, rest) = match after.find('\n') {
+                        Some(newline) => (&after[..newline], &after[newline..]),
+                        None => (after, ""),
+                    };
+                    let mut parts = head.rsplitn(3, ':');
+                    let column = parts.next();
+                    let line = parts.next();
+                    if let (Some(column), Some(line), Some(_)) = (column, line, parts.next())
+                        && !column.is_empty()
+                        && column.chars().all(|c| c.is_ascii_digit())
+                        && !line.is_empty()
+                        && line.chars().all(|c| c.is_ascii_digit())
+                    {
+                        stripped = Some(format!("{}{}", &result[..index], rest));
+                        break;
+                    }
+                }
+                match stripped {
+                    Some(next) => result = next,
+                    None => break,
+                }
+            }
+            result
+        })
+        .collect();
+    normalized.sort();
+    normalized
+}
+
+/// Checks one entry of the variants corpus, recording problems for [`check_variants_corpus`].
+fn check_variant(
+    base_path: &Path,
+    dir: &Path,
+    entry: &VariantEntry,
+    problems: &mut Vec<String>,
+) -> Result<()> {
+    let mut fail = |message: String| problems.push(format!("{}: {message}", entry.name));
+
+    if entry.reason.is_empty() {
+        fail("the reason is empty".to_string());
+    }
+
+    let variant_yaml = dir.join(format!("{}.yaml", entry.name));
+    let base_yaml = base_path.join(format!("{}.yaml", entry.base));
+
+    // A missing snapshot is a problem of its own (the job that writes it may not have run), not a
+    // hard error
+    if !variant_yaml.try_exists()? {
+        fail("the variant's snapshot is missing (run with --bless)".to_string());
+        return Ok(());
+    }
+    if !base_yaml.try_exists()? {
+        fail("the base puzzle's snapshot is missing".to_string());
+        return Ok(());
+    }
+
+    match entry.kind.as_str() {
+        "harmless" => {
+            if entry.check.is_some() || entry.proof.is_some() {
+                fail("a harmless variant has no check or proof".to_string());
+            }
+
+            let variant = read_snapshot(&variant_yaml)?;
+            let base = read_snapshot(&base_yaml)?;
+
+            // A harmless edit changes nothing observable: the program is the base's, and so are
+            // the diagnostics, up to the source location, which names the variant's own file and
+            // lines. (The base puzzle may itself have diagnostics — a lint that flags it flags
+            // its harmless variants too.)
+            if normalize_diagnostics(&variant.diagnostics)
+                != normalize_diagnostics(&base.diagnostics)
+            {
+                fail(format!(
+                    "a harmless variant's diagnostics differ from the base puzzle's: {:?} vs {:?}",
+                    variant.diagnostics, base.diagnostics
+                ));
+            }
+
+            if variant.main.program.is_none() {
+                fail("a harmless variant doesn't compile".to_string());
+            } else if variant.main.program != base.main.program {
+                fail("a harmless variant's program differs from the base puzzle's".to_string());
+            }
+        }
+        "marker" => {
+            // An annotation variant, such as one marking parameters `#[curried]`: the marker
+            // never changes the compiled program, but it can change diagnostics — that is its
+            // purpose — so only the program is compared.
+            if entry.check.is_some() || entry.proof.is_some() {
+                fail("a marker variant has no check or proof".to_string());
+            }
+
+            let variant = read_snapshot(&variant_yaml)?;
+            let base = read_snapshot(&base_yaml)?;
+
+            if variant.main.program.is_none() {
+                fail("a marker variant doesn't compile".to_string());
+            } else if variant.main.program != base.main.program {
+                fail("a marker variant's program differs from the base puzzle's".to_string());
+            }
+        }
+        "broken" => {
+            if entry.check.as_deref().is_none_or(str::is_empty) {
+                fail("a broken variant names the check that must refuse it".to_string());
+            }
+
+            // An edit that leaves the program alone, such as one to a test helper, or that stops it
+            // compiling, gives the check nothing to refuse
+            let variant = read_snapshot(&variant_yaml)?;
+            let base = read_snapshot(&base_yaml)?;
+
+            if variant.main.program.is_none() {
+                fail("a broken variant still compiles, but has no program".to_string());
+            } else if variant.main.program == base.main.program {
+                fail("a broken variant's program is the same as the base puzzle's".to_string());
+            }
+
+            if let Some(proof) = &entry.proof {
+                fn case<'a>(file: &'a TestFile, proof: &str) -> Option<&'a TestCase> {
+                    std::iter::once(&file.main)
+                        .chain(&file.tests)
+                        .find(|case| case.name.as_deref() == Some(proof))
+                }
+
+                let base_file = read_snapshot(&base_yaml)?;
+                let variant_file = read_snapshot(&variant_yaml)?;
+
+                let Some(base_case) = case(&base_file, proof) else {
+                    fail(format!("the base puzzle has no case `{proof}`"));
+                    return Ok(());
+                };
+                if base_case.clvm_error.is_none() {
+                    fail(format!(
+                        "proof case `{proof}` isn't refused by the base puzzle (no clvm_error)"
+                    ));
+                }
+
+                match case(&variant_file, proof) {
+                    Some(case)
+                        if case.output.is_some()
+                            && case.clvm_error.is_none()
+                            && case.debug_clvm_error.is_none() => {}
+                    Some(case) => fail(format!(
+                        "proof case `{proof}` isn't accepted by the variant: output={:?} clvm_error={:?}",
+                        case.output, case.clvm_error
+                    )),
+                    None => fail(format!("the variant has no case `{proof}`")),
+                }
+            }
+        }
+        kind => fail(format!(
+            "unknown kind `{kind}`, expected `broken`, `harmless` or `marker`"
+        )),
+    }
+
+    Ok(())
 }
 
 /// Checks that each `.rue` file is formatted, and with `update`, reformats it. Returns the files
@@ -434,6 +801,16 @@ fn collect_test_files(
         let Some(name) = file_name.strip_suffix(".yaml") else {
             continue;
         };
+
+        // The variants corpus manifest drives `check_variants_corpus`, it isn't a snapshot test
+        if name == "corpus"
+            && path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|dir| dir == "variants")
+        {
+            continue;
+        }
 
         let mut is_dir = false;
 
@@ -750,7 +1127,7 @@ fn main_programs(
     for (program, result) in programs.iter_mut().zip([main, debug_main]) {
         match result.transpose() {
             Ok(ptr) => *program = ptr.flatten(),
-            Err(Error::LoweringTooDeep(message)) => {
+            Err(Error::LoweringTooDeep { message, .. }) => {
                 too_deep = true;
 
                 if !diagnostics.contains(&message) {
@@ -1122,11 +1499,289 @@ mod tests {
         Ok(())
     }
 
+    /// The timed mode compiles the examples and the std library and reports a positive total.
+    #[test]
+    fn timed_mode_reports_a_total() -> Result<()> {
+        let tmp = temp_dir("timed")?;
+        let examples = tmp.path().join("examples");
+        fs::create_dir_all(&examples)?;
+        fs::write(examples.join("a.rue"), MAIN)?;
+        let speed = tmp.path().join("speed");
+        fs::create_dir_all(&speed)?;
+        fs::write(speed.join("big.rue"), MAIN)?;
+
+        let (total, jobs) = run_timed(tmp.path(), None)?;
+        assert!(total > 0.0, "total was {total}");
+        assert_eq!(jobs, 2, "the example and the speed file were timed");
+
+        // The filter selects jobs by name, as in the snapshot runs
+        let (total, jobs) = run_timed(tmp.path(), Some("a"))?;
+        assert!(total > 0.0);
+        assert_eq!(jobs, 1);
+        let (total, jobs) = run_timed(tmp.path(), Some("big"))?;
+        assert!(total > 0.0);
+        assert_eq!(jobs, 1);
+        let (total, jobs) = run_timed(tmp.path(), Some("no-such-test"))?;
+        assert!(total > 0.0, "only std is timed then");
+        assert_eq!(jobs, 0);
+
+        Ok(())
+    }
+
     /// A directory under the system temp directory, removed when dropped.
     fn temp_dir(name: &str) -> Result<TempDir> {
         Ok(tempfile::Builder::new()
             .prefix(&format!("rue-tests-{name}-"))
             .tempdir()?)
+    }
+
+    /// Writes a fake repo with `tests/variants/` and a base puzzle snapshot, and returns its root.
+    fn variants_repo(
+        root: &Path,
+        manifest: &str,
+        variant_yamls: &[(&str, TestFile)],
+        base: &TestFile,
+    ) -> Result<()> {
+        let dir = root.join("tests").join("variants");
+        fs::create_dir_all(&dir)?;
+        fs::create_dir_all(root.join("examples").join("puzzles"))?;
+        fs::write(dir.join("corpus.yaml"), manifest)?;
+        fs::write(root.join("examples/puzzles/base.yaml"), to_yaml(base)?)?;
+        for (name, file) in variant_yamls {
+            fs::write(dir.join(format!("{name}.yaml")), to_yaml(file)?)?;
+            fs::write(dir.join(format!("{name}.rue")), MAIN)?;
+        }
+        Ok(())
+    }
+
+    fn case(name: &str, clvm_error: Option<&str>, output: Option<&str>) -> TestCase {
+        TestCase {
+            name: Some(name.to_string()),
+            clvm_error: clvm_error.map(str::to_string),
+            output: output.map(str::to_string),
+            ..TestCase::default()
+        }
+    }
+
+    const HARNESS_MANIFEST: &str = r#"
+variants:
+  - name: base.harmless
+    base: examples/puzzles/base
+    kind: harmless
+    reason: "renames a local"
+  - name: base.broken
+    base: examples/puzzles/base
+    kind: broken
+    reason: "drops a check"
+    check: attack
+    proof: rejects_x
+"#;
+
+    #[test]
+    fn variants_corpus_accepts_a_well_formed_corpus() -> Result<()> {
+        let tmp = temp_dir("variants-ok")?;
+        let base = TestFile {
+            main: TestCase {
+                program: Some("(q . 1)".to_string()),
+                ..TestCase::default()
+            },
+            tests: vec![case("rejects_x", Some("clvm raise ()"), None)],
+            ..TestFile::default()
+        };
+        let harmless = TestFile {
+            main: TestCase {
+                program: Some("(q . 1)".to_string()),
+                ..TestCase::default()
+            },
+            ..TestFile::default()
+        };
+        let broken = TestFile {
+            main: TestCase {
+                program: Some("(q . 2)".to_string()),
+                ..TestCase::default()
+            },
+            tests: vec![case("rejects_x", None, Some("()"))],
+            ..TestFile::default()
+        };
+        variants_repo(
+            tmp.path(),
+            HARNESS_MANIFEST,
+            &[("base.harmless", harmless), ("base.broken", broken)],
+            &base,
+        )?;
+
+        let mut failed = false;
+        check_variants_corpus(tmp.path(), None, &mut failed)?;
+        assert!(!failed);
+        Ok(())
+    }
+
+    #[test]
+    fn variants_corpus_catches_each_wrong_shape() -> Result<()> {
+        let base = TestFile {
+            main: TestCase {
+                program: Some("(q . 1)".to_string()),
+                ..TestCase::default()
+            },
+            tests: vec![case("rejects_x", Some("clvm raise ()"), None)],
+            ..TestFile::default()
+        };
+
+        // A harmless variant whose program differs from the base puzzle's
+        let tmp = temp_dir("variants-prog")?;
+        let changed = TestFile {
+            main: TestCase {
+                program: Some("(q . 3)".to_string()),
+                ..TestCase::default()
+            },
+            ..TestFile::default()
+        };
+        let broken = TestFile {
+            main: TestCase {
+                program: Some("(q . 2)".to_string()),
+                ..TestCase::default()
+            },
+            tests: vec![case("rejects_x", None, Some("()"))],
+            ..TestFile::default()
+        };
+        variants_repo(
+            tmp.path(),
+            HARNESS_MANIFEST,
+            &[("base.harmless", changed), ("base.broken", broken.clone())],
+            &base,
+        )?;
+        let mut failed = false;
+        check_variants_corpus(tmp.path(), None, &mut failed)?;
+        assert!(failed, "a harmless variant must produce the base program");
+
+        // A broken variant whose proof case is still refused
+        let tmp = temp_dir("variants-proof")?;
+        let still_refused = TestFile {
+            main: TestCase {
+                program: Some("(q . 2)".to_string()),
+                ..TestCase::default()
+            },
+            tests: vec![case("rejects_x", Some("clvm raise ()"), None)],
+            ..TestFile::default()
+        };
+        let harmless = TestFile {
+            main: TestCase {
+                program: Some("(q . 1)".to_string()),
+                ..TestCase::default()
+            },
+            ..TestFile::default()
+        };
+        variants_repo(
+            tmp.path(),
+            HARNESS_MANIFEST,
+            &[
+                ("base.harmless", harmless.clone()),
+                ("base.broken", still_refused),
+            ],
+            &base,
+        )?;
+        let mut failed = false;
+        check_variants_corpus(tmp.path(), None, &mut failed)?;
+        assert!(
+            failed,
+            "the proof case must flip to accepted in the variant"
+        );
+
+        // A manifest entry without a variant file
+        let tmp = temp_dir("variants-orphan")?;
+        variants_repo(
+            tmp.path(),
+            HARNESS_MANIFEST,
+            &[("base.harmless", harmless.clone())],
+            &base,
+        )?;
+        let mut failed = false;
+        check_variants_corpus(tmp.path(), None, &mut failed)?;
+        assert!(failed, "every manifest entry needs a variant file");
+
+        // A broken entry without the check that must refuse it, and an unknown kind
+        let tmp = temp_dir("variants-kind")?;
+        let manifest = r#"
+variants:
+  - name: base.broken
+    base: examples/puzzles/base
+    kind: suspicious
+    reason: "?"
+"#;
+        variants_repo(
+            tmp.path(),
+            manifest,
+            &[("base.broken", broken.clone())],
+            &base,
+        )?;
+        let mut failed = false;
+        check_variants_corpus(tmp.path(), None, &mut failed)?;
+        assert!(failed, "unknown kind must fail");
+
+        let manifest = r#"
+variants:
+  - name: base.broken
+    base: examples/puzzles/base
+    kind: broken
+    reason: "drops a check"
+"#;
+        variants_repo(
+            tmp.path(),
+            manifest,
+            &[("base.broken", broken.clone())],
+            &base,
+        )?;
+        let mut failed = false;
+        check_variants_corpus(tmp.path(), None, &mut failed)?;
+        assert!(failed, "a broken variant must name its check");
+
+        // A broken variant whose program is the base's (the edit touched only a test helper, not
+        // the puzzle), and one that doesn't compile at all (no program)
+        for broken in [
+            TestFile {
+                main: TestCase {
+                    program: Some("(q . 1)".to_string()),
+                    ..TestCase::default()
+                },
+                tests: vec![case("rejects_x", None, Some("()"))],
+                ..TestFile::default()
+            },
+            TestFile {
+                diagnostics: vec!["some error".to_string()],
+                ..TestFile::default()
+            },
+        ] {
+            let tmp = temp_dir("variants-notbroken")?;
+            variants_repo(
+                tmp.path(),
+                HARNESS_MANIFEST,
+                &[("base.harmless", harmless.clone()), ("base.broken", broken)],
+                &base,
+            )?;
+            let mut failed = false;
+            check_variants_corpus(tmp.path(), None, &mut failed)?;
+            assert!(
+                failed,
+                "a broken variant must compile to a program that differs from the base's"
+            );
+        }
+
+        // A misspelled manifest field is an error, not silently ignored
+        let tmp = temp_dir("variants-typo")?;
+        let manifest = HARNESS_MANIFEST.replace("proof:", "prooof:");
+        variants_repo(
+            tmp.path(),
+            &manifest,
+            &[("base.harmless", harmless.clone()), ("base.broken", broken)],
+            &base,
+        )?;
+        let mut failed = false;
+        assert!(
+            check_variants_corpus(tmp.path(), None, &mut failed).is_err(),
+            "an unknown manifest field must fail to parse"
+        );
+
+        Ok(())
     }
 
     const MAIN: &str = "fn main() -> Int {\n    1\n}\n";
@@ -1146,6 +1801,17 @@ mod tests {
             })
         );
         assert_eq!(
+            args(&["--time"]),
+            Ok(Args {
+                time: true,
+                ..Args::default()
+            })
+        );
+        assert_eq!(
+            args(&["--bless", "--time"]),
+            Err("--bless and --time can't be used together".to_string())
+        );
+        assert_eq!(
             args(&["casting"]),
             Ok(Args {
                 filter: Some("casting".to_string()),
@@ -1155,7 +1821,7 @@ mod tests {
         let both = Args {
             bless: true,
             filter: Some("casting".to_string()),
-            help: false,
+            ..Args::default()
         };
         assert_eq!(args(&["--bless", "casting"]), Ok(both.clone()));
         assert_eq!(args(&["casting", "--bless"]), Ok(both));

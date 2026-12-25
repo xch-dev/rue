@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use log::debug;
 use rowan::TextRange;
 use rue_ast::{AstGenericArguments, AstNode, AstPathSegment};
-use rue_diagnostic::{DiagnosticKind, Note};
+use rue_diagnostic::{DiagnosticKind, MAX_CANDIDATES, Note, closest_matches};
 use rue_hir::{Declaration, ImportId, Item, Namespace, ScopeId, Symbol, SymbolId};
 use rue_parser::SyntaxToken;
 use rue_types::{Apply, FunctionType, Type, TypeId};
@@ -111,6 +111,35 @@ fn lookup_segment(
         SegmentBase::Parent(scope) => ctx
             .module_member(scope, namespace, name)
             .map(|(item, via)| (item, true, via)),
+    }
+}
+
+/// The names that a path segment could have named, for suggesting what an undeclared name might
+/// have meant: only a module can have a path after it, and only a value or type can be the last
+/// segment, so the namespace is the one the segment's position allows. The names are the ones
+/// visible from where the path is written, or, through a module in the path, what it exports.
+fn segment_candidates(
+    ctx: &Compiler,
+    base: SegmentBase,
+    kind: PathKind,
+    has_subpath: bool,
+) -> Vec<String> {
+    let namespaces: &[Namespace] = if has_subpath {
+        &[Namespace::Module]
+    } else {
+        match kind {
+            PathKind::Symbol => &[Namespace::Value],
+            PathKind::Type => &[Namespace::Type],
+        }
+    };
+
+    match base {
+        // Through a module only its exported items can be named
+        SegmentBase::Module(scope) => ctx.exported_names(scope, namespaces),
+        // From the scope the path is written in, every enclosing scope can be named
+        SegmentBase::Local(scope) => ctx.visible_names(scope, namespaces),
+        // A module that `super` or `project` names also has its file's sibling modules
+        SegmentBase::Parent(scope) => ctx.module_names(scope, namespaces),
     }
 }
 
@@ -367,19 +396,31 @@ where
             (None, None) => {
                 match kind {
                     PathKind::Symbol => {
+                        let candidates = closest_matches(
+                            name.text(),
+                            segment_candidates(ctx, base, kind, has_subpath),
+                            MAX_CANDIDATES,
+                        );
                         ctx.diagnostic(
                             &name,
                             DiagnosticKind::UndeclaredSymbol(name.text().to_string()),
-                        );
+                        )
+                        .candidates = candidates;
                     }
                     PathKind::Type if name.text() == "_" => {
                         ctx.diagnostic(&name, DiagnosticKind::PlaceholderType);
                     }
                     PathKind::Type => {
+                        let candidates = closest_matches(
+                            name.text(),
+                            segment_candidates(ctx, base, kind, has_subpath),
+                            MAX_CANDIDATES,
+                        );
                         ctx.diagnostic(
                             &name,
                             DiagnosticKind::UndeclaredType(name.text().to_string()),
-                        );
+                        )
+                        .candidates = candidates;
                     }
                 }
                 PathResult::Unresolved

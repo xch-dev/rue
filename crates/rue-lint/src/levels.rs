@@ -77,6 +77,20 @@ impl ScopedLintLevels {
 
                 let inner = attribute.is_inner();
 
+                // `#[curried]` on a parameter isn't a lint attribute; where it's allowed is
+                // checked when the function is declared. Lint attributes can't go on parameters.
+                if !inner
+                    && attribute
+                        .syntax()
+                        .parent()
+                        .is_some_and(|parent| parent.kind() == SyntaxKind::FunctionParameter)
+                    && attribute
+                        .name()
+                        .is_some_and(|name| name.text() == "curried")
+                {
+                    continue;
+                }
+
                 let target = if inner {
                     inner_target(&attribute)
                 } else {

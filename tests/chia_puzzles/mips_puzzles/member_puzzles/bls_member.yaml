@@ -10,3 +10,10 @@ tests:
   runtime_cost: 29820
   byte_cost: 4356000
   total_cost: 4385820
+diagnostics:
+- |-
+  `public_key` comes from the solution and flows into the `public_key` field of an `AggSigMe` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at bls_member.rue:9:6
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `delegated_puzzle_hash` comes from the solution and flows into the `message` field of an `AggSigMe` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at bls_member.rue:9:6
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

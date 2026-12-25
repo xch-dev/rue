@@ -17,3 +17,19 @@ tests:
   runtime_cost: 68616
   byte_cost: 6840000
   total_cost: 6908616
+diagnostics:
+- |-
+  `singleton_full_puzzle_hash` comes from the solution and flows into the `puzzle_hash` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at singleton_launcher.rue:9:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `amount` comes from the solution and flows into the `amount` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds — for an amount, redirecting value to a coin they control at singleton_launcher.rue:9:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `singleton_full_puzzle_hash` comes from the solution and flows into the `message` field of a `CreateCoinAnnouncement` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at singleton_launcher.rue:10:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `amount` comes from the solution and flows into the `message` field of a `CreateCoinAnnouncement` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at singleton_launcher.rue:10:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `key_value_list` comes from the solution and flows into the `message` field of a `CreateCoinAnnouncement` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at singleton_launcher.rue:10:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

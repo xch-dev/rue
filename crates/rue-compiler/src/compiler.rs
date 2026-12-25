@@ -9,6 +9,7 @@ use std::{
     sync::Arc,
 };
 
+use indexmap::IndexSet;
 use num_bigint::{BigInt, Sign};
 use rowan::{TextRange, TextSize};
 use rue_ast::{AstDocument, AstExpr, AstNode};
@@ -497,6 +498,12 @@ impl Compiler {
         self.scope_stack.iter().map(|(_, scope)| *scope).collect()
     }
 
+    /// The scope outside the file being compiled, if a file is being compiled. The scopes below
+    /// it are the builtins and the prelude, rather than the program's own bindings.
+    pub fn file_outer_scope(&self) -> Option<ScopeId> {
+        self.file.map(|(_, scope)| scope)
+    }
+
     pub fn syntax_map(&self) -> &SyntaxMap {
         &self.syntax_map
     }
@@ -536,7 +543,10 @@ impl Compiler {
         // A diagnostic that shows a type with a part that couldn't be compiled only follows from
         // the error that was reported for that part, as long as there is one that doesn't
         if diagnostics.iter().any(is_root_error) {
-            diagnostics.retain(|diagnostic| !mentions_unresolved(diagnostic));
+            diagnostics.retain(|diagnostic| {
+                matches!(diagnostic.kind, DiagnosticKind::Hole(..))
+                    || !mentions_unresolved(diagnostic)
+            });
         }
 
         let mut files = HashMap::new();
@@ -956,7 +966,9 @@ impl Compiler {
         let start = self.uninferred_error(count).unwrap_or_else(|start| start);
 
         for error in &self.uninferred_errors[start..] {
+            // A hole is never only a consequence of another error
             if !error.settled
+                && !matches!(self.diagnostics[error.index].kind, DiagnosticKind::Hole(..))
                 && error
                     .generics
                     .iter()
@@ -1457,6 +1469,82 @@ impl Compiler {
         self.lookup_in(scope, |_, scope| scope.item_with_import(namespace, name))
     }
 
+    /// The names bound in a scope and then each enclosing scope, in the given namespaces, without
+    /// duplicates or error items. These are the names visible where a path or import is written,
+    /// for suggesting what an undeclared name might have meant.
+    pub fn visible_names(&self, scope: ScopeId, namespaces: &[Namespace]) -> Vec<String> {
+        let mut current = Some(scope);
+        let mut names = IndexSet::new();
+        let mut seen = HashSet::new();
+
+        while let Some(id) = current {
+            let scope = self.scope(id);
+
+            for namespace in namespaces {
+                Self::collect_names(&mut names, &mut seen, scope.items(*namespace), self);
+            }
+
+            current = scope.parent();
+        }
+
+        names.into_iter().collect()
+    }
+
+    /// The names of a module's exported items in the given namespaces, without duplicates or error
+    /// items: what a path through the module can name, for suggesting what an undeclared segment
+    /// might have meant.
+    pub fn exported_names(&self, scope: ScopeId, namespaces: &[Namespace]) -> Vec<String> {
+        let mut names = IndexSet::new();
+        let mut seen = HashSet::new();
+
+        for namespace in namespaces {
+            Self::collect_names(
+                &mut names,
+                &mut seen,
+                self.scope(scope).exported_items(*namespace),
+                self,
+            );
+        }
+
+        names.into_iter().collect()
+    }
+
+    /// The names of a module's items in the given namespaces, including a file's sibling modules,
+    /// without duplicates or error items: what `super::name` can name, for suggesting what an
+    /// undeclared name might have meant.
+    pub fn module_names(&self, scope: ScopeId, namespaces: &[Namespace]) -> Vec<String> {
+        let mut names = IndexSet::new();
+        let mut seen = HashSet::new();
+
+        for namespace in namespaces {
+            Self::collect_names(
+                &mut names,
+                &mut seen,
+                self.module_members(scope, *namespace),
+                self,
+            );
+        }
+
+        names.into_iter().collect()
+    }
+
+    /// Adds the names of items to `names`, skipping ones already there and error items, which stand
+    /// for failed imports that have been reported already.
+    fn collect_names(
+        names: &mut IndexSet<String>,
+        seen: &mut HashSet<(Namespace, String)>,
+        items: impl IntoIterator<Item = (String, Item)>,
+        ctx: &Compiler,
+    ) {
+        for (name, item) in items {
+            // An error item's name is still marked as seen, so that a name it hides in an outer
+            // scope isn't suggested instead
+            if seen.insert((item.namespace(), name.clone())) && !ctx.is_error_item(item) {
+                names.insert(name);
+            }
+        }
+    }
+
     /// Records an item that a failed import binds its name to (see [`Self::is_error_item`]).
     pub fn add_error_item(&mut self, item: Item) {
         self.error_items.insert(item);
@@ -1829,11 +1917,13 @@ impl Compiler {
         &mut self,
         documents: Vec<(&Source, &AstDocument)>,
         entrypoints: &HashSet<Declaration>,
+        solution_entrypoints: &HashSet<SymbolId>,
     ) {
         let input = LintInput::new(
             mem::take(&mut self.lint_sites),
             documents,
             entrypoints,
+            solution_entrypoints,
             self.has_errors(),
             &self.options,
         );
@@ -2459,6 +2549,10 @@ struct NamedGeneric {
 /// Whether the diagnostic is an error that doesn't only follow from another one. A lint that's
 /// an error isn't one that a type couldn't be compiled because of.
 fn is_root_error(diagnostic: &Diagnostic) -> bool {
+    if matches!(diagnostic.kind, DiagnosticKind::Hole(..)) {
+        return true;
+    }
+
     diagnostic.severity == DiagnosticSeverity::Error
         && diagnostic.kind.lint().is_none()
         && !mentions_unresolved(diagnostic)

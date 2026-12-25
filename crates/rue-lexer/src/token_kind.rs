@@ -77,6 +77,7 @@ pub enum TokenKind {
     Colon,
     Semicolon,
     Pound,
+    Question,
 
     Unknown,
 }

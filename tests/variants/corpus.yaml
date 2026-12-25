@@ -1,0 +1,123 @@
+# Puzzle variants for the checks of the later phases (roadmap 0.6). See README.md.
+# Each `name` is a `<name>.rue` next to this file, a snapshot-tested on its own, and a
+# small edit of the `base` puzzle. `kind: broken` variants must be refused by `check`
+# (phase 1) for `reason`; `proof` names a base case that the base refuses (clvm_error)
+# and the variant now accepts, demonstrating the bug at run time today.
+# `kind: harmless` variants must compile, produce the base puzzle's exact program, and match
+# its diagnostics up to source locations. `kind: marker` variants (an annotation such as
+# `#[curried]`) must compile and produce the base puzzle's exact program; their diagnostics may
+# differ — that is the marker's purpose.
+variants:
+
+  - name: cat.harmless-rename
+    base: examples/puzzles/cat
+    kind: harmless
+    reason: "renames the local `remainder` to `left`; the compiled program is unchanged"
+  - name: cat.dropped-ring-assert
+    base: examples/puzzles/cat
+    kind: broken
+    reason: "the assert rejecting coin announcements that start with the ring morph byte is dropped, so the CAT layer accepts them"
+    check: attack
+    proof: rejects_a_ring_announcement
+  - name: cat.swapped-extra-delta
+    base: examples/puzzles/cat
+    kind: broken
+    reason: "the extra_delta check is inverted (== becomes !=), so valid spends are rejected and invalid ones pass"
+    check: attack
+  - name: p2_delegated_conditions.harmless-rename
+    base: examples/puzzles/p2_delegated_conditions
+    kind: harmless
+    reason: "renames the local `agg_sig` to `sig`; the compiled program is unchanged"
+  - name: p2_delegated_conditions.no-signature
+    base: examples/puzzles/p2_delegated_conditions
+    kind: broken
+    reason: "the AggSigMe condition that signs the conditions is dropped, so the spend is unsigned"
+    check: attack
+  - name: p2_delegated_conditions.wrong-signed-message
+    base: examples/puzzles/p2_delegated_conditions
+    kind: broken
+    reason: "the signed message is the hash of an empty list instead of the conditions, so the signature doesn't pin them"
+    check: attack
+  - name: partial_offer.harmless-rename
+    base: examples/puzzles/partial_offer
+    kind: harmless
+    reason: "renames the local `new_amount` to `left_over`; the compiled program is unchanged"
+  - name: partial_offer.dropped-min-amount-check
+    base: examples/puzzles/partial_offer
+    kind: broken
+    reason: "the check that the offered amount meets the minimum is dropped, so too-small offers are accepted"
+    check: attack
+  - name: partial_offer.swapped-amount-check
+    base: examples/puzzles/partial_offer
+    kind: broken
+    reason: "the minimum-amount check is inverted (> becomes <)"
+    check: attack
+  - name: partial_offer.dropped-my-coin-id
+    base: examples/puzzles/partial_offer
+    kind: broken
+    reason: "the AssertMyCoinId condition binding the spend to this coin is dropped"
+    check: attack
+  - name: royalty_split.harmless-rename
+    base: examples/puzzles/royalty_split
+    kind: harmless
+    reason: "renames the local `create_coin` to `coin_out`; the compiled program is unchanged"
+  - name: royalty_split.swapped-last-payout
+    base: examples/puzzles/royalty_split
+    kind: broken
+    reason: "the last payout's amount condition is swapped: the last payout gets this_amount and the others the remainder"
+    check: attack
+  - name: royalty_split.dropped-share-check
+    base: examples/puzzles/royalty_split
+    kind: broken
+    reason: "the share-sum check is inverted, so payouts whose shares don't add up are accepted"
+    check: attack
+  - name: singleton.curried-marker
+    base: examples/puzzles/singleton
+    kind: marker
+    reason: "marks the curried parameters `singleton` and `inner_puzzle` with `#[curried]`; the compiled program is unchanged, though diagnostics may differ"
+  - name: singleton.harmless-rename
+    base: examples/puzzles/singleton
+    kind: harmless
+    reason: "renames the local `valid_amount` to `odd_amount`; the compiled program is unchanged"
+  - name: singleton.dropped-odd-assert
+    base: examples/puzzles/singleton
+    kind: broken
+    reason: "the assert that an odd output recreates or melts the singleton is dropped, so a plain spend is allowed"
+    check: attack
+    proof: rejects_no_odd_output
+  - name: singleton.swapped-validity
+    base: examples/puzzles/singleton
+    kind: broken
+    reason: "the amount/lineage check uses | instead of &, so an even amount with valid lineage passes"
+    check: attack
+  - name: p2_1_of_n.harmless-rename
+    base: tests/chia_puzzles/p2_1_of_n
+    kind: harmless
+    reason: "renames the parameter `merkle_root` to `root`; the compiled program is unchanged"
+  - name: p2_1_of_n.dropped-merkle-check
+    base: tests/chia_puzzles/p2_1_of_n
+    kind: broken
+    reason: "the merkle proof check is dropped, so any puzzle can be executed, even one that isn't in the tree"
+    check: attack
+    proof: rejects_the_wrong_path
+  - name: p2_1_of_n.swapped-merkle-check
+    base: tests/chia_puzzles/p2_1_of_n
+    kind: broken
+    reason: "the merkle proof check is inverted (== becomes !=), so only puzzles that aren't in the tree can be executed"
+    check: attack
+    proof: rejects_the_wrong_path
+  - name: p2_parent.harmless-rename
+    base: tests/chia_puzzles/p2_parent
+    kind: harmless
+    reason: "renames the local `parent_puzzle_hash` to `pp_hash`; the compiled program is unchanged"
+  - name: p2_parent.dropped-parent-id
+    base: tests/chia_puzzles/p2_parent
+    kind: broken
+    reason: "the AssertMyParentId condition is dropped, so the spend isn't bound to the claimed parent (invalid amounts no longer fail the coin id)"
+    check: attack
+    proof: rejects_a_negative_amount
+  - name: p2_parent.skipped-morpher
+    base: tests/chia_puzzles/p2_parent
+    kind: broken
+    reason: "the parent's inner puzzle hash isn't morphed, so a parent without the outer puzzle is accepted"
+    check: attack
