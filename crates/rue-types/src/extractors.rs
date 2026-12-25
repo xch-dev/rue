@@ -23,7 +23,7 @@ pub fn extract_atoms(arena: &mut Arena<Type>, id: TypeId, strict: bool) -> Optio
 
     let mut result = None;
 
-    let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty, _| {
+    let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty| {
         let inner = match ty {
             Type::Unresolved => Atoms::Unrestricted,
             Type::Generic(_) | Type::Never | Type::Function(_) | Type::Pair(_) | Type::Any => {
@@ -142,7 +142,7 @@ pub(crate) fn extract_pairs_substituted(arena: &Arena<Type>, id: TypeId) -> Vec<
 fn extract_pairs_impl(arena: &Arena<Type>, id: TypeId, strict: bool) -> Vec<Pair> {
     let mut pairs = Vec::new();
 
-    let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty, _| {
+    let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty| {
         match ty {
             Type::Unresolved | Type::Never => {}
             Type::Generic(_) | Type::Atom(_) | Type::Function(_) | Type::Any => {
@@ -170,7 +170,7 @@ pub fn extract_functions(arena: &mut Arena<Type>, id: TypeId, strict: bool) -> V
 
     let mut functions = Vec::new();
 
-    let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty, _| {
+    let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty| {
         match ty {
             Type::Unresolved | Type::Never => {}
             Type::Generic(_) | Type::Atom(_) | Type::Pair(_) | Type::Any => {
@@ -200,7 +200,7 @@ pub fn extract_structs(arena: &mut Arena<Type>, id: TypeId) -> Option<Vec<Struct
 
     let mut structs = Vec::new();
 
-    let flow = walk_leaves(arena, id, Walk::ToStructs, |_, ty, _| match ty {
+    let flow = walk_leaves(arena, id, Walk::ToStructs, |_, ty| match ty {
         Type::Never => ControlFlow::Continue(()),
         Type::Unresolved
         | Type::Generic(_)
