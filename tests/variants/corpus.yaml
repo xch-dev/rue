@@ -24,6 +24,12 @@ variants:
     kind: broken
     reason: "the extra_delta check is inverted (== becomes !=), so valid spends are rejected and invalid ones pass"
     check: attack
+  - name: cat.unwrapped-next-coin
+    base: examples/puzzles/cat
+    kind: broken
+    reason: "the next coin of the ring is identified by its inner puzzle hash instead of its CAT puzzle hash, so a coin that isn't a CAT of this asset can stand in for it and the supply isn't conserved"
+    check: unbound_announcement
+    diagnostic: "expects the announcement from is built from the solution alone"
   - name: p2_delegated_conditions.harmless-rename
     base: examples/puzzles/p2_delegated_conditions
     kind: harmless
@@ -57,8 +63,9 @@ variants:
   - name: partial_offer.dropped-my-coin-id
     base: examples/puzzles/partial_offer
     kind: broken
-    reason: "the AssertMyCoinId condition binding the spend to this coin is dropped"
-    check: attack
+    reason: "the AssertMyCoinId condition binding the spend to this coin is dropped, so the nonce of the asserted payment isn't this coin's parent and one payment satisfies several of these coins"
+    check: unbound_announcement
+    diagnostic: "expects is built from the solution alone"
   - name: royalty_split.harmless-rename
     base: examples/puzzles/royalty_split
     kind: harmless
