@@ -450,3 +450,145 @@ export fn field_of_chosen_signed(
         ...sol.conditions,
     ]
 }
+
+struct Payments {
+    count: Int,
+    payments: List<RawPayment>,
+}
+
+struct RawItem {
+    count: Int,
+    condition: List<Any>,
+}
+
+struct Single {
+    state: Int,
+    condition: Condition,
+}
+
+struct EitherList {
+    state: Int,
+    conditions: List<Condition> | (Int, Bytes32),
+}
+
+type Transform = fn(conditions: List<Condition>) -> List<Condition>;
+
+// Reported for both: a field of whichever one is chosen, whose type only says that it's conditions
+// once it's cast.
+export fn cast_field_of_chosen(flag: Bool, a: Payments, b: Payments) -> List<Condition> {
+    let chosen = if flag {
+        a
+    } else {
+        b
+    };
+    unchecked_cast::<List<Condition>>(chosen.payments)
+}
+
+// Not reported: whichever is chosen, a signature covers it.
+export fn cast_field_of_chosen_signed(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    a: Payments,
+    b: Payments,
+) -> List<Condition> {
+    let chosen = if flag {
+        a
+    } else {
+        b
+    };
+    [
+        AggSigMe { public_key: pk, message: tree_hash(a) },
+        AggSigMe { public_key: pk, message: tree_hash(b.payments) },
+        ...unchecked_cast::<List<Condition>>(chosen.payments),
+    ]
+}
+
+// Reported: a list that's output as a single condition.
+export fn list_as_condition(raw: RawItem) -> List<Condition> {
+    [unchecked_cast::<Condition>(raw.condition)]
+}
+
+// Reported: the same, in a list that's cast.
+export fn list_in_cast_list(raw: List<Any>) -> List<Condition> {
+    [Remark { rest: nil }, ...unchecked_cast::<List<Condition>>([raw])]
+}
+
+// Not reported: a signature covers the list.
+export fn list_as_condition_signed(#[curried] pk: PublicKey, raw: RawItem) -> List<Condition> {
+    [
+        AggSigMe { public_key: pk, message: tree_hash(raw.condition) },
+        unchecked_cast::<Condition>(raw.condition),
+    ]
+}
+
+// Reported: a struct that holds a single condition.
+export fn whole_single(single: Single) -> Single {
+    single
+}
+
+// Reported: a struct that holds conditions in one reading of a field's type.
+export fn whole_either(either: EitherList) -> EitherList {
+    either
+}
+
+// Not reported: the only path that outputs the conditions signs them.
+export fn conditions_or_pair_signed(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    conditions: List<Condition>,
+) -> List<Condition> | (Int, Bytes32) {
+    if flag {
+        return nil;
+    }
+    [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+}
+
+// Reported: the inner puzzle's conditions, in a field of whichever struct is chosen.
+export fn inner_puzzle_in_chosen(
+    #[curried] inner: Puzzle,
+    flag: Bool,
+    solution: Any,
+) -> List<Condition> {
+    let out = if flag {
+        Out { state: 1, conditions: inner(...solution) }
+    } else {
+        Out { state: 2, conditions: nil }
+    };
+    out.conditions
+}
+
+// Not reported: the puzzle checks them.
+export fn inner_puzzle_in_chosen_checked(
+    #[curried] inner: Puzzle,
+    flag: Bool,
+    solution: Any,
+) -> List<Condition> {
+    let out = if flag {
+        Out { state: 1, conditions: inner(...solution) }
+    } else {
+        Out { state: 2, conditions: nil }
+    };
+    for condition in out.conditions {
+        assert !(condition is CreateCoin);
+    }
+    out.conditions
+}
+
+// Reported for the conditions, which one of the puzzle's own functions returns, although they're
+// checked.
+export fn checked_own_function(flag: Bool, conditions: List<Condition>) -> List<Condition> {
+    let transform = if flag {
+        nothing as Transform
+    } else {
+        identity as Transform
+    };
+    let transformed = transform(conditions);
+    for condition in transformed {
+        assert !(condition is CreateCoin);
+    }
+    transformed
+}
+
+fn nothing(_conditions: List<Condition>) -> List<Condition> {
+    nil
+}

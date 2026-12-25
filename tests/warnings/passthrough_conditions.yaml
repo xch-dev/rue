@@ -145,7 +145,7 @@ diagnostics:
   `conditions` comes from the solution and is output as a condition as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses that condition, and a relayer can replace it and the spend still succeeds at passthrough_conditions.rue:396:62
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
 - |-
-  `conditions` comes from the solution and is output as conditions as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses those conditions, and a relayer can replace them and the spend still succeeds at passthrough_conditions.rue:400:95
+  `conditions` comes from the solution and is output as conditions as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses those conditions, and a relayer can replace them and the spend still succeeds at passthrough_conditions.rue:401:5
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
 - |-
   `puzzle` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at passthrough_conditions.rue:418:22
@@ -159,3 +159,39 @@ diagnostics:
 - |-
   `amount` comes from the solution and flows into the `amount` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds — for an amount, redirecting value to a coin they control at passthrough_conditions.rue:428:43
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  Field `count` of struct `RawItem` is never read at passthrough_conditions.rue:460:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  `a.payments` comes from the solution and is output as conditions as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses those conditions, and a relayer can replace them and the spend still succeeds at passthrough_conditions.rue:484:39
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
+  `b.payments` comes from the solution and is output as conditions as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses those conditions, and a relayer can replace them and the spend still succeeds at passthrough_conditions.rue:484:39
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
+  `raw.condition` comes from the solution and is output as a condition as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses that condition, and a relayer can replace it and the spend still succeeds at passthrough_conditions.rue:508:34
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
+  `raw` comes from the solution and is output as a condition as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses that condition, and a relayer can replace it and the spend still succeeds at passthrough_conditions.rue:513:66
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
+  `single` comes from the solution and is output as conditions as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses those conditions, and a relayer can replace them and the spend still succeeds at passthrough_conditions.rue:526:5
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
+  `either` comes from the solution and is output as conditions as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses those conditions, and a relayer can replace them and the spend still succeeds at passthrough_conditions.rue:531:5
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions
+- |-
+  The conditions `inner` returns are output as they are, and this puzzle never looks at them, so the inner puzzle can output any condition, including the ones this puzzle is meant to control (a coin it should wrap, an announcement or message it reserves) at passthrough_conditions.rue:557:5
+    note: Check or rebuild each condition before returning them (a `for` loop or a recursive function over the list), or allow `passthrough_conditions` here if the inner puzzle is meant to output anything
+- |-
+  Unnecessary cast from `fn(_conditions: List<Condition>) -> List<Condition>` to `Transform`, since they are compatible with each other at passthrough_conditions.rue:581:9
+    help: Remove the cast
+- |-
+  Unnecessary cast from `fn(conditions: List<Condition>) -> List<Condition>` to `Transform`, since they are compatible with each other at passthrough_conditions.rue:583:9
+    help: Remove the cast
+- |-
+  `conditions` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at passthrough_conditions.rue:585:23
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `conditions` comes from the solution and is output as conditions as it is, which no trusted signature covers and no assertion pins to the coin, so whoever provides the solution chooses those conditions, and a relayer can replace them and the spend still succeeds at passthrough_conditions.rue:585:23
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions

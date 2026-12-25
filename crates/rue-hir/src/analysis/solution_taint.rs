@@ -92,9 +92,11 @@
 //!
 //! A projection of anything but a parameter — a field of what an `if` chooses, of what a block or
 //! a helper with several returns gives, of an updated struct, or an item of a list that's built
-//! around the solution's — is followed to every part of the solution that it may be by `reach`,
-//! which looks through those the same way the walk does. So is a function that's called, when it's
-//! one of several, and a position that's conditions in only one reading of the return type.
+//! around the solution's — is followed to every part of the solution, and every call of a function
+//! that can't be seen into, that it may be by `reach`, which looks through those the same way the
+//! walk does. So is a function that's called, when it's one of several, along with what it returns
+//! if it's one of the puzzle's own; a position in a struct or tuple that's conditions in only one
+//! reading of its type; and a list that's cast to a single condition.
 //!
 //! Known limits of the pass-through classification, on top of the general ones below:
 //! entrypoints whose return type lists no condition element are skipped; a call result that is
@@ -104,9 +106,14 @@
 //! second reference counts, and it need not be on every path; a filter that lets a reserved
 //! condition through is not detected; signing the result of a trusted inner puzzle is not
 //! recognized as filtering, except through the look-at rule; a signature over a value that an `if`
-//! chooses does not bind the values it chooses from; what's only passed on through the arguments
+//! chooses does not bind the values it chooses from, and neither does one that's built next to the
+//! conditions in a branch or a helper if both are then read back out of it (`(if f { Out {
+//! conditions: [sig, ...cs] } } else { .. }).conditions`), which `malleable_condition` reports as
+//! well; what's only passed on through the arguments
 //! of a recursive call is left to the malleable findings; and intended pass-through wrappers
-//! with a curried inner puzzle warn until allowed.
+//! with a curried inner puzzle warn until allowed. A condition in a struct whose only field is
+//! spread is left to the malleable findings, and a condition that's built as a raw pair or list is
+//! reported by neither, even if its opcode is from the solution (`(opcode, arguments)`).
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -428,7 +435,7 @@ pub struct SolutionFlows {
     pub budget_exceeded: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum CalleeRoot {
     Parameter(SymbolId),
     External(SymbolId),
@@ -804,9 +811,25 @@ struct Region {
 /// inline — a `(1, AggSigMe { .. })` item outputs as a Remark whose memo holds the signature,
 /// which signs nothing — so its rest is arguments, data rather than conditions.
 fn is_atom_typed(db: &Database, hir: HirId) -> bool {
-    let Some(mut id) = db.hir_type(hir) else {
-        return false;
-    };
+    db.hir_type(hir).is_some_and(|ty| is_atom_type(db, ty))
+}
+
+/// The type of a node, or if none was recorded, such as for a field that's written as only its name
+/// (`Pay { amount }`), the type of what it refers to.
+fn value_type(db: &Database, hir: HirId) -> Option<TypeId> {
+    db.hir_type(hir).or_else(|| match db.hir(hir) {
+        Hir::Reference(symbol) => match db.symbol(*symbol) {
+            Symbol::Parameter(parameter) => Some(parameter.ty),
+            Symbol::Binding(binding) => Some(binding.value.ty),
+            Symbol::Constant(constant) => Some(constant.value.ty),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Whether a type is an atom (see `is_atom_typed`).
+fn is_atom_type(db: &Database, mut id: TypeId) -> bool {
     let mut visited = HashSet::new();
     loop {
         if !visited.insert(id) {
@@ -1015,6 +1038,20 @@ fn holds_list(shape: &Shape) -> bool {
         Shape::Struct(fields) => fields.values().any(|field| holds_list(field)),
         Shape::Either(pair, fields) => {
             holds_list(pair) || fields.values().any(|field| holds_list(field))
+        }
+    }
+}
+
+/// Whether conditions can be output as a part of a value in the position: a list of them, a single
+/// one, a list in only one of the readings of a union, or something that isn't known.
+fn holds_conditions(shape: &Shape) -> bool {
+    match shape {
+        Shape::List | Shape::Item | Shape::Mixed | Shape::Unknown => true,
+        Shape::Data | Shape::Atom | Shape::Nil => false,
+        Shape::Pair(first, rest) => holds_conditions(first) || holds_conditions(rest),
+        Shape::Struct(fields) => fields.values().any(|field| holds_conditions(field)),
+        Shape::Either(pair, fields) => {
+            holds_conditions(pair) || fields.values().any(|field| holds_conditions(field))
         }
     }
 }
@@ -1986,11 +2023,9 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         whole_refs: HashMap::new(),
         unresolved: false,
         reach_steps: 0,
+        reach_via: Vec::new(),
+        reach_functions: Vec::new(),
     };
-    if matches!(&*walker.shape, Shape::Mixed) {
-        walker.note_mixed(function.body, &Vec::new(), 0, true);
-        walker.shape = Rc::new(Shape::Data);
-    }
     walker.walk_output(function.body, &Vec::new(), 0, true);
     let Walker {
         regions,
@@ -3639,6 +3674,10 @@ struct Walker<'a> {
     unresolved: bool,
     /// How many nodes `reach` has visited, against the step budget.
     reach_steps: usize,
+    /// The bindings and parameters that `reach` is following a value through.
+    reach_via: Vec<SymbolId>,
+    /// The functions that `reach` found a callee to be, with the environment they're written in.
+    reach_functions: Vec<(SymbolId, Vec<Rc<Frame>>)>,
 }
 
 /// One projection that's still to be applied to a value that `reach` is following.
@@ -3650,25 +3689,53 @@ struct Step {
     exact: bool,
 }
 
-/// Solution data that `reach` found to be output whole, or a function from the solution whose
-/// result is.
+/// What a value that `reach` is following is read as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Reading {
+    /// Its own type, which tells whether it holds conditions.
+    Own,
+    /// Another type, so its own doesn't tell.
+    Cast,
+    /// A type that's laid out differently, and only a part of that is output. Which part of the
+    /// value that is isn't known, so it can be any of them, even a field of a condition.
+    Inside,
+    /// A single condition, so a list, tuple or struct that the puzzle builds is one it builds.
+    Item,
+}
+
+/// Something that `reach` found to be output whole.
 #[derive(Clone, PartialEq, Eq, Hash)]
-struct Reached {
-    parameter: SymbolId,
-    path: Vec<String>,
-    puzzle: bool,
+enum Reached {
+    /// Solution data, or if it's a puzzle, the result of a function from the solution.
+    Solution {
+        parameter: SymbolId,
+        path: Vec<String>,
+        puzzle: bool,
+    },
+    /// The result of a call that can't be seen into, of a function that isn't from the solution,
+    /// with the bindings and parameters that carry it.
+    Call {
+        root: CalleeRoot,
+        via: Vec<SymbolId>,
+    },
 }
 
 /// The nodes that `reach` has already followed, with the frame and the projections.
-type ReachVisited = HashSet<(HirId, usize, Vec<Step>, bool)>;
+type ReachVisited = HashSet<(HirId, usize, Vec<Step>, Reading)>;
 
 impl Reached {
-    fn into_entry(self) -> Entry {
-        Entry {
-            parameter: self.parameter,
-            path: self.path,
-            structural: true,
-            loop_root: Vec::new(),
+    /// The solution data, if it's that.
+    fn into_entry(self) -> Option<Entry> {
+        match self {
+            Reached::Solution {
+                parameter, path, ..
+            } => Some(Entry {
+                parameter,
+                path,
+                structural: true,
+                loop_root: Vec::new(),
+            }),
+            Reached::Call { .. } => None,
         }
     }
 }
@@ -4420,10 +4487,12 @@ impl Walker<'_> {
         // item that is itself a list or pair is read as a condition whose opcode is its first
         // element — however it was written (a call result, an if branch, a let binding, a
         // union-typed parameter). The whole subtree is walked without output structure.
-        let structure = structure
-            && !(self.in_list_item
-                && (matches!(self.db.hir(hir), Hir::List(_) | Hir::Pair(..))
-                    || is_list_typed(self.db, hir)));
+        let is_built = matches!(self.db.hir(hir), Hir::List(_) | Hir::Pair(..));
+        let is_list = self.in_list_item && (is_built || is_list_typed(self.db, hir));
+        if structure && is_list && !is_built {
+            self.note_list_item(hir, env, region, &read_as);
+        }
+        let structure = structure && !is_list;
         match self.db.hir(hir) {
             Hir::List(list) => {
                 let list_type = self.db.hir_type(hir);
@@ -4468,6 +4537,21 @@ impl Walker<'_> {
                     let mut path = vec![TypePath::Rest; index];
                     path.extend((!spread).then_some(TypePath::First));
                     self.read_as = self.read_part(&read_as, list_type, &path);
+                    if structure
+                        && !spread
+                        && !matches!(self.db.hir(item), Hir::List(_) | Hir::Pair(..))
+                        && is_list_typed(self.db, item)
+                    {
+                        let item_as: Vec<ReadAs> = read_as
+                            .iter()
+                            .cloned()
+                            .map(|mut part| {
+                                part.path.extend(&path);
+                                part
+                            })
+                            .collect();
+                        self.note_list_item(item, env, region, &item_as);
+                    }
                     let positions = self.positions.len();
                     if spread {
                         self.positions
@@ -5253,11 +5337,19 @@ impl Walker<'_> {
                         } else {
                             // One of several functions, or one that another call returns: any
                             // of them that's from the solution is the solution's choice
-                            self.reached(call.function, env)
+                            self.reached(call.function, env, Reading::Own)
                                 .into_iter()
-                                .map(Reached::into_entry)
+                                .filter_map(Reached::into_entry)
                                 .collect()
                         };
+                        // One of the puzzle's own functions can return the solution's conditions,
+                        // which checking them doesn't change
+                        let reached = self.reached(hir, env, Reading::Own);
+                        let returned = reached.into_iter().filter(|found| {
+                            matches!(found, Reached::Solution { puzzle: false, .. })
+                        });
+                        let is_typed = self.typed_as_conditions(hir, &read_as);
+                        self.push_reached(hir, region, is_typed, returned.collect());
                         self.passed.push(Passed {
                             source: PassedSource::Call(CalleeRoot::Computed),
                             taint,
@@ -5308,9 +5400,7 @@ impl Walker<'_> {
             && self.projecting == 0
             && !self.in_cut_args
             && !self.enclosing.iter().any(|&(_, in_item)| in_item)
-            && (self.in_list_item
-                || holds_list(&self.shape)
-                || matches!(&*self.shape, Shape::Unknown))
+            && (self.in_list_item || holds_conditions(&self.shape))
     }
 
     fn typed_as_conditions(&self, hir: HirId, read_as: &[ReadAs]) -> bool {
@@ -5379,7 +5469,9 @@ impl Walker<'_> {
     ) {
         if self.passes_whole(structure) {
             let typed = self.typed_as_conditions(hir, read_as);
-            self.push_reached(hir, env, region, typed);
+            let reading = self.own_reading(hir);
+            let reached = self.reached(hir, env, reading);
+            self.push_reached(hir, region, typed, reached);
         }
     }
 
@@ -5392,25 +5484,60 @@ impl Walker<'_> {
             && !self.enclosing.iter().any(|&(_, in_item)| in_item)
         {
             let typed = self.typed_as_conditions(hir, &[]);
-            self.push_reached(hir, env, region, typed);
+            let reading = self.own_reading(hir);
+            let reached = self.reached(hir, env, reading);
+            self.push_reached(hir, region, typed, reached);
         }
     }
 
-    fn push_reached(&mut self, hir: HirId, env: &Env, region: usize, typed: bool) {
-        for reached in self.reached(hir, env) {
+    /// Records a list that's output as a single condition, such as a `List<Any>` that's cast to one.
+    /// Nothing inside of it is output structure, but it's still a condition that the puzzle didn't
+    /// build.
+    fn note_list_item(&mut self, hir: HirId, env: &Env, region: usize, read_as: &[ReadAs]) {
+        let is_condition = read_as.iter().any(|part| {
+            part.from.is_empty()
+                && types_at(self.db, part.ty, &part.path, self.elements)
+                    .0
+                    .iter()
+                    .any(|&ty| holds_variant(self.db, ty))
+        });
+        if is_condition && self.passes_whole(true) {
+            let reached = self.reached(hir, env, Reading::Item);
+            self.push_reached(hir, region, true, reached);
+        }
+    }
+
+    /// How a value in output position is read: if its own type holds no conditions, it's only output
+    /// as them because of a cast around it, which is what's decided after the walk.
+    fn own_reading(&self, hir: HirId) -> Reading {
+        match self.db.hir_type(hir) {
+            Some(ty) if !may_hold_conditions(self.db, ty, self.elements) => Reading::Cast,
+            _ => Reading::Own,
+        }
+    }
+
+    fn push_reached(&mut self, hir: HirId, region: usize, typed: bool, reached: Vec<Reached>) {
+        for reached in reached {
+            let (source, via) = match &reached {
+                Reached::Solution { puzzle: false, .. } => (PassedSource::Solution, Vec::new()),
+                Reached::Solution { puzzle: true, .. } => {
+                    (PassedSource::Call(CalleeRoot::Computed), Vec::new())
+                }
+                Reached::Call { root, via, .. } => {
+                    let mut all = self.via.clone();
+                    all.extend(via);
+                    (PassedSource::Call(root.clone()), all)
+                }
+            };
             self.passed.push(Passed {
-                source: if reached.puzzle {
-                    PassedSource::Call(CalleeRoot::Computed)
-                } else {
-                    PassedSource::Solution
-                },
-                taint: Taint::from_iter([reached.into_entry()]),
+                source,
+                taint: reached.into_entry().into_iter().collect(),
                 region,
                 hir,
                 srcloc: self.passed_srcloc(hir),
                 item: self.in_list_item,
                 enclosing: self.enclosing.clone(),
-                via: Vec::new(),
+                via,
                 typed,
                 ty: self.db.hir_type(hir),
                 in_cast: self.in_cast,
@@ -5419,10 +5546,11 @@ impl Walker<'_> {
     }
 
     /// The solution data that a value is, or holds as conditions, on any path through it, and the
-    /// functions from the solution whose results it is.
-    fn reached(&mut self, hir: HirId, env: &Env) -> Vec<Reached> {
+    /// calls that can't be seen into whose results it is.
+    fn reached(&mut self, hir: HirId, env: &Env, reading: Reading) -> Vec<Reached> {
         let mut found = Vec::new();
-        self.reach(hir, env, &[], false, &mut HashSet::new(), &mut found);
+        self.reach(hir, env, &[], reading, &mut HashSet::new(), &mut found);
+        self.reach_functions.clear();
         let mut seen = HashSet::new();
         found.retain(|reached| seen.insert(reached.clone()));
         found
@@ -5430,19 +5558,18 @@ impl Walker<'_> {
 
     /// Follows the part of a value that the steps read, the last one first, to where it comes
     /// from: through bindings, branches, blocks, constructors, casts and the bodies of the
-    /// functions that are called. `cast` is whether it's read as another type than its own, which
-    /// then doesn't tell whether it holds conditions.
+    /// functions that are called.
     fn reach(
         &mut self,
         hir: HirId,
         env: &Env,
         steps: &[Step],
-        cast: bool,
+        reading: Reading,
         visited: &mut ReachVisited,
         found: &mut Vec<Reached>,
     ) {
         let frame = env.last().map_or(0, |frame| frame.id);
-        if !visited.insert((hir, frame, steps.to_vec(), cast)) {
+        if !visited.insert((hir, frame, steps.to_vec(), reading)) {
             return;
         }
         self.reach_steps += 1;
@@ -5452,15 +5579,13 @@ impl Walker<'_> {
         }
         // Data that's next to the conditions in what's output, such as a puzzle's state
         if steps.is_empty()
-            && !cast
-            && self
-                .db
-                .hir_type(hir)
+            && reading == Reading::Own
+            && value_type(self.db, hir)
                 .is_some_and(|ty| !may_hold_conditions(self.db, ty, self.elements))
         {
             return;
         }
-        rue_types::grow_stack(|| self.reach_inner(hir, env, steps, cast, visited, found));
+        rue_types::grow_stack(|| self.reach_inner(hir, env, steps, reading, visited, found));
     }
 
     fn reach_inner(
@@ -5468,7 +5593,7 @@ impl Walker<'_> {
         hir: HirId,
         env: &Env,
         steps: &[Step],
-        cast: bool,
+        reading: Reading,
         visited: &mut ReachVisited,
         found: &mut Vec<Reached>,
     ) {
@@ -5476,10 +5601,18 @@ impl Walker<'_> {
         match db.hir(hir) {
             Hir::Reference(symbol) => match db.symbol(*symbol) {
                 Symbol::Binding(binding) => {
-                    self.reach(binding.value.hir, env, steps, cast, visited, found);
+                    self.whole_refs.entry(*symbol).or_default().insert(hir);
+                    self.reach_via.push(*symbol);
+                    self.reach(binding.value.hir, env, steps, reading, visited, found);
+                    self.reach_via.pop();
+                }
+                Symbol::Function(function)
+                    if function.kind != FunctionKind::External && steps.is_empty() =>
+                {
+                    self.reach_functions.push((*symbol, env.to_vec()));
                 }
                 Symbol::Constant(constant) => {
-                    self.reach(constant.value.hir, env, steps, cast, visited, found);
+                    self.reach(constant.value.hir, env, steps, reading, visited, found);
                 }
                 Symbol::Parameter(_) => {
                     if let Some((args, frame)) = lookup_arg(env, *symbol) {
@@ -5497,10 +5630,13 @@ impl Walker<'_> {
                         let is_whole = args.len() == 1;
                         let visiting =
                             std::mem::replace(&mut self.visiting, frame.visiting.clone());
+                        self.whole_refs.entry(*symbol).or_default().insert(hir);
+                        self.reach_via.push(*symbol);
                         for arg in args {
                             let steps = if is_whole { &steps[..] } else { &[] };
-                            self.reach(arg, &frame.caller, steps, cast, visited, found);
+                            self.reach(arg, &frame.caller, steps, reading, visited, found);
                         }
+                        self.reach_via.pop();
                         self.visiting = visiting;
                     } else if self.sources.contains(symbol) {
                         let path: Vec<&Step> =
@@ -5514,7 +5650,7 @@ impl Walker<'_> {
                             })
                             .map(|(_, step)| step.name.clone())
                             .collect();
-                        found.push(Reached {
+                        found.push(Reached::Solution {
                             parameter: *symbol,
                             path,
                             puzzle: false,
@@ -5523,15 +5659,18 @@ impl Walker<'_> {
                 }
                 _ => {}
             },
-            Hir::Cast(inner) => self.reach_cast(hir, *inner, env, steps, cast, visited, found),
+            Hir::Lambda(symbol) if steps.is_empty() => {
+                self.reach_functions.push((*symbol, env.to_vec()));
+            }
+            Hir::Cast(inner) => self.reach_cast(hir, *inner, env, steps, reading, visited, found),
             Hir::Const(expression) => {
                 let value = expression.result.unwrap_or(expression.value);
-                self.reach(value, env, steps, cast, visited, found);
+                self.reach(value, env, steps, reading, visited, found);
             }
             Hir::FieldAccess(access) => {
                 if let FieldKind::Path(_) = &access.kind {
                     let steps = with_step(steps, &access.name);
-                    self.reach(access.value, env, &steps, cast, visited, found);
+                    self.reach(access.value, env, &steps, reading, visited, found);
                 }
             }
             Hir::Unary(op @ (UnaryOp::First | UnaryOp::Rest), child) => {
@@ -5541,12 +5680,12 @@ impl Walker<'_> {
                     "rest"
                 };
                 let steps = with_step(steps, name);
-                self.reach(*child, env, &steps, cast, visited, found);
+                self.reach(*child, env, &steps, reading, visited, found);
             }
             Hir::If(_, then, else_, _) => {
                 for branch in [*then, *else_] {
                     if !always_raises(db, branch, EXIT_DEPTH) {
-                        self.reach(branch, env, steps, cast, visited, found);
+                        self.reach(branch, env, steps, reading, visited, found);
                     }
                 }
             }
@@ -5560,11 +5699,11 @@ impl Walker<'_> {
                     };
                     // What a branch evaluates to is only output if it's returned
                     if matches!(statement, Statement::Return(..)) || control_may_return(db, exit) {
-                        self.reach(exit, env, steps, cast, visited, found);
+                        self.reach(exit, env, steps, reading, visited, found);
                     }
                 }
                 if let Some(body) = block.reachable_body() {
-                    self.reach(body, env, steps, cast, visited, found);
+                    self.reach(body, env, steps, reading, visited, found);
                 }
             }
             Hir::Struct(initializer) => {
@@ -5583,44 +5722,60 @@ impl Walker<'_> {
                         .iter()
                         .find(|field| field.name == step.name);
                     if let Some(field) = field {
-                        self.reach(field.value, env, rest, cast, visited, found);
+                        self.reach(field.value, env, rest, reading, visited, found);
                         return;
                     }
                     if let Some(tail) = &initializer.tail {
-                        self.reach(tail.value, env, steps, cast, visited, found);
+                        self.reach(tail.value, env, steps, reading, visited, found);
                         return;
                     }
+                }
+                if reading == Reading::Item {
+                    return;
                 }
                 // The fields of a condition are data
                 let ty = resolved_type(db, initializer.ty);
                 if let Type::Struct(struct_) = db.ty(ty)
                     && is_variant(db, struct_, self.elements)
+                    && reading != Reading::Inside
                 {
                     return;
                 }
                 for field in &initializer.fields {
-                    self.reach(field.value, env, &[], false, visited, found);
+                    let field_reading = match reading {
+                        Reading::Inside => part_reading(db, reading, field.value),
+                        // The struct can be the condition, so a field that's plainly data, such as
+                        // its memos, isn't one
+                        Reading::Cast
+                            if value_type(db, field.value)
+                                .is_none_or(|ty| hides_struct(db, ty, self.elements)) =>
+                        {
+                            Reading::Cast
+                        }
+                        _ => Reading::Own,
+                    };
+                    self.reach(field.value, env, &[], field_reading, visited, found);
                 }
                 if let Some(tail) = &initializer.tail {
-                    self.reach(tail.value, env, &[], cast, visited, found);
+                    self.reach(tail.value, env, &[], reading, visited, found);
                 }
             }
             Hir::Pair(first, rest) => match steps.split_last() {
                 // Another iteration of a loop reads the rest of the list too
                 Some((step, _)) if !step.exact => {
-                    self.reach_items(&[*first], Some(*rest), env, steps, cast, visited, found);
+                    self.reach_items(&[*first], Some(*rest), env, steps, reading, visited, found);
                 }
                 Some((step, after)) if step.name == "first" => {
-                    self.reach(*first, env, after, cast, visited, found);
+                    self.reach(*first, env, after, reading, visited, found);
                 }
                 Some((step, after)) if step.name == "rest" => {
-                    self.reach(*rest, env, after, cast, visited, found);
+                    self.reach(*rest, env, after, reading, visited, found);
                 }
+                _ if reading == Reading::Item => {}
                 _ => {
                     for part in [*first, *rest] {
-                        // An atom among other data isn't conditions, whatever they're cast to
-                        let cast = cast && !is_atom_typed(db, part);
-                        self.reach(part, env, &[], cast, visited, found);
+                        let reading = part_reading(db, reading, part);
+                        self.reach(part, env, &[], reading, visited, found);
                     }
                 }
             },
@@ -5629,27 +5784,18 @@ impl Walker<'_> {
                     Some((tail, items)) if !list.nil_terminated => (Some(*tail), items),
                     _ => (None, &list.items[..]),
                 };
-                self.reach_items(items, tail, env, steps, cast, visited, found);
+                self.reach_items(items, tail, env, steps, reading, visited, found);
             }
             Hir::FunctionCall(call) => {
-                let Some((symbol, function, mut callee_env)) =
+                let Some((symbol, function, callee_env)) =
                     self.visible_callee(call.function, env, CALLEE_DEPTH)
                 else {
-                    // A result that's taken apart isn't passed through whole
-                    if !steps.is_empty() {
-                        return;
-                    }
-                    let mut callees = Vec::new();
-                    self.reach(call.function, env, &[], false, visited, &mut callees);
-                    found.extend(callees.into_iter().map(|mut callee| {
-                        callee.puzzle = true;
-                        callee
-                    }));
+                    self.reach_computed(call, env, steps, reading, visited, found);
                     return;
                 };
                 if is_unchecked_cast(db, &function) {
                     for &arg in &call.args {
-                        self.reach_cast(hir, arg, env, steps, cast, visited, found);
+                        self.reach_cast(hir, arg, env, steps, reading, visited, found);
                     }
                     return;
                 }
@@ -5665,20 +5811,100 @@ impl Walker<'_> {
                         step.exact = false;
                     }
                     for &arg in &call.args {
-                        self.reach(arg, env, &any, cast, visited, found);
+                        self.reach(arg, env, &any, reading, visited, found);
                     }
                     return;
                 }
                 // The result of a recursive call is what its other paths return, which are
                 // followed already, given its arguments, which `malleable_condition` reports
                 let frame = self.value_frame(hir, symbol, &function, &call.args, env);
-                if self.visiting.insert(symbol) {
-                    callee_env.push(frame);
-                    self.reach(function.body, &callee_env, steps, cast, visited, found);
-                    self.visiting.remove(&symbol);
-                }
+                let callee = (symbol, callee_env);
+                self.reach_body(callee, frame, steps, reading, visited, found);
             }
             _ => {}
+        }
+    }
+
+    /// Follows what a call returns through the body of the function that's called.
+    #[allow(clippy::too_many_arguments)]
+    fn reach_body(
+        &mut self,
+        (symbol, mut callee_env): (SymbolId, Vec<Rc<Frame>>),
+        frame: Rc<Frame>,
+        steps: &[Step],
+        reading: Reading,
+        visited: &mut ReachVisited,
+        found: &mut Vec<Reached>,
+    ) {
+        let Symbol::Function(function) = self.db.symbol(symbol) else {
+            return;
+        };
+        let body = function.body;
+        if self.visiting.insert(symbol) {
+            callee_env.push(frame);
+            self.reach(body, &callee_env, steps, reading, visited, found);
+            self.visiting.remove(&symbol);
+        }
+    }
+
+    /// Follows what a call returns if the callee isn't one function that can be seen into: it may be
+    /// one of several of the puzzle's own, which are followed, or one from somewhere else.
+    #[allow(clippy::too_many_arguments)]
+    fn reach_computed(
+        &mut self,
+        call: &crate::FunctionCall,
+        env: &Env,
+        steps: &[Step],
+        reading: Reading,
+        visited: &mut ReachVisited,
+        found: &mut Vec<Reached>,
+    ) {
+        let functions = std::mem::take(&mut self.reach_functions);
+        let mut callees = Vec::new();
+        // Not the nodes that were already followed, since the functions found there are needed here
+        let callee_visited = &mut HashSet::new();
+        self.reach(
+            call.function,
+            env,
+            &[],
+            Reading::Own,
+            callee_visited,
+            &mut callees,
+        );
+        let functions = std::mem::replace(&mut self.reach_functions, functions);
+        let is_own = !functions.is_empty();
+        for callee in functions {
+            let Symbol::Function(function) = self.db.symbol(callee.0) else {
+                continue;
+            };
+            // Not `value_frame`, which has one frame for each call, whichever function it calls
+            let frame = self.call_frame(callee.0, function, &call.args, env);
+            self.reach_body(callee, frame, steps, reading, visited, found);
+        }
+        // A result that's taken apart isn't passed through whole
+        if !steps.is_empty() {
+            return;
+        }
+        let from_solution = callees
+            .iter()
+            .any(|callee| matches!(callee, Reached::Solution { .. }));
+        for callee in callees {
+            if let Reached::Solution {
+                parameter, path, ..
+            } = callee
+            {
+                found.push(Reached::Solution {
+                    parameter,
+                    path,
+                    puzzle: true,
+                });
+            }
+        }
+        if !from_solution && !is_own {
+            found.push(Reached::Call {
+                root: self.callee_root(call.function, env, CALLEE_DEPTH),
+                via: self.reach_via.clone(),
+            });
         }
     }
 
@@ -5691,14 +5917,19 @@ impl Walker<'_> {
         inner: HirId,
         env: &Env,
         steps: &[Step],
-        cast: bool,
+        reading: Reading,
         visited: &mut ReachVisited,
         found: &mut Vec<Reached>,
     ) {
         if cast_reinterprets(self.db, outer, inner) {
-            self.reach(inner, env, &[], true, visited, found);
+            let reading = match reading {
+                _ if !steps.is_empty() => Reading::Inside,
+                Reading::Own => Reading::Cast,
+                reading => reading,
+            };
+            self.reach(inner, env, &[], reading, visited, found);
         } else {
-            self.reach(inner, env, steps, cast, visited, found);
+            self.reach(inner, env, steps, reading, visited, found);
         }
     }
 
@@ -5711,7 +5942,7 @@ impl Walker<'_> {
         tail: Option<HirId>,
         env: &Env,
         mut steps: &[Step],
-        cast: bool,
+        reading: Reading,
         visited: &mut ReachVisited,
         found: &mut Vec<Reached>,
     ) {
@@ -5735,23 +5966,24 @@ impl Walker<'_> {
                     items
                 };
                 for &item in read {
-                    self.reach(item, env, after, cast, visited, found);
+                    self.reach(item, env, after, reading, visited, found);
                 }
                 if let Some(tail) = tail
                     && (!step.exact || read.is_empty())
                 {
-                    self.reach(tail, env, steps, cast, visited, found);
+                    self.reach(tail, env, steps, reading, visited, found);
                 }
             }
             Some(_) => {
                 if let Some(tail) = tail {
-                    self.reach(tail, env, steps, cast, visited, found);
+                    self.reach(tail, env, steps, reading, visited, found);
                 }
             }
+            None if reading == Reading::Item => {}
             None => {
                 for &item in items.iter().chain(&tail) {
-                    let cast = cast && !is_atom_typed(self.db, item);
-                    self.reach(item, env, &[], cast, visited, found);
+                    let reading = part_reading(self.db, reading, item);
+                    self.reach(item, env, &[], reading, visited, found);
                 }
             }
         }
@@ -6568,6 +6800,16 @@ fn viewed_name(name: &str, view: Option<u64>, is_struct: bool) -> String {
         Some(view) if is_struct => format!("{name}{VIEW_MARK}{view:x}"),
         Some(_) => format!("{name}{VIEW_MARK}"),
         None => name.to_string(),
+    }
+}
+
+/// How a part of a value that `reach` is following is read. An atom among other data isn't
+/// conditions, whatever they're cast to.
+fn part_reading(db: &Database, reading: Reading, part: HirId) -> Reading {
+    if value_type(db, part).is_some_and(|ty| is_atom_type(db, ty)) {
+        Reading::Own
+    } else {
+        reading
     }
 }
 
