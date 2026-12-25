@@ -120,11 +120,14 @@
 //! on fully signed code, as it does in `malleable_condition`, and so does the state in a struct that's
 //! read back out of an `Any` by a cast. A part of a loop's or a recursive function's result
 //! (`(for c in conditions { c }).rest`) is left to the malleable findings too, and so are a function
-//! that's called again by a lambda that's passed to it, and the fields of a struct that's written in an
-//! optional field (`Outer { out: Out { .. } }` with `out: Out | nil`). A tuple or list that's written
-//! where it's cast to a union of a struct and a tuple (`unchecked_cast::<Two | (Int,
-//! List<Condition>)>((conditions, (nil, nil)))`) is read as the tuple, so conditions that are only in
-//! the struct's place are reported by neither.
+//! that's called again by a lambda that's passed to it, and the fields of a struct that's written in a
+//! field or a tuple whose type is a union with it, such as an optional field (`Outer { out: Out { .. }
+//! }` with `out: Out | nil`) or a recursive struct. What a trusted inner puzzle returns is reported by
+//! neither there. A value that's a tuple with a list of conditions where a list would have an item is
+//! never read as a list in a union (see `Walker::is_other_tuple`), but if its first element can be a
+//! condition itself (`((Int, List<Condition>), nil) | nil`), nothing that it's signed with binds.
+//! What's cast to a condition without having a declared type, such as a tuple or a `List<Bytes>`, is
+//! recognized by its layout, so other data with the same type can be reported too.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -479,30 +482,37 @@ struct Passed {
 /// a condition (decided after the walk from `cast_conditions`).
 fn may_hold_conditions(db: &Database, ty: TypeId, elements: &[TypeId]) -> bool {
     // Whether the type is inside of a struct that isn't a condition, which is data unless it's
-    // cast: only a condition that its fields are declared to hold counts there.
-    let mut stack = vec![(ty, false)];
+    // cast: only a condition that its fields are declared to hold counts there. And whether it's
+    // inside of a generic type, whose own `T` is what it's applied to.
+    let mut stack = vec![(ty, false, false)];
     let mut visited = HashSet::new();
-    while let Some((ty, in_struct)) = stack.pop() {
-        if !visited.insert((ty, in_struct)) {
+    while let Some((ty, in_struct, applied)) = stack.pop() {
+        if !visited.insert((ty, in_struct, applied)) {
             continue;
         }
         match db.ty(ty) {
-            Type::Ref(inner) => stack.push((*inner, in_struct)),
-            Type::Alias(alias) => stack.push((alias.inner, in_struct)),
-            Type::Union(union) => stack.extend(union.types.iter().map(|&ty| (ty, in_struct))),
-            Type::Pair(pair) => stack.extend([(pair.first, in_struct), (pair.rest, in_struct)]),
+            Type::Ref(inner) => stack.push((*inner, in_struct, applied)),
+            Type::Alias(alias) => stack.push((alias.inner, in_struct, applied)),
+            Type::Union(union) => {
+                stack.extend(union.types.iter().map(|&ty| (ty, in_struct, applied)));
+            }
+            Type::Pair(pair) => {
+                stack.extend([pair.first, pair.rest].map(|ty| (ty, in_struct, applied)));
+            }
             Type::Struct(struct_) => {
                 if is_variant(db, struct_, elements) {
                     return true;
                 }
-                stack.push((struct_.inner, true));
+                stack.push((struct_.inner, true, applied));
             }
             Type::Atom(_) | Type::Never => {}
-            // A field's `List<Condition>` isn't substituted yet: the condition is an argument
-            Type::Apply(apply) if in_struct => {
-                stack.push((apply.inner, true));
-                stack.extend(apply.generics.values().map(|&ty| (ty, true)));
+            // The type of an expression or a field, such as `List<Condition>`, isn't substituted yet:
+            // the condition is an argument
+            Type::Apply(apply) => {
+                stack.push((apply.inner, in_struct, true));
+                stack.extend(apply.generics.values().map(|&ty| (ty, in_struct, applied)));
             }
+            Type::Generic(_) if applied => {}
             _ if in_struct => {}
             _ => return true,
         }
@@ -936,7 +946,8 @@ fn is_list_typed(db: &Database, hir: HirId) -> bool {
                 return ty.types.iter().any(|&m| matches!(db.ty(m), Type::Pair(_)))
                     && !ty.types.iter().any(|&m| is_struct(db, m));
             }
-            Type::Apply(_) => return true,
+            // A generic struct, such as `Payment<Int>`, isn't one
+            Type::Apply(apply) => return !is_struct(db, apply.inner),
             _ => return false,
         }
     }
@@ -1189,6 +1200,8 @@ fn merge_shapes(a: &Rc<Shape>, b: &Rc<Shape>) -> Rc<Shape> {
             merge_shapes(a_rest, b_rest),
         )),
         (Shape::Mixed, _) | (_, Shape::Mixed) => Rc::new(Shape::Mixed),
+        // An `Any` can be the condition too
+        (Shape::Item, Shape::Unknown) | (Shape::Unknown, Shape::Item) => Rc::new(Shape::Mixed),
         _ if holds_list(a) || holds_list(b) => Rc::new(Shape::Mixed),
         _ => Rc::new(Shape::Data),
     }
@@ -1245,8 +1258,12 @@ fn shape_of(
             Type::Union(_) => return Rc::new(Shape::Data),
             Type::Pair(pair) => {
                 atoms = false;
-                // In a union, a pair is a list's cell unless its rest is plainly not a list
-                let shape = if single || !may_be_list(db, pair.rest) {
+                // In a union, a pair is a list's cell unless its rest is plainly not a list, or what
+                // would be an item is a list of conditions
+                let shape = if single
+                    || !may_be_list(db, pair.rest)
+                    || is_tuple_of_lists(db, member, false)
+                {
                     // A condition's own fields are data, so a list among them isn't output
                     let rest = if holds_variant(db, pair.rest) && !may_be_list(db, pair.rest) {
                         Rc::new(Shape::Unknown)
@@ -1395,6 +1412,77 @@ fn may_be_list(db: &Database, ty: TypeId) -> bool {
         Type::Struct(_) => false,
         _ => true,
     })
+}
+
+/// Whether a pair can only be a tuple although its rest can be a list, such as
+/// `(Int, (List<Condition>, nil))`: a list of conditions is where a list would have an item. A
+/// recursive type is a list of any length instead.
+///
+/// Something like `((Int, List<Condition>), nil)` can be a list too, whose first item is a condition
+/// with the others in its arguments, where a signature doesn't bind. That's only a tuple if
+/// `can_be_list` says that it doesn't matter.
+fn is_tuple_of_lists(db: &Database, pair: TypeId, can_be_list: bool) -> bool {
+    let mut found = false;
+    // Whether everything so far can be an item
+    let mut are_items = true;
+    let mut current = pair;
+    let mut visited = HashSet::new();
+    while let Type::Pair(cell) = db.ty(current) {
+        if !visited.insert(current) {
+            return false;
+        }
+        if !holds_variant(db, cell.first) {
+            let is_list = names_list(db, cell.first);
+            let is_item = may_open_with_atom(db, cell.first);
+            if is_list && is_item && are_items && !can_be_list {
+                return false;
+            }
+            found |= is_list;
+            are_items &= is_item;
+        }
+        let mut members = Vec::new();
+        shape_members(db, cell.rest, FIELDS_DEPTH, &mut members);
+        // More than one way to go on is only followed for the spine of a list, which has one
+        let mut cells = members
+            .into_iter()
+            .filter(|&member| matches!(db.ty(member), Type::Pair(_)));
+        let Some(next) = cells.next() else {
+            break;
+        };
+        current = next;
+    }
+    found
+}
+
+/// Whether a type says that there's a list of conditions in it, outside of a condition.
+fn names_list(db: &Database, ty: TypeId) -> bool {
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(pair) if holds_variant(db, pair.first) => return true,
+            Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
+            Type::Struct(struct_) if !struct_.fields.contains(DISCRIMINANT_FIELD) => {
+                stack.push(struct_.inner);
+            }
+            // The type of an expression isn't substituted
+            Type::Apply(apply) => {
+                if apply.generics.values().any(|&ty| holds_variant(db, ty)) {
+                    return true;
+                }
+                stack.push(apply.inner);
+                stack.extend(apply.generics.values().copied());
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether a node's type is a cons cell: a pair whose rest is nil, a list or another cons cell.
@@ -2046,7 +2134,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         casts: HashSet::new(),
         read_as: Vec::new(),
         same_types: HashMap::new(),
-        hides_struct: HashMap::new(),
+        hides_condition: HashMap::new(),
         opaque: HashMap::new(),
         elements: &elements,
         in_cast: false,
@@ -2129,7 +2217,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
     structs.sort_by_key(|(_, indices)| indices[0]);
 
     let mut cache: HashMap<HirId, Option<Classified>> = HashMap::new();
-    let (cast_conditions, cast_parts) = cast_conditions(db, casts, &elements);
+    let (cast_conditions, cast_parts, cast_tuples) = cast_conditions(db, casts, &elements);
     let in_casts: HashSet<HirId> = candidates
         .iter()
         .filter(|candidate| candidate.in_cast || casts_lost)
@@ -2485,14 +2573,14 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         if is_data {
             continue;
         }
-        // A value whose type holds no condition is one if a struct in it is cast to one
+        // A value whose type holds no condition is one if a struct or a tuple in it is cast to one
         if !pass.typed {
             let cast = (pass.in_cast || casts_lost)
                 && pass.ty.is_some_and(|ty| {
                     let ty = rue_types::substitute(db.types_mut(), ty);
                     structs_in(db, ty).iter().any(|struct_| {
                         cast_conditions.contains(struct_) || cast_parts.contains(struct_)
-                    })
+                    }) || holds_tuple(db, ty, &cast_tuples)
                 });
             if !cast {
                 continue;
@@ -2870,12 +2958,13 @@ fn is_variant(db: &Database, struct_: &rue_types::Struct, elements: &[TypeId]) -
 /// A struct found by one cast is a condition for the others too, such as `Pay` in
 /// `(other as Pay) as Condition`, so this repeats until no more are found.
 ///
-/// Also the structs that are read as only a part of a condition, such as everything after its opcode.
+/// Also the structs that are read as only a part of a condition, such as everything after its opcode,
+/// and the tuples and lists that are read as conditions, which don't have a declared type.
 fn cast_conditions(
     db: &mut Database,
     casts: Casts,
     elements: &[TypeId],
-) -> (HashSet<TypeId>, HashSet<TypeId>) {
+) -> (HashSet<TypeId>, HashSet<TypeId>, HashSet<TypeId>) {
     let mut casts: Vec<(TypeId, Vec<TypePath>, TypeId)> = casts.into_iter().collect();
     casts.sort_unstable_by(|(to, path, from), (other_to, other_path, other_from)| {
         (to.index(), path, from.index()).cmp(&(other_to.index(), other_path, other_from.index()))
@@ -2886,6 +2975,7 @@ fn cast_conditions(
     let mut compared = Vec::new();
     let mut seen = HashSet::new();
     let mut parts = HashSet::new();
+    let mut tuples = HashSet::new();
     for (to, path, from) in casts {
         let [to, from] = [to, from].map(|ty| {
             *substituted
@@ -2893,9 +2983,6 @@ fn cast_conditions(
                 .or_insert_with(|| rue_types::substitute(db.types_mut(), ty))
         });
         let structs = structs_in(db, from);
-        if structs.is_empty() {
-            continue;
-        }
         let (types, in_condition) = types_at(db, to, &path, elements);
         if in_condition {
             parts.extend(structs);
@@ -2911,13 +2998,13 @@ fn cast_conditions(
     loop {
         let before = found.len();
         for &(to, from) in &compared {
-            if !compare_cast(db, to, from, elements, &mut found) {
+            if !compare_cast(db, to, from, elements, &mut found, &mut tuples) {
                 // Too large to compare, so any of them can be (fail closed)
                 found.extend(structs_in(db, from));
             }
         }
         if found.len() == before {
-            return (found, parts);
+            return (found, parts, tuples);
         }
     }
 }
@@ -2931,6 +3018,7 @@ fn compare_cast(
     from: TypeId,
     elements: &[TypeId],
     found: &mut HashSet<TypeId>,
+    tuples: &mut HashSet<TypeId>,
 ) -> bool {
     let is_variant = |struct_: &rue_types::Struct| is_variant(db, struct_, elements);
     let mut visited = HashSet::new();
@@ -3001,6 +3089,9 @@ fn compare_cast(
                 if is_condition {
                     found.extend(owner);
                     found.extend(structs_in(db, from));
+                    if owner.is_none() {
+                        tuples.insert(from);
+                    }
                 }
             }
             // What the function returns is read as what the cast says that it does, and what it's
@@ -3019,6 +3110,30 @@ fn compare_cast(
         }
     }
     true
+}
+
+/// Whether one of the tuples is anywhere inside of a substituted type, however it was allocated.
+fn holds_tuple(db: &Database, ty: TypeId, tuples: &HashSet<TypeId>) -> bool {
+    if tuples.is_empty() {
+        return false;
+    }
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(_) if tuples.iter().any(|&tuple| same_type(db, ty, tuple)) => return true,
+            Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
+            Type::Struct(struct_) => stack.push(struct_.inner),
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Whether a value of the type can be an atom, such as a condition's opcode. A struct is one if its
@@ -3163,9 +3278,10 @@ fn is_unchecked_cast(db: &Database, function: &FunctionSymbol) -> bool {
         && db.hir_srcloc(function.body).is_none()
 }
 
-/// Whether a value of the type can have a struct in it that's only a condition once it's cast to
-/// one: any that isn't a variant of the element type already, whose fields are data.
-fn hides_struct(db: &Database, ty: TypeId, elements: &[TypeId]) -> bool {
+/// Whether a value of the type can have something in it that's only a condition once it's cast to one:
+/// any struct that isn't a variant of the element type already, whose fields are data, and any tuple
+/// or list that starts with an atom.
+fn hides_condition(db: &Database, ty: TypeId, elements: &[TypeId]) -> bool {
     let mut stack = vec![ty];
     let mut visited = HashSet::new();
     while let Some(ty) = stack.pop() {
@@ -3176,6 +3292,7 @@ fn hides_struct(db: &Database, ty: TypeId, elements: &[TypeId]) -> bool {
             Type::Ref(inner) => stack.push(*inner),
             Type::Alias(alias) => stack.push(alias.inner),
             Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(pair) if may_be_atom(db, pair.first) => return true,
             Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
             Type::Struct(struct_) => {
                 if !elements
@@ -3216,6 +3333,27 @@ fn is_opaque(db: &Database, ty: TypeId, elements: &[TypeId]) -> bool {
             }
             Type::Atom(_) | Type::Never => {}
             _ => return true,
+        }
+    }
+    false
+}
+
+/// Whether a type has a tuple or a list that starts with an atom, outside of a struct. It can be a
+/// condition once it's cast, but it doesn't have a declared type to recognize it by.
+fn holds_inline_condition(db: &Database, ty: TypeId) -> bool {
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(pair) if may_be_atom(db, pair.first) => return true,
+            Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
+            _ => {}
         }
     }
     false
@@ -3648,8 +3786,8 @@ struct Walker<'a> {
     read_as: Vec<ReadAs>,
     /// Memoized comparisons of two types (see `Walker::is_same_type`).
     same_types: HashMap<(TypeId, TypeId), bool>,
-    /// Memoized types that a cast can turn a struct of into a condition (see `hides_struct`).
-    hides_struct: HashMap<TypeId, bool>,
+    /// Memoized types that a cast can turn a struct of into a condition (see `hides_condition`).
+    hides_condition: HashMap<TypeId, bool>,
     /// Memoized types that don't say what's in them (see `is_opaque`).
     opaque: HashMap<TypeId, bool>,
     /// The types that the entrypoint's return type has conditions of.
@@ -4440,11 +4578,11 @@ impl Walker<'_> {
             return;
         }
         let elements = self.elements;
-        let hides_struct = *self
-            .hides_struct
+        let hides_condition = *self
+            .hides_condition
             .entry(ty)
-            .or_insert_with(|| hides_struct(self.db, ty, elements));
-        if hides_struct {
+            .or_insert_with(|| hides_condition(self.db, ty, elements));
+        if hides_condition {
             for outer in read_as.iter().filter(|outer| outer.from.is_empty()) {
                 self.casts.insert((outer.ty, outer.path.clone(), ty));
                 self.in_cast = true;
@@ -4459,7 +4597,8 @@ impl Walker<'_> {
 
     /// What a part of a value is read as, given what the value is: the same part of each type. It's
     /// only needed if the value's own type doesn't say what's in it, such as a list of a generic
-    /// function's `T`, since the types are compared as a whole otherwise. If only a part of the value
+    /// function's `T`, or that the part can be a condition, such as a tuple that starts with an atom,
+    /// since the types are compared as a whole otherwise. If only a part of the value
     /// is read as the type, such as the rest of a list, they weren't compared.
     fn read_part(
         &mut self,
@@ -4477,6 +4616,10 @@ impl Walker<'_> {
                     .opaque
                     .entry(ty)
                     .or_insert_with(|| is_opaque(self.db, ty, elements))
+                    || types_at(self.db, ty, path, elements)
+                        .0
+                        .iter()
+                        .any(|&part| holds_inline_condition(self.db, part))
             });
         let own = ty.map(|ty| resolved_type(self.db, ty));
         // What a recursive function adds to a list may come after what the calls inside of it add
@@ -4606,11 +4749,24 @@ impl Walker<'_> {
             self.note_list_item(hir, env, region, &read_as);
         }
         let structure = structure && !is_list;
+        // The position is a list in one of the types of a union, but the value is a tuple of another one
+        // of them, or it's cast to a struct that is. What's in it is recorded here instead.
+        let is_other_tuple = structure && !self.in_list_item && self.is_other_tuple(hir, &read_as);
+        if is_other_tuple {
+            self.note_reached(hir, env, region, structure, &read_as);
+            self.projecting += 1;
+        }
         match self.db.hir(hir) {
             Hir::List(list) => {
                 let list_type = self.db.hir_type(hir);
                 // What the list is output as, which is a tuple or a struct if it's cast to one
-                let mut output = self.shape.clone();
+                let mut output = match &*self.shape {
+                    // It's the tuple, unless it's cast to the struct
+                    Shape::Either(pair, _) if !self.is_cast_to(hir, &read_as, Some(true)) => {
+                        pair.clone()
+                    }
+                    _ => self.shape.clone(),
+                };
                 let is_reshaped = match &*output {
                     Shape::Struct(_) => true,
                     Shape::Either(..) => self.is_cast_to(hir, &read_as, Some(true)),
@@ -4634,23 +4790,35 @@ impl Walker<'_> {
                     // its signatures binding, and a spread list's own items are checked when
                     // it is walked.
                     let spread = !list.nil_terminated && index + 1 == list.items.len();
+                    // What's in a tuple isn't an item, even if it's written as a list. A tuple or a
+                    // struct in it can still be a condition itself, whose arguments don't bind, so
+                    // what it passes through is only recorded.
+                    let is_part = !spread
+                        && matches!(&*output, Shape::Pair(first, _)
+                            if matches!(&**first, Shape::List | Shape::Mixed));
+                    let is_inner = !spread
+                        && !is_part
+                        && matches!(&*output, Shape::Pair(first, _) if holds_list(first));
                     let item_structure = structure
                         && (spread
+                            || is_part
                             || (!pair_opens_with_atom(self.db, item)
                                 && !is_list_node(self.db, item)
                                 && !is_list_typed(self.db, item)));
                     let saved = self.in_list_item;
                     // A spread value is the list's tail, not an item: its own elements are
                     // items and are marked when it is walked.
-                    self.in_list_item = !spread;
+                    self.in_list_item = !spread && !is_part;
                     let (part, rest) = match &*output {
                         Shape::Pair(first, rest) => (first.clone(), rest.clone()),
                         Shape::Struct(_) => (Rc::new(Shape::Data), output.clone()),
                         _ => (Rc::new(Shape::Unknown), Rc::new(Shape::List)),
                     };
+                    let inner = part.clone();
                     let shape = match (&*output, &*part) {
                         (Shape::Pair(..) | Shape::Struct(_), _) if spread => output,
                         _ if spread => Rc::new(Shape::List),
+                        _ if is_part => part,
                         (_, Shape::Mixed) => part,
                         (_, Shape::Data | Shape::Atom | Shape::Nil) => Rc::new(Shape::Data),
                         _ => Rc::new(Shape::Unknown),
@@ -4679,7 +4847,19 @@ impl Walker<'_> {
                         self.positions
                             .extend(std::iter::repeat_n(Position::Rest, index));
                     }
+                    if is_inner {
+                        let item_as = self.read_as.clone();
+                        let saved_shape = std::mem::replace(&mut self.shape, inner);
+                        self.in_list_item = false;
+                        self.note_reached(item, env, region, structure, &item_as);
+                        self.shape = saved_shape;
+                        self.in_list_item = true;
+                        self.projecting += 1;
+                    }
                     self.walk_as(shape, item, env, region, item_structure);
+                    if is_inner {
+                        self.projecting -= 1;
+                    }
                     self.positions.truncate(positions);
                     self.in_list_item = saved;
                 }
@@ -5536,6 +5716,9 @@ impl Walker<'_> {
             }
             _ => {}
         }
+        if is_other_tuple {
+            self.projecting -= 1;
+        }
     }
 
     /// Whether the value at this node is output whole, as conditions passed through: in output
@@ -5777,6 +5960,42 @@ impl Walker<'_> {
         }
     }
 
+    /// Whether a value that's written where there can be a list of conditions is, or is cast to, a
+    /// tuple that has one where the list would have an item.
+    fn is_other_tuple(&self, hir: HirId, read_as: &[ReadAs]) -> bool {
+        let node = self.db.hir(hir);
+        let is_list = match (&*self.shape, node) {
+            (Shape::List | Shape::Mixed, Hir::Pair(..) | Hir::List(_) | Hir::Struct(_)) => true,
+            (Shape::Either(pair, _), Hir::Pair(..) | Hir::List(_)) => {
+                matches!(**pair, Shape::List | Shape::Mixed)
+            }
+            _ => false,
+        };
+        if !is_list {
+            return false;
+        }
+        // A list of lists isn't a tuple, unless it's cast to one
+        let own = value_type(self.db, hir).filter(|_| {
+            !matches!(node, Hir::List(list) if list.items.iter().all(|&item| {
+                value_type(self.db, item).is_none_or(|ty| names_list(self.db, ty))
+            }))
+        });
+        let is_tuple = |ty| is_tuple_of_lists(self.db, resolved_type(self.db, ty), true);
+        own.is_some_and(is_tuple)
+            || read_as.iter().any(|part| {
+                let is_own = self
+                    .db
+                    .hir_type(hir)
+                    .is_some_and(|ty| part.path.is_empty() && same_type(self.db, part.ty, ty));
+                // What's in the same place in the other types of a union doesn't tell
+                let types = types_at(self.db, part.ty, &part.path, self.elements).0;
+                part.from.is_empty()
+                    && !is_own
+                    && !types.is_empty()
+                    && types.into_iter().all(is_tuple)
+            })
+    }
+
     /// Whether a value is read as another type than its own that holds conditions: a struct, a tuple or
     /// a list, or a union of both. That doesn't tell which one it is, and a tuple or a list can be
     /// either without a cast.
@@ -5884,7 +6103,7 @@ impl Walker<'_> {
             && let Some(ty) = value_type(self.db, hir)
         {
             let is_data = !may_hold_conditions(self.db, ty, self.elements);
-            if is_data && !hides_struct(self.db, ty, self.elements) {
+            if is_data && !hides_condition(self.db, ty, self.elements) {
                 return;
             }
             if is_data
@@ -6078,7 +6297,7 @@ impl Walker<'_> {
                         // its memos, isn't one
                         Reading::Cast
                             if value_type(db, field.value)
-                                .is_none_or(|ty| hides_struct(db, ty, self.elements)) =>
+                                .is_none_or(|ty| hides_condition(db, ty, self.elements)) =>
                         {
                             Reading::Cast
                         }

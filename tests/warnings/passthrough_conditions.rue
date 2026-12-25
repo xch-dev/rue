@@ -742,3 +742,65 @@ export fn returned_union(#[curried] pk: PublicKey, state: Int, conditions: List<
         conditions: [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions],
     }
 }
+
+// Reported: a tuple that's one of the types that can be returned, without a cast.
+export fn optional_tuple(flag: Bool, conditions: List<Condition>) -> (Int, (List<Condition>, nil))
+    | nil
+{
+    if flag {
+        return nil;
+    }
+    (1, (conditions, nil))
+}
+
+// Not reported: the signature covers the conditions.
+export fn optional_tuple_signed(#[curried] pk: PublicKey, conditions: List<Condition>) -> (
+    Int,
+    (List<Condition>, nil),
+)
+    | nil
+{
+    (1, ([AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions], nil))
+}
+
+// Reported: a tuple that's written as a list.
+export fn tuple_as_list(conditions: List<Condition>) -> (Int, (List<Condition>, nil)) {
+    [1, conditions]
+}
+
+// Reported: a list of conditions in one of the types is what comes after the first item in the other.
+export fn list_or_tuple(conditions: List<Condition>) -> List<Condition>
+    | (Int, (List<Condition>, nil))
+{
+    [1, conditions]
+}
+
+// Reported: it's cast to the struct, although it could be the tuple.
+export fn tuple_as_union(conditions: List<Condition>) -> Out | (Int, List<Condition>) {
+    unchecked_cast::<Out | (Int, List<Condition>)>((1, (conditions, nil)))
+}
+
+// Not reported: the state isn't conditions, even if it's a list.
+export fn list_as_state(state: List<Int>) -> (List<Int>, (List<Condition>, nil)) | nil {
+    (state, (nil, nil))
+}
+
+// Reported: a payment that's a tuple.
+export fn tuple_payment(payment: (Int, (Bytes32, (Int, nil)))) -> List<Condition> {
+    unchecked_cast::<List<Condition>>([payment])
+}
+
+struct GenericPayment<T> {
+    _opcode: Int,
+    _puzzle_hash: Bytes32,
+    _amount: T,
+}
+
+fn same<T>(value: T) -> T {
+    value
+}
+
+// Reported: a payment that's a generic struct.
+export fn generic_payment(payment: GenericPayment<Int>) -> List<Condition> {
+    unchecked_cast::<List<Condition>>([same(payment)])
+}
