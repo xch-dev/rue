@@ -20,6 +20,7 @@ variants:
     reason: "the assert rejecting ring-morph announcements is dropped"
     check: attack                   # the phase-1 check that must refuse this variant
     proof: rejects_a_ring_announcement  # optional, see below
+    diagnostic: "is output as conditions as it is"  # optional, see below
 ```
 
 - **`kind: harmless`** — the edit changes nothing observable. The runner asserts the variant
@@ -38,6 +39,12 @@ variants:
   accepts (an `output`), demonstrating the bug at run time today: the runner asserts exactly that
   flip. Not every broken variant has a `proof` yet — those without one are checked only for
   compiling to a changed program and naming a `check`.
+
+  `check` may name a lint that exists today (such as `passthrough_conditions`) instead of a later
+  phase's check. `diagnostic` optionally names text that a diagnostic of the variant contains and
+  no diagnostic of the base puzzle contains: the runner asserts exactly that, which demonstrates
+  the named check flags the variant and not the base. A `harmless` or `marker` variant has neither
+  a `check`, a `proof` nor a `diagnostic`.
 
 ## Adding a variant
 

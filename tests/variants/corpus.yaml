@@ -32,12 +32,14 @@ variants:
     base: examples/puzzles/p2_delegated_conditions
     kind: broken
     reason: "the AggSigMe condition that signs the conditions is dropped, so the spend is unsigned"
-    check: attack
+    check: passthrough_conditions
+    diagnostic: "is output as conditions as it is"
   - name: p2_delegated_conditions.wrong-signed-message
     base: examples/puzzles/p2_delegated_conditions
     kind: broken
     reason: "the signed message is the hash of an empty list instead of the conditions, so the signature doesn't pin them"
-    check: attack
+    check: passthrough_conditions
+    diagnostic: "is output as conditions as it is"
   - name: partial_offer.harmless-rename
     base: examples/puzzles/partial_offer
     kind: harmless
@@ -75,6 +77,12 @@ variants:
     base: examples/puzzles/singleton
     kind: marker
     reason: "marks the curried parameters `singleton` and `inner_puzzle` with `#[curried]`; the compiled program is unchanged, though diagnostics may differ"
+  - name: singleton.passthrough-inner
+    base: examples/puzzles/singleton
+    kind: broken
+    reason: "the inner puzzle's conditions are returned as they are instead of being morphed, so the inner puzzle can create a coin that isn't a singleton, or none at all"
+    check: passthrough_conditions
+    diagnostic: "returns are output as they are"
   - name: singleton.harmless-rename
     base: examples/puzzles/singleton
     kind: harmless

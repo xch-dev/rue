@@ -137,6 +137,10 @@ struct VariantEntry {
     /// `output`), which demonstrates the bug at run time.
     #[serde(default)]
     proof: Option<String>,
+    /// Text that a diagnostic of the variant contains and no diagnostic of the base puzzle
+    /// contains: demonstrates that the named check flags the variant and not the base.
+    #[serde(default)]
+    diagnostic: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,8 +510,8 @@ fn check_variant(
 
     match entry.kind.as_str() {
         "harmless" => {
-            if entry.check.is_some() || entry.proof.is_some() {
-                fail("a harmless variant has no check or proof".to_string());
+            if entry.check.is_some() || entry.proof.is_some() || entry.diagnostic.is_some() {
+                fail("a harmless variant has no check, proof or diagnostic".to_string());
             }
 
             let variant = read_snapshot(&variant_yaml)?;
@@ -536,8 +540,8 @@ fn check_variant(
             // An annotation variant, such as one marking parameters `#[curried]`: the marker
             // never changes the compiled program, but it can change diagnostics — that is its
             // purpose — so only the program is compared.
-            if entry.check.is_some() || entry.proof.is_some() {
-                fail("a marker variant has no check or proof".to_string());
+            if entry.check.is_some() || entry.proof.is_some() || entry.diagnostic.is_some() {
+                fail("a marker variant has no check, proof or diagnostic".to_string());
             }
 
             let variant = read_snapshot(&variant_yaml)?;
@@ -563,6 +567,33 @@ fn check_variant(
                 fail("a broken variant still compiles, but has no program".to_string());
             } else if variant.main.program == base.main.program {
                 fail("a broken variant's program is the same as the base puzzle's".to_string());
+            }
+
+            // The named check must flag the variant and not the base: some diagnostic of the
+            // variant contains the text, and none of the base's does.
+            if let Some(diagnostic) = &entry.diagnostic {
+                if diagnostic.is_empty() {
+                    fail("the diagnostic text is empty".to_string());
+                } else {
+                    if !variant
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.contains(diagnostic.as_str()))
+                    {
+                        fail(format!(
+                            "no diagnostic of the variant contains `{diagnostic}`"
+                        ));
+                    }
+                    if base
+                        .diagnostics
+                        .iter()
+                        .any(|d| d.contains(diagnostic.as_str()))
+                    {
+                        fail(format!(
+                            "a diagnostic of the base puzzle contains `{diagnostic}`"
+                        ));
+                    }
+                }
             }
 
             if let Some(proof) = &entry.proof {
@@ -1601,11 +1632,16 @@ variants:
                 ..TestCase::default()
             },
             tests: vec![case("rejects_x", None, Some("()"))],
+            diagnostics: vec!["Warning: flags the variant at main.rue:1:1".to_string()],
             ..TestFile::default()
         };
+        let manifest = HARNESS_MANIFEST.replace(
+            "    proof: rejects_x\n",
+            "    proof: rejects_x\n    diagnostic: \"flags the variant\"\n",
+        );
         variants_repo(
             tmp.path(),
-            HARNESS_MANIFEST,
+            &manifest,
             &[("base.harmless", harmless), ("base.broken", broken)],
             &base,
         )?;
@@ -1772,7 +1808,10 @@ variants:
         variants_repo(
             tmp.path(),
             &manifest,
-            &[("base.harmless", harmless.clone()), ("base.broken", broken)],
+            &[
+                ("base.harmless", harmless.clone()),
+                ("base.broken", broken.clone()),
+            ],
             &base,
         )?;
         let mut failed = false;
@@ -1780,6 +1819,73 @@ variants:
             check_variants_corpus(tmp.path(), None, &mut failed).is_err(),
             "an unknown manifest field must fail to parse"
         );
+
+        // A diagnostic text that no diagnostic of the variant contains
+        let tmp = temp_dir("variants-diag-missing")?;
+        let manifest = HARNESS_MANIFEST.replace(
+            "    proof: rejects_x\n",
+            "    proof: rejects_x\n    diagnostic: \"flags the variant\"\n",
+        );
+        variants_repo(
+            tmp.path(),
+            &manifest,
+            &[
+                ("base.harmless", harmless.clone()),
+                ("base.broken", broken.clone()),
+            ],
+            &base,
+        )?;
+        let mut failed = false;
+        check_variants_corpus(tmp.path(), None, &mut failed)?;
+        assert!(
+            failed,
+            "the diagnostic text must appear in a diagnostic of the variant"
+        );
+
+        // A diagnostic text that a diagnostic of the base puzzle contains
+        let tmp = temp_dir("variants-diag-base")?;
+        let base_with = TestFile {
+            diagnostics: vec!["Warning: flags the variant at base.rue:1:1".to_string()],
+            ..base.clone()
+        };
+        let broken_with = TestFile {
+            diagnostics: vec!["Warning: flags the variant at main.rue:1:1".to_string()],
+            ..broken.clone()
+        };
+        variants_repo(
+            tmp.path(),
+            &manifest,
+            &[
+                ("base.harmless", harmless.clone()),
+                ("base.broken", broken_with),
+            ],
+            &base_with,
+        )?;
+        let mut failed = false;
+        check_variants_corpus(tmp.path(), None, &mut failed)?;
+        assert!(
+            failed,
+            "the diagnostic text must not appear in a diagnostic of the base"
+        );
+
+        // A diagnostic set on a harmless variant
+        let tmp = temp_dir("variants-diag-harmless")?;
+        let manifest = HARNESS_MANIFEST.replace(
+            "    reason: \"renames a local\"\n",
+            "    reason: \"renames a local\"\n    diagnostic: \"flags the variant\"\n",
+        );
+        variants_repo(
+            tmp.path(),
+            &manifest,
+            &[
+                ("base.harmless", harmless.clone()),
+                ("base.broken", broken.clone()),
+            ],
+            &base,
+        )?;
+        let mut failed = false;
+        check_variants_corpus(tmp.path(), None, &mut failed)?;
+        assert!(failed, "a harmless variant has no diagnostic");
 
         Ok(())
     }
