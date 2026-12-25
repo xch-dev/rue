@@ -22,7 +22,7 @@ mod value;
 
 pub use analysis::{
     FailureAnalysis, MalleableCondition, PassthroughCondition, PassthroughSource, SolutionFlows,
-    malleable_conditions, solution_flows,
+    UnboundAnnouncement, UnboundPart, malleable_conditions, solution_flows,
 };
 pub use builtin_docs::*;
 pub use builtins::*;

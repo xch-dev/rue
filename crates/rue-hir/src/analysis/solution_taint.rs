@@ -339,8 +339,8 @@ use rue_types::{AtomRestriction, DISCRIMINANT_FIELD, FieldShape, Type, TypeId, T
 use id_arena::Id;
 
 use crate::{
-    Block, Database, FieldKind, FunctionKind, FunctionSymbol, Hir, HirId, Statement, Symbol,
-    SymbolId, UnaryOp, control_may_return,
+    BinaryOp, Block, Database, FieldKind, FunctionKind, FunctionSymbol, Hir, HirId, Statement,
+    Symbol, SymbolId, UnaryOp, control_may_return,
 };
 
 /// How deep fields are resolved through constructors and bindings, past which a field access
@@ -371,6 +371,15 @@ const COLLECT_NODE_CAP: usize = 4096;
 /// `AssertConcurrentSpend`, `AssertConcurrentPuzzle` and `ReceiveMessage`. Deferred to the
 /// `unbound_announcement` lint (roadmap 1.4). See `std/conditions/types.rue`.
 const DEFERRED_OPCODES: &[i64] = &[61, 63, 64, 65, 67];
+
+/// The opcodes of the conditions that assert an announcement: `AssertCoinAnnouncement` and
+/// `AssertPuzzleAnnouncement`, whose first argument is `sha256(announcer + message)`.
+const ANNOUNCEMENT_ASSERTIONS: &[i64] = &[61, 63];
+
+/// The opcodes of the conditions that assert that another coin is spent alongside this one:
+/// `AssertConcurrentSpend` and `AssertConcurrentPuzzle`, whose first argument is that coin's id or
+/// puzzle hash.
+const CONCURRENT_ASSERTIONS: &[i64] = &[64, 65];
 
 /// The opcodes of the `AssertMy*` conditions, which pin a field to the coin's actual property:
 /// `AssertMyCoinId` through `AssertMyBirthHeight`.
@@ -449,8 +458,38 @@ pub struct PassthroughCondition {
 
 /// The findings of one walk over an entrypoint: the malleable conditions and the conditions
 /// passed through, so the two lints that report them share the analysis.
+/// Which part of what a condition asserts about another spend is built from the solution alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum UnboundPart {
+    /// The coin id or puzzle hash that an announcement is expected from: what's hashed first.
+    Announcer,
+    /// The message that's expected: what's hashed after the announcer.
+    Message,
+    /// The whole id: both of its parts, or an id that isn't written as a hash of the two.
+    Id,
+    /// The coin id or puzzle hash of an `AssertConcurrentSpend` or `AssertConcurrentPuzzle`.
+    Spend,
+}
+
+/// An assertion about another spend that isn't bound: a part of what it asserts carries solution
+/// data, and nothing that whoever provides the solution can't choose.
+#[derive(Debug, Clone)]
+pub struct UnboundAnnouncement {
+    /// The name of the condition variant, such as `AssertCoinAnnouncement`.
+    pub condition: String,
+    /// The condition's opcode.
+    pub opcode: i64,
+    pub part: UnboundPart,
+    /// The solution data the part is built from: each entrypoint parameter and the path from it to
+    /// the value, sorted by parameter and path.
+    pub flows: Vec<(SymbolId, Vec<String>)>,
+    /// Where the condition is constructed.
+    pub srcloc: SrcLoc,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SolutionFlows {
+    pub unbound: Vec<UnboundAnnouncement>,
     pub malleable: Vec<MalleableCondition>,
     pub passthrough: Vec<PassthroughCondition>,
     /// The step budget ran out, so `passthrough` may be incomplete.
@@ -2136,6 +2175,12 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
     let function = symbol.clone();
 
     let sources = solution_parameters(db, &function);
+    let curried: HashSet<SymbolId> = function
+        .parameters
+        .iter()
+        .copied()
+        .filter(|parameter| !sources.contains(parameter))
+        .collect();
 
     let (elements, elements_overflow) = condition_elements(db, function.return_type);
     // With no condition element in the return type, no candidate can classify as a condition
@@ -2162,6 +2207,8 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
     // it mutably, and runs once the walk is done.
     let mut walker = Walker {
         db,
+        curried: &curried,
+        asserted: Vec::new(),
         shape,
         sources: &sources,
         visiting: HashSet::new(),
@@ -2225,6 +2272,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
     };
     walker.walk_output(function.body, &Vec::new(), 0, true);
     let Walker {
+        asserted,
         regions,
         candidates,
         passed,
@@ -2590,6 +2638,17 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
     }
     findings.retain(|finding| !finding.condition.is_empty());
 
+    let unbound = unbound_announcements(
+        db,
+        &asserted,
+        &elements,
+        elements_overflow,
+        &mut cache,
+        &regions,
+        &coverage,
+        function.body,
+    );
+
     // Classify each value recorded as passed through to the output whole (see `Passed`): drop
     // the ones in regions that always raise, the ones inside a struct that classifies as a
     // condition (their fields are data, which the malleable findings cover), and the ones whose
@@ -2840,10 +2899,155 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         })
         .collect();
     SolutionFlows {
+        unbound,
         malleable,
         passthrough,
         budget_exceeded,
     }
+}
+
+/// The assertions about other spends that aren't bound, from the first arguments recorded for
+/// every struct in output position (see `Asserted`). A part is built from the solution alone when
+/// it carries solution data that's unbound where the condition is, none that's bound, and nothing
+/// from a `#[curried]` parameter.
+#[allow(clippy::too_many_arguments)]
+fn unbound_announcements(
+    db: &mut Database,
+    asserted: &[Asserted],
+    elements: &[TypeId],
+    elements_overflow: bool,
+    cache: &mut HashMap<HirId, Option<Classified>>,
+    regions: &[Region],
+    coverage: &Coverage<'_>,
+    body: HirId,
+) -> Vec<UnboundAnnouncement> {
+    let mut unbound: Vec<UnboundAnnouncement> = Vec::new();
+    let mut seen = HashSet::new();
+    for record in asserted {
+        let Some(classified) = classify_struct(db, record.hir, elements, elements_overflow, cache)
+        else {
+            continue;
+        };
+        let Some(opcode) = classified.opcode else {
+            continue;
+        };
+        let is_announcement = ANNOUNCEMENT_ASSERTIONS.contains(&opcode);
+        if !classified.is_condition
+            || !(is_announcement || CONCURRENT_ASSERTIONS.contains(&opcode))
+            || region_raises(record.region, regions)
+        {
+            continue;
+        }
+        // The field that's laid out where the opcode reads its first argument, or that the slot
+        // is a part of, or a spread, which can put anything there
+        let is_slot = classified.field_at(&FIRST_ARGUMENT) == Some(record.field.as_str());
+        if !is_slot
+            && !classified.holds(&record.field, &FIRST_ARGUMENT)
+            && record.field != "(spread)"
+        {
+            continue;
+        }
+        // Inside of another condition's fields, or of a struct that's an item of the list
+        // without being a condition, it's data
+        let is_data = record.enclosing.iter().any(|&(enclosing, item)| {
+            classify_struct(db, enclosing, elements, elements_overflow, cache)
+                .is_some_and(|classified| classified.is_condition || item)
+        });
+        if is_data {
+            continue;
+        }
+        let chosen = |part: &Part| -> Option<Vec<(SymbolId, Vec<String>)>> {
+            if part.curried {
+                return None;
+            }
+            let mut flows = Vec::new();
+            for entry in &part.taint {
+                if bound_at(
+                    record.region,
+                    entry.parameter,
+                    &entry.path,
+                    &entry.loop_root,
+                    coverage,
+                    false,
+                ) {
+                    return None;
+                }
+                // The tail of a struct that's updated isn't a field, so the struct is named
+                let path: Vec<String> = shown_path(&entry.path)
+                    .into_iter()
+                    .take_while(|name| !name.starts_with('{'))
+                    .collect();
+                flows.push((entry.parameter, path));
+            }
+            flows.sort_by_key(|(parameter, path)| (parameter.index(), path.clone()));
+            flows.dedup();
+            (!flows.is_empty()).then_some(flows)
+        };
+        let (part, flows) = if !is_announcement {
+            let Some(flows) = chosen(&record.whole) else {
+                continue;
+            };
+            (UnboundPart::Spend, flows)
+        } else if let (true, Some([announcer, message])) = (is_slot, &record.parts) {
+            match (chosen(announcer), chosen(message)) {
+                (Some(mut flows), Some(message)) => {
+                    flows.extend(message);
+                    flows.sort_by_key(|(parameter, path)| (parameter.index(), path.clone()));
+                    flows.dedup();
+                    (UnboundPart::Id, flows)
+                }
+                (Some(flows), None) => (UnboundPart::Announcer, flows),
+                (None, Some(flows)) => (UnboundPart::Message, flows),
+                (None, None) => continue,
+            }
+        } else {
+            let Some(flows) = chosen(&record.whole) else {
+                continue;
+            };
+            (UnboundPart::Id, flows)
+        };
+        let own = db.hir_srcloc(record.hir).cloned();
+        let srcloc = match own {
+            Some(srcloc) if matches!(srcloc.source.kind, SourceKind::File(_)) => Some(srcloc),
+            own => record
+                .fallback_srcloc
+                .clone()
+                .or(own)
+                .or_else(|| db.hir_srcloc(body).cloned()),
+        };
+        let Some(srcloc) = srcloc else {
+            continue;
+        };
+        if !seen.insert((
+            format!("{:?}", srcloc.source.kind),
+            srcloc.span.start,
+            part,
+            flows.clone(),
+        )) {
+            continue;
+        }
+        unbound.push(UnboundAnnouncement {
+            condition: classified.variant.clone(),
+            opcode,
+            part,
+            flows,
+            srcloc,
+        });
+    }
+    // Reported in source order, so the diagnostics don't depend on hash iteration order
+    unbound.sort_by_key(|finding| {
+        (
+            format!("{:?}", finding.srcloc.source.kind),
+            finding.srcloc.span.start,
+            finding.part,
+            finding
+                .flows
+                .iter()
+                .map(|(parameter, path)| (parameter.index(), path.clone()))
+                .collect::<Vec<_>>(),
+        )
+    });
+    unbound
 }
 
 /// What a struct initializer constructs, once classified: its variant name without the enum's
@@ -3832,9 +4036,39 @@ struct LoopRead {
     positions: Vec<Position>,
 }
 
+/// What a part of an assertion's first argument is built from.
+#[derive(Clone, Default)]
+struct Part {
+    taint: Taint,
+    /// Whether it derives from a `#[curried]` parameter of the entrypoint.
+    curried: bool,
+}
+
+/// A field of a struct initializer in output position, whatever its value: if the struct turns
+/// out to be an assertion about another spend, this is what it asserts. Classified once the walk
+/// is done, like the candidates.
+struct Asserted {
+    /// The struct initializer node.
+    hir: HirId,
+    /// The field's name, or `(spread)` for the struct's tail.
+    field: String,
+    whole: Part,
+    /// The announcer and the message, if the value is written as a hash of the two (see
+    /// `Walker::preimage_parts`).
+    parts: Option<[Part; 2]>,
+    region: usize,
+    /// See `Candidate::enclosing`.
+    enclosing: Vec<(HirId, bool)>,
+    fallback_srcloc: Option<SrcLoc>,
+}
+
 #[allow(clippy::struct_excessive_bools)] // each flag is a distinct path property
 struct Walker<'a> {
     db: &'a Database,
+    /// The entrypoint's parameters that are marked `#[curried]`.
+    curried: &'a HashSet<SymbolId>,
+    /// The first arguments of the assertions about other spends (see `Asserted`).
+    asserted: Vec<Asserted>,
     /// What the output position being walked holds, from the entrypoint's return type down.
     shape: Rc<Shape>,
     sources: &'a HashSet<SymbolId>,
@@ -4068,6 +4302,117 @@ impl Reached {
 }
 
 impl Walker<'_> {
+    /// The announcer and the message of an announcement id that's written as
+    /// `sha256(announcer + message)`: what's hashed first, and everything that's hashed after it.
+    /// The hash and the concatenation are looked for through bindings, constants, casts, blocks
+    /// without statements that leave them, arguments and visible functions. `None` if the value
+    /// isn't written that way, such as one that an `if` chooses or that comes from the solution.
+    fn preimage_parts(&mut self, hir: HirId, env: &Env) -> Option<[Part; 2]> {
+        let (operand, operand_env) = self.hashed_operand(hir, env, CALLEE_DEPTH)?;
+        let mut leaves = Vec::new();
+        self.concat_leaves(operand, &operand_env, CALLEE_DEPTH, &mut leaves);
+        let mut parts = [Part::default(), Part::default()];
+        for (index, (leaf, leaf_env)) in leaves.into_iter().enumerate() {
+            let value = self.value_of(leaf, &leaf_env, FIELDS_DEPTH);
+            let part = &mut parts[usize::from(index > 0)];
+            part.taint.extend(value.taint);
+            part.curried |= value.curried;
+        }
+        Some(parts)
+    }
+
+    /// The node that a node has the value of, and the environment it's written in.
+    fn same_value(&self, hir: HirId, env: &Env) -> Option<(HirId, Vec<Rc<Frame>>)> {
+        match self.db.hir(hir) {
+            Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                Symbol::Binding(binding) => Some((binding.value.hir, env.to_vec())),
+                Symbol::Constant(constant) => Some((constant.value.hir, env.to_vec())),
+                Symbol::Parameter(_) => {
+                    let (args, frame) = lookup_arg(env, *symbol)?;
+                    // A loop's parameter holds something else each iteration
+                    (args.len() == 1 && !frame.is_loop).then(|| (args[0], frame.caller.to_vec()))
+                }
+                _ => None,
+            },
+            Hir::Cast(inner) => Some((*inner, env.to_vec())),
+            Hir::Const(expression) => {
+                Some((expression.result.unwrap_or(expression.value), env.to_vec()))
+            }
+            Hir::Block(block) => {
+                let leaves = block.reachable_statements().iter().any(|statement| {
+                    matches!(
+                        statement,
+                        Statement::Return(..) | Statement::If(..) | Statement::Control(..)
+                    )
+                });
+                if leaves {
+                    return None;
+                }
+                block.reachable_body().map(|body| (body, env.to_vec()))
+            }
+            _ => None,
+        }
+    }
+
+    /// What a value is the `sha256` of.
+    fn hashed_operand(
+        &mut self,
+        hir: HirId,
+        env: &Env,
+        depth: usize,
+    ) -> Option<(HirId, Vec<Rc<Frame>>)> {
+        if depth == 0 {
+            return None;
+        }
+        if let Hir::Unary(UnaryOp::Sha256 | UnaryOp::Sha256Inline, child) = self.db.hir(hir) {
+            return Some((*child, env.to_vec()));
+        }
+        if let Hir::FunctionCall(call) = self.db.hir(hir) {
+            let (symbol, function, mut callee_env) =
+                self.visible_callee(call.function, env, CALLEE_DEPTH)?;
+            if is_unchecked_cast(self.db, &function) || self.visiting.contains(&symbol) {
+                return None;
+            }
+            let frame = self.value_frame(hir, symbol, &function, &call.args, env);
+            callee_env.push(frame);
+            return self.hashed_operand(function.body, &callee_env, depth - 1);
+        }
+        let (next, next_env) = self.same_value(hir, env)?;
+        self.hashed_operand(next, &next_env, depth - 1)
+    }
+
+    /// The values that are concatenated into a value, in order. One that isn't a concatenation
+    /// is a single leaf.
+    fn concat_leaves(
+        &mut self,
+        hir: HirId,
+        env: &Env,
+        depth: usize,
+        leaves: &mut Vec<(HirId, Vec<Rc<Frame>>)>,
+    ) {
+        if depth > 0 {
+            if let Hir::Binary(BinaryOp::Concat, left, right) = self.db.hir(hir) {
+                let (left, right) = (*left, *right);
+                self.concat_leaves(left, env, depth - 1, leaves);
+                self.concat_leaves(right, env, depth - 1, leaves);
+                return;
+            }
+            // Looked through only if there's a concatenation behind it
+            let mut cursor = (hir, env.to_vec());
+            for _ in 0..depth {
+                let Some(next) = self.same_value(cursor.0, &cursor.1) else {
+                    break;
+                };
+                cursor = next;
+                if matches!(self.db.hir(cursor.0), Hir::Binary(BinaryOp::Concat, ..)) {
+                    self.concat_leaves(cursor.0, &cursor.1, depth - 1, leaves);
+                    return;
+                }
+            }
+        }
+        leaves.push((hir, env.to_vec()));
+    }
+
     /// The value of a node: its taint, its fields resolved through constructors and bindings
     /// while the depth lasts, and whether it's unknown. Memoized by the node, the innermost
     /// frame, the functions being walked (a recursive cut changes the result) and the depth —
@@ -4201,6 +4546,7 @@ impl Walker<'_> {
             });
         }
         value.unknown = base.unknown;
+        value.curried = base.curried;
         value.pure = precise;
         value.view = base.view;
     }
@@ -4240,6 +4586,8 @@ impl Walker<'_> {
                             loop_root: Vec::new(),
                         });
                         value.pure = true;
+                    } else if self.curried.contains(symbol) {
+                        value.curried = true;
                     }
                 }
                 Symbol::Binding(binding) => value = self.value_of(binding.value.hir, env, depth),
@@ -4296,6 +4644,7 @@ impl Walker<'_> {
                         });
                     }
                     value.unknown = base.unknown;
+                    value.curried = base.curried;
                     value.pure = precise && structural;
                 }
             }
@@ -4304,6 +4653,7 @@ impl Walker<'_> {
                     let field_value = self.value_of(field.value, env, depth.saturating_sub(1));
                     value.taint.extend(field_value.taint.iter().cloned());
                     value.unknown |= field_value.unknown;
+                    value.curried |= field_value.curried;
                     if depth > 0 {
                         value.fields.insert(field.name.clone(), field_value);
                     }
@@ -4312,6 +4662,7 @@ impl Walker<'_> {
                     let tail_value = self.value_of(tail.value, env, depth.saturating_sub(1));
                     value.taint.extend(tail_value.taint.iter().cloned());
                     value.unknown |= tail_value.unknown;
+                    value.curried |= tail_value.curried;
                 }
             }
             Hir::Pair(first, rest) => {
@@ -4320,6 +4671,7 @@ impl Walker<'_> {
                 value.taint.extend(first_value.taint.iter().cloned());
                 value.taint.extend(rest_value.taint.iter().cloned());
                 value.unknown |= first_value.unknown || rest_value.unknown;
+                value.curried |= first_value.curried || rest_value.curried;
                 if depth > 0 {
                     value.fields.insert("first".to_string(), first_value);
                     value.fields.insert("rest".to_string(), rest_value);
@@ -4330,6 +4682,7 @@ impl Walker<'_> {
                     let item_value = self.value_of(item, env, FIELDS_DEPTH);
                     value.taint.extend(item_value.taint.iter().cloned());
                     value.unknown |= item_value.unknown;
+                    value.curried |= item_value.curried;
                 }
             }
             // The branches' values derive from the solution, but which branch is taken depends
@@ -4338,9 +4691,11 @@ impl Walker<'_> {
                 let then_value = self.value_of(*then, env, depth.saturating_sub(1));
                 value.taint = derived(then_value.taint);
                 value.unknown = then_value.unknown;
+                value.curried = then_value.curried;
                 let else_value = self.value_of(*else_, env, depth.saturating_sub(1));
                 value.taint.extend(derived(else_value.taint));
                 value.unknown |= else_value.unknown;
+                value.curried |= else_value.curried;
             }
             Hir::Block(block) => {
                 value = self.block_value(block, env, depth);
@@ -4374,6 +4729,7 @@ impl Walker<'_> {
                             let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
                             value.taint.extend(arg_value.taint.iter().cloned());
                             value.unknown |= arg_value.unknown;
+                            value.curried |= arg_value.curried;
                         }
                     } else if self.visiting.insert(symbol) {
                         // The callee's body runs in the environment its expression was written
@@ -4383,6 +4739,7 @@ impl Walker<'_> {
                         let body = self.value_of(function.body, &callee_env, depth);
                         value.taint = body.taint;
                         value.unknown = body.unknown;
+                        value.curried = body.curried;
                         // The result is exactly what the body constructs, so its resolved
                         // fields and its purity carry over: a call that returns a parameter
                         // unchanged keeps the parameter's path.
@@ -4399,6 +4756,7 @@ impl Walker<'_> {
                         // unknown — deeper iterations aren't examined (see the module docs).
                         for &arg in &call.args {
                             let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                            value.curried |= arg_value.curried;
                             value.taint.extend(derived(arg_value.taint));
                             value.unknown = true;
                         }
@@ -4420,6 +4778,7 @@ impl Walker<'_> {
                         let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
                         value.taint.extend(derived(arg_value.taint));
                         value.unknown |= arg_value.unknown;
+                        value.curried |= arg_value.curried;
                     }
                 } else {
                     // Any other callee — a function-typed parameter, an `if` result — is opaque:
@@ -4429,9 +4788,11 @@ impl Walker<'_> {
                     // an entrypoint parameter, or a lambda capturing solution data.
                     for &arg in &call.args {
                         let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                        value.curried |= arg_value.curried;
                         value.taint.extend(derived(arg_value.taint));
                     }
                     let callee_value = self.value_of(call.function, env, FIELDS_DEPTH);
+                    value.curried |= callee_value.curried;
                     value.taint.extend(derived(callee_value.taint));
                     value.unknown = true;
                 }
@@ -4444,6 +4805,7 @@ impl Walker<'_> {
                     && function.kind != FunctionKind::External
                 {
                     let body = self.value_of(function.body, env, depth.saturating_sub(1));
+                    value.curried = body.curried;
                     value.taint = derived(body.taint);
                     value.unknown = true;
                 }
@@ -4489,6 +4851,7 @@ impl Walker<'_> {
                     let child_value = self.value_of(child, env, FIELDS_DEPTH);
                     value.taint.extend(child_value.taint.iter().cloned());
                     value.unknown |= child_value.unknown;
+                    value.curried |= child_value.curried;
                 }
             }
             // `first` and `rest` are projections, like field accesses: they extend the path
@@ -4508,6 +4871,7 @@ impl Walker<'_> {
                     let child_value = self.value_of(child, env, FIELDS_DEPTH);
                     value.taint.extend(derived(child_value.taint));
                     value.unknown |= child_value.unknown;
+                    value.curried |= child_value.curried;
                 }
             }
         }
@@ -4550,17 +4914,20 @@ impl Walker<'_> {
                     let returned = self.value_of(*hir, env, depth);
                     value.taint.extend(returned.taint.iter().cloned());
                     value.unknown |= returned.unknown;
+                    value.curried |= returned.curried;
                 }
                 Statement::If(statement) => {
                     let exits = self.exits_of(statement.then, env, depth);
                     value.taint.extend(derived(exits.taint));
                     value.unknown |= exits.unknown;
+                    value.curried |= exits.curried;
                     may_return |= control_may_return(self.db, statement.then);
                 }
                 Statement::Control(statement) => {
                     let exits = self.exits_of(statement.hir, env, depth);
                     value.taint.extend(derived(exits.taint));
                     value.unknown |= exits.unknown;
+                    value.curried |= exits.curried;
                     may_return |= statement.may_return;
                 }
                 _ => {}
@@ -4574,6 +4941,7 @@ impl Walker<'_> {
                 value.taint.extend(body_value.taint.iter().cloned());
             }
             value.unknown |= body_value.unknown;
+            value.curried |= body_value.curried;
         }
         value
     }
@@ -4590,16 +4958,19 @@ impl Walker<'_> {
                             let returned = self.value_of(*hir, env, depth.saturating_sub(1));
                             value.taint.extend(returned.taint.iter().cloned());
                             value.unknown |= returned.unknown;
+                            value.curried |= returned.curried;
                         }
                         Statement::If(statement) => {
                             let exits = self.exits_of(statement.then, env, depth.saturating_sub(1));
                             value.taint.extend(exits.taint.iter().cloned());
                             value.unknown |= exits.unknown;
+                            value.curried |= exits.curried;
                         }
                         Statement::Control(statement) => {
                             let exits = self.exits_of(statement.hir, env, depth.saturating_sub(1));
                             value.taint.extend(exits.taint.iter().cloned());
                             value.unknown |= exits.unknown;
+                            value.curried |= exits.curried;
                         }
                         _ => {}
                     }
@@ -4610,6 +4981,7 @@ impl Walker<'_> {
                     let exits = self.exits_of(*branch, env, depth.saturating_sub(1));
                     value.taint.extend(exits.taint.iter().cloned());
                     value.unknown |= exits.unknown;
+                    value.curried |= exits.curried;
                 }
             }
             _ => {}
@@ -5008,6 +5380,19 @@ impl Walker<'_> {
                 }
                 for field in &initializer.fields {
                     let field_value = self.value_of(field.value, env, FIELDS_DEPTH);
+                    let parts = self.preimage_parts(field.value, env);
+                    self.asserted.push(Asserted {
+                        hir,
+                        field: field.name.clone(),
+                        whole: Part {
+                            taint: field_value.taint.clone(),
+                            curried: field_value.curried,
+                        },
+                        parts,
+                        region,
+                        enclosing: self.enclosing.clone(),
+                        fallback_srcloc: self.fallback_srcloc(hir),
+                    });
                     if !field_value.taint.is_empty() || field_value.unknown {
                         self.candidates.push(Candidate {
                             hir,
@@ -5075,6 +5460,18 @@ impl Walker<'_> {
                 }
                 if let Some(tail) = &initializer.tail {
                     let tail_value = self.value_of(tail.value, env, FIELDS_DEPTH);
+                    self.asserted.push(Asserted {
+                        hir,
+                        field: "(spread)".to_string(),
+                        whole: Part {
+                            taint: tail_value.taint.clone(),
+                            curried: tail_value.curried,
+                        },
+                        parts: None,
+                        region,
+                        enclosing: self.enclosing.clone(),
+                        fallback_srcloc: self.fallback_srcloc(hir),
+                    });
                     if !tail_value.taint.is_empty() || tail_value.unknown {
                         self.candidates.push(Candidate {
                             hir,
@@ -7035,6 +7432,7 @@ impl Walker<'_> {
                 let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
                 value.taint.extend(arg_value.taint.iter().cloned());
                 value.unknown |= arg_value.unknown;
+                value.curried |= arg_value.curried;
                 rest_args.push(arg);
             }
             values.insert(rest, value);
@@ -7423,6 +7821,9 @@ struct Value {
     taint: Taint,
     fields: HashMap<String, Value>,
     unknown: bool,
+    /// Whether the value derives from a `#[curried]` parameter of the entrypoint: something that
+    /// whoever provides the solution can't choose. Carried wherever `unknown` is.
+    curried: bool,
     /// Whether the value is exactly a parameter or a chain of projections on one, so a
     /// further projection extends the path precisely. Construction, calls, operations and
     /// conditionals clear it: their results can't be named by a field path, so projecting
