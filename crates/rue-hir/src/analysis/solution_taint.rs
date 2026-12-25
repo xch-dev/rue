@@ -103,7 +103,9 @@
 //! Known limits of the pass-through classification, on top of the general ones below:
 //! entrypoints whose return type lists no condition element are skipped; a call result that is
 //! taken apart (`inner(..).rest`, a destructure-and-reassemble, an identity loop) is never a
-//! whole pass-through; solution data handed to a trusted opaque callee reports only the
+//! whole pass-through, and if the function is from the solution (`puzzle(...solution).conditions`)
+//! only a loop or a recursive function over the result is reported, by `malleable_condition`;
+//! solution data handed to a trusted opaque callee reports only the
 //! trusted-callee finding, or nothing if the result is looked at; "looks at" is syntactic — any
 //! second reference counts, and it need not be on every path; a filter that lets a reserved
 //! condition through is not detected; signing the result of a trusted inner puzzle is not
@@ -127,7 +129,13 @@
 //! never read as a list in a union (see `Walker::is_other_tuple`), but if its first element can be a
 //! condition itself (`((Int, List<Condition>), nil) | nil`), nothing that it's signed with binds.
 //! What's cast to a condition without having a declared type, such as a tuple or a `List<Bytes>`, is
-//! recognized by its layout, so other data with the same type can be reported too.
+//! recognized by its layout, so other data with the same type can be reported too. A list of what
+//! has no layout, such as a `List<Int>`, is recognized by being read as conditions as a whole. A value
+//! that's declared as an atom isn't conditions where it's written in a tuple, list or struct that's
+//! cast (`unchecked_cast::<List<Condition>>([number])`), although nothing checks what the solution has
+//! there, so that's reported by neither. A tuple that's written as a list, with a struct or a tuple in
+//! it that holds the conditions (`[Out { .. }, 2]`), warns on fully signed code, and `[(1,
+//! conditions)]` where the type can be a list is read as one, whose conditions are a Remark's memo.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -650,6 +658,12 @@ fn is_struct(db: &Database, ty: TypeId) -> bool {
     }
 }
 
+/// Whether a type that's applied to generic arguments is a struct, looking through references,
+/// aliases and the generic aliases that apply it in turn (`type Paid<T> = Payment<T>`).
+fn is_generic_struct(db: &Database, ty: TypeId) -> bool {
+    declared_struct(db, ty).is_some()
+}
+
 fn collect_elements(
     db: &mut Database,
     ty: TypeId,
@@ -946,8 +960,9 @@ fn is_list_typed(db: &Database, hir: HirId) -> bool {
                 return ty.types.iter().any(|&m| matches!(db.ty(m), Type::Pair(_)))
                     && !ty.types.iter().any(|&m| is_struct(db, m));
             }
-            // A generic struct, such as `Payment<Int>`, isn't one
-            Type::Apply(apply) => return !is_struct(db, apply.inner),
+            // A generic struct, such as `Payment<Int>`, isn't one, whether it's named by the struct or
+            // by a generic alias of it
+            Type::Apply(apply) => return !is_generic_struct(db, apply.inner),
             _ => return false,
         }
     }
@@ -1433,7 +1448,7 @@ fn is_tuple_of_lists(db: &Database, pair: TypeId, can_be_list: bool) -> bool {
         }
         if !holds_variant(db, cell.first) {
             let is_list = names_list(db, cell.first);
-            let is_item = may_open_with_atom(db, cell.first);
+            let is_item = may_be_item(db, cell.first);
             if is_list && is_item && are_items && !can_be_list {
                 return false;
             }
@@ -1452,6 +1467,32 @@ fn is_tuple_of_lists(db: &Database, pair: TypeId, can_be_list: bool) -> bool {
         current = next;
     }
     found
+}
+
+/// Whether a value of the type can be an item of a list of conditions: something that opens with an
+/// atom, or whose type doesn't say what it is, such as an `Any`, which can be a condition too. An atom
+/// can't be one, and neither can a list of conditions, whose first cell is a condition. A type that
+/// holds a variant of an enum isn't asked about (see `is_tuple_of_lists`).
+fn may_be_item(db: &Database, ty: TypeId) -> bool {
+    let mut stack = vec![ty];
+    let mut visited = HashSet::new();
+    while let Some(ty) = stack.pop() {
+        if !visited.insert(ty) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push(*inner),
+            Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(union) => stack.extend(union.types.iter().copied()),
+            Type::Pair(pair) if may_be_atom(db, pair.first) => return true,
+            Type::Struct(struct_) if !struct_.fields.contains(DISCRIMINANT_FIELD) => {
+                stack.push(struct_.inner);
+            }
+            Type::Pair(_) | Type::Struct(_) | Type::Atom(_) | Type::Never => {}
+            _ => return true,
+        }
+    }
+    false
 }
 
 /// Whether a type says that there's a list of conditions in it, outside of a condition.
@@ -2984,6 +3025,14 @@ fn cast_conditions(
         });
         let structs = structs_in(db, from);
         let (types, in_condition) = types_at(db, to, &path, elements);
+        // Data without a struct or a tuple that opens with an atom in it, such as a `List<Int>`, has
+        // nothing to be recognized by once it's read as conditions, so it's remembered as a whole
+        if structs.is_empty()
+            && !may_hold_conditions(db, from, elements)
+            && types.iter().any(|&to| names_conditions(db, to, elements))
+        {
+            tuples.insert(from);
+        }
         if in_condition {
             parts.extend(structs);
         }
@@ -3112,7 +3161,8 @@ fn compare_cast(
     true
 }
 
-/// Whether one of the tuples is anywhere inside of a substituted type, however it was allocated.
+/// Whether one of the tuples, or of the lists that are read as conditions as a whole, is anywhere
+/// inside of a substituted type, however it was allocated.
 fn holds_tuple(db: &Database, ty: TypeId, tuples: &HashSet<TypeId>) -> bool {
     if tuples.is_empty() {
         return false;
@@ -3126,8 +3176,12 @@ fn holds_tuple(db: &Database, ty: TypeId, tuples: &HashSet<TypeId>) -> bool {
         match db.ty(ty) {
             Type::Ref(inner) => stack.push(*inner),
             Type::Alias(alias) => stack.push(alias.inner),
+            Type::Union(_) | Type::Pair(_)
+                if tuples.iter().any(|&tuple| same_type(db, ty, tuple)) =>
+            {
+                return true;
+            }
             Type::Union(union) => stack.extend(union.types.iter().copied()),
-            Type::Pair(_) if tuples.iter().any(|&tuple| same_type(db, ty, tuple)) => return true,
             Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
             Type::Struct(struct_) => stack.push(struct_.inner),
             _ => {}
@@ -3390,6 +3444,32 @@ fn same_type(db: &Database, a: TypeId, b: TypeId) -> bool {
         }
     }
     true
+}
+
+/// Whether two types are the same declared struct, whatever its generic arguments are and however
+/// its fields' types were allocated.
+fn is_same_struct(db: &Database, a: TypeId, b: TypeId) -> bool {
+    match (declared_struct(db, a), declared_struct(db, b)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// The struct that a type is declared as, looking through references, aliases and what a generic
+/// struct or alias is applied to.
+fn declared_struct(db: &Database, ty: TypeId) -> Option<TypeId> {
+    let mut current = ty;
+    let mut visited = HashSet::new();
+    while visited.insert(current) {
+        match db.ty(current) {
+            Type::Ref(inner) => current = *inner,
+            Type::Alias(alias) => current = alias.inner,
+            Type::Apply(apply) => current = apply.inner,
+            Type::Struct(struct_) => return Some(struct_.semantic),
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Remembers a cast that's walked or looked through. Whether it's to another type.
@@ -6011,11 +6091,12 @@ impl Walker<'_> {
             members.retain(|&ty| names_conditions(self.db, ty, self.elements));
             !members.is_empty()
                 && members.iter().all(|&ty| {
+                    // The value's own struct isn't a cast, even where its type was allocated again
+                    // with a part that isn't substituted, such as what a helper returns it as
                     as_struct.is_none_or(|as_struct| is_struct(self.db, ty) == as_struct)
-                        && self
-                            .db
-                            .hir_type(hir)
-                            .is_none_or(|own| !same_type(self.db, own, ty))
+                        && self.db.hir_type(hir).is_none_or(|own| {
+                            !same_type(self.db, own, ty) && !is_same_struct(self.db, own, ty)
+                        })
                 })
         })
     }

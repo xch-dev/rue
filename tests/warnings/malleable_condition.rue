@@ -1888,3 +1888,16 @@ export fn moves_signed_cast_payment(
         conditions: [AggSigMe { public_key: pk, message: tree_hash(amount) }],
     }
 }
+
+// Reported: the tuple can be a list too, since an `Any` can be its first condition. The second one is
+// then a Remark with the signature in its memo, which signs nothing.
+export fn signs_in_memo_after_any(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> (Any, ((Int, List<Condition>), nil)) | nil {
+    (
+        CreateCoin { puzzle_hash: ph, amount } as Any,
+        ((1, [AggSigMe { public_key: pk, message: tree_hash(amount) }]), nil),
+    )
+}

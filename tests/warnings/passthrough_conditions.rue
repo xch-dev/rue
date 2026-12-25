@@ -804,3 +804,36 @@ fn same<T>(value: T) -> T {
 export fn generic_payment(payment: GenericPayment<Int>) -> List<Condition> {
     unchecked_cast::<List<Condition>>([same(payment)])
 }
+
+type AliasedPayment<T> = GenericPayment<T>;
+
+// Reported: the same payment, named by a generic alias of the struct.
+export fn aliased_generic_payment(payment: AliasedPayment<Int>) -> List<Condition> {
+    unchecked_cast::<List<Condition>>([same(payment)])
+}
+
+struct Numbers {
+    count: Int,
+    numbers: List<Int>,
+}
+
+// Reported: a list of what's declared as atoms has no layout to recognize it by, but nothing checks
+// what the solution has there, so it's conditions once the struct that it's in is updated and cast.
+export fn atoms_updated_before_cast(numbers: List<Int>) -> Out {
+    let all = Numbers { count: 1, numbers };
+    unchecked_cast::<Out>(Numbers { ...all, count: 2 })
+}
+
+struct StateThenConditions {
+    state: Int,
+    ...conditions: List<Condition>,
+}
+
+// Reported: the struct is laid out as the tuple that it can be cast to, and it still is where a helper
+// returns it first.
+export fn spread_struct_from_helper(conditions: List<Condition>) -> Out | (Int, List<Condition>) {
+    unchecked_cast::<Out | (Int, List<Condition>)>(same(StateThenConditions {
+        state: 1,
+        conditions: [Remark { rest: nil }, ...conditions],
+    }))
+}
