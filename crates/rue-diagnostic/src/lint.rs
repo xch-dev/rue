@@ -203,7 +203,7 @@ lints! {
     UnusedFunction("unused_function", Warn, "Functions that are never used"),
     UnusedConstant("unused_constant", Warn, "Constants that are never used"),
     UnusedBinding("unused_binding", Warn, "Let bindings that are never used"),
-    UnusedParameter("unused_parameter", Warn, "Function parameters that are never used"),
+    UnusedParameter("unused_parameter", Warn, "Function parameters that are never used — often a curried-in value that a dropped condition no longer needs; run `rue build -D unused` before calling a puzzle finished"),
     UnusedStruct("unused_struct", Warn, "Structs that are never used"),
     UnusedTypeAlias("unused_type_alias", Warn, "Type aliases that are never used"),
     UnusedEnum("unused_enum", Warn, "Enums that are never used"),

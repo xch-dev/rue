@@ -1,0 +1,160 @@
+---
+name: rue
+description: Write, build and test Chia puzzles in Rue, a typed language that compiles to CLVM. Use this skill whenever a task involves .rue files, Rue.toml, or the rue CLI.
+---
+
+# Rue
+
+Rue is a typed language for Chia puzzles (CLVM programs). A project is a `Rue.toml` plus a
+source directory; a single `.rue` file can be built directly.
+
+## The working loop
+
+1. Write or edit `.rue` code.
+2. `rue build` — compiles and prints the CLVM program as text (`-x`/`--hex` for hex). Add
+   `--format json` for one JSON object per record on stderr: `diagnostic` records have `code`,
+   `severity`, `file`, `range`, `message`, `notes`, `suggestions` (with their edits) and, when
+   the diagnostic names a misspelled name, a `candidates` array of what it might have meant —
+   copy a candidate, never guess a name. `test_failure`, `test_summary`, `debug` and `error`
+   records have their own shapes; `code` exists only on diagnostics. The compiled puzzle is permanent: once a
+   coin references its hash, only that exact program can spend it, so commit the built hex
+   and the puzzle hash next to the source, and recompute them after every compiler upgrade —
+   a compiler change can alter the program, and so the hash, without touching the source.
+3. `rue test` — runs every `test fn` in the project (same `--format json`). A test fails if it
+   raises or returns anything but `nil`; there is no expected-failure marker, so to test a
+   rejection, put the check in a helper returning `Bool` and assert on that, then confirm the
+   rejection with `rue debug "$(rue build puzzle.rue)" "(solution)"`. With no tests, `rue test`
+   prints `0 tests ran, 0 failed` and exits 0 — green can mean nothing ran. Use `--max-cost <n>` to fail a
+   test that runs over budget; in the rue repo each test's cost is also recorded in its `.yaml`
+   snapshot.
+4. Read the diagnostics, fix, repeat — and before calling a puzzle finished, run
+   `rue build -D unused`: a condition you dropped can leave a curried-in parameter unused —
+   an unused parameter still has to be curried in, and is often the sign of a dropped check.
+   `rue fmt` formats (it skips files with syntax errors).
+5. Exit codes: `0` accepted, `1` refused (errors or failed tests), `2` wrong call (bad flags,
+   no project, version-pinned `Rue.toml`), `3` a budget ran out. In scripts, tell "false" (1)
+   from "ran out of budget" (3).
+
+`rue explain-code <code>` prints the cause and fix, where known, for one error code or lint name
+(with lint groups); unknown codes get a "did you mean" suggestion. `references/errors.md` is the
+full table of all 121 codes; `references/lints.md` lists all 55 lints and the groups, with
+examples.
+
+## A minimal project
+
+`rue init my_puzzle` creates this (plus an `AGENTS.md` pointing back to this skill):
+
+```toml
+# Rue.toml
+[compiler]
+version = "0.13.1"
+entrypoint = "puzzles"
+
+[formatter]
+max_width = 100
+indent_width = 4
+single_quote = false
+```
+
+```rue
+// puzzles/main.rue
+fn main() -> String {
+    "Hello, world!"
+}
+```
+
+The `version` pin matters: a different compiler version refuses with "Project version
+mismatch" (exit 2). Add a test to check it:
+
+```rue
+test fn says_hello() {
+    assert main() == "Hello, world!";
+}
+```
+
+## A minimal puzzle
+
+A puzzle's `main` takes the solution (often as a spread parameter, `...solution: Any`) and
+returns conditions. Declared types on the solution are not checked at run time, so guard what
+you rely on. Conditions (`CreateCoin`, `AggSigMe`, `AssertMyCoinId`, …) are in the prelude and
+need no import. A puzzle with no signature condition can be spent by anyone — the example below
+is such a puzzle; add an `AggSigMe` with the key curried in to restrict who can spend it:
+
+```rue
+const DESTINATION: Bytes32 = sha256("destination");
+
+fn main(...solution: Any) -> List<Condition> {
+    assert solution is (Any, Any);
+    let first = solution.first;
+    assert first is Int;
+    assert first == 1;
+    [CreateCoin { puzzle_hash: DESTINATION, amount: 100 }]
+}
+```
+
+## Rue is not Rust
+
+- **Lists are walked, not indexed.** There is no `list[i]`. Guard against `nil`, then
+  destructure — or walk with `.first`/`.rest`. Iterate with `for x in list { ... }` and
+  accumulate with `for x in list fold acc = init { ... }`. Indexing works on bytes.
+
+```rue
+fn head(list: List<Any>) -> Any {
+    if list is nil {
+        return nil;
+    }
+    let [first, ...rest] = list;
+    first
+}
+
+fn main() -> Any {
+    head([1, 2, 3])
+}
+```
+- **Every byte and operator costs.** The puzzle runs on every node; keep puzzles small, avoid
+  big literals and repeated work, and bound the cost with `rue test --max-cost`.
+- **Hard fork 2 operators shrink puzzles but change the puzzle hash.** `sha256tree` and
+  `keccak256` (like `modpow`) only exist after hard fork 2: on mainnet they are refused without
+  `hard_fork_2 = true` in `Rue.toml` (or `--hard-fork-2`), and even with the flag they compile
+  to a different program — and so a different puzzle hash — than the portable forms that work
+  everywhere (`tree_hash`, and `keccak256_verify` for hash checks).
+- **Declared types on solution values are not checked at run time.** A `main(solution: MyType)`
+  trusts the caller. Guard what you rely on: `assert`, `if ... is T`, or `match`.
+- No reassignment: `let` binds once. Use a new name or a function.
+- Errors are values you `raise`; coins are created with conditions (`CreateCoin` etc.).
+
+## What to copy
+
+Paths are in the rue repository (https://github.com/xch-dev/rue), e.g.
+`examples/puzzles/cat.rue` → `https://github.com/xch-dev/rue/blob/main/examples/puzzles/cat.rue`.
+
+| Task | Start from |
+| --- | --- |
+| Any first program | `examples/hello_world.rue`, `examples/factorial.rue`, `examples/fizz_buzz.rue` |
+| A coin that pays out to an inner puzzle | `tests/chia_puzzles/p2_puzzle_hash.rue`, `tests/chia_puzzles/p2_parent.rue` (the inner puzzle comes from the solution) |
+| CAT (token) puzzle | `examples/puzzles/cat.rue`, `tests/chia_puzzles/cat_puzzles/` |
+| Singleton | `examples/puzzles/singleton.rue`, plus the types in `crates/rue-compiler/src/std/singleton.rue` |
+| Offers (trading) | `examples/puzzles/partial_offer.rue`, `crates/rue-compiler/src/std/offer.rue` |
+| Royalty split | `examples/puzzles/royalty_split.rue` |
+| Delegated conditions | `examples/puzzles/p2_delegated_conditions.rue` |
+| Ports of the original chia_puzzles | `tests/chia_puzzles/*.rue` — compiler regression tests, not examples and not audited ("don't use them to secure real coins", see its README); they need their `.clsp.hex` files and `run.hex` to build |
+
+`examples/puzzles/cat.rue` and `examples/puzzles/singleton.rue` each contain tests that are
+expected rejections and fail under `rue test` by design — check the test's name before treating
+a failure as a bug.
+
+Warning: `examples/puzzles/` are educational and unaudited — don't secure real coins with them
+without your own review.
+
+## Where to read more
+
+| You want | Read |
+| --- | --- |
+| An error message | `references/errors.md` (121 rows; search by message word, don't read whole) or `rue explain-code <code>` |
+| A lint | `references/lints.md` (55 lints + groups + examples; same) or `rue lints` |
+| Puzzle and standard-library patterns | `references/puzzles.md` |
+| Standard-library sources | `crates/rue-compiler/src/std/*.rue` in the rue repo |
+| Full language docs | https://rue-lang.com (repo: xch-dev/rue-docs) — not visible from inside a project, so this skill ships the essentials |
+
+Reference files are tables: search them by heading or keyword instead of reading them whole, to
+stay within your context budget.

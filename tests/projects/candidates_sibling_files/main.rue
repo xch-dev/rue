@@ -1,0 +1,16 @@
+// Tests that a file's sibling modules are suggested for a name that `project` or `super` doesn't
+// find, in a path and in an import.
+
+import project::helprs::run;
+
+mod inner {
+    import super::helpres::run;
+
+    export fn twice() -> Int {
+        super::helpers::run() + super::hlepers::run()
+    }
+}
+
+fn main() -> Int {
+    project::helpers::run() + project::helpesr::run() + inner::twice()
+}

@@ -60,7 +60,7 @@ rue init my-project
 cd my-project
 ```
 
-This creates a `Rue.toml` manifest and a `puzzles/main.rue` entrypoint:
+This creates a `Rue.toml` manifest, a `puzzles/main.rue` entrypoint, and an `AGENTS.md` pointing agents at the [Rue skill](skills/rue/SKILL.md):
 
 ```rs
 fn main() -> String {
@@ -81,12 +81,13 @@ The [docs](https://rue-lang.com) are the reference for the language, the standar
 
 | Command                          | Description                                                       |
 | -------------------------------- | ----------------------------------------------------------------- |
-| `rue init [path]`                | Create a new project with a `Rue.toml` manifest.                  |
+| `rue init [path]`                | Create a new project with a `Rue.toml` manifest, a `main.rue` and an `AGENTS.md`. |
 | `rue build [file]`               | Compile the project (or a single file) and print the CLVM output. |
 | `rue test [file]`                | Run every `test fn` in the project (or a single file).            |
 | `rue fmt [paths...] [--check]`   | Format Rue source files, or check that they're already formatted. |
 | `rue debug <program> [solution]` | Run a CLVM program against a solution and print the result.       |
 | `rue lints`                      | List every lint and its default level, and the lint groups.       |
+| `rue explain-code <code>`        | Print the cause and fix for an error code or lint name.          |
 
 Run `rue <command> --help` for its flags, or see the [CLI](https://rue-lang.com/docs/cli) page.
 
@@ -111,6 +112,7 @@ The [`examples`](examples) directory contains small programs like [FizzBuzz](exa
 | [`wasm`](wasm)                             | WebAssembly bindings for the compiler.                       |
 | [`playground`](playground)                 | The web-based [Rue Playground](https://play.rue-lang.com).   |
 | [`tests`](tests)                           | Snapshot tests for the compiler.                             |
+| [`skills/rue`](skills/rue)                 | The agent skill for working in Rue (errors, lints, puzzles).  |
 
 ## Contributing
 

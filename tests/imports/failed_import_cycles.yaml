@@ -1,7 +1,13 @@
 diagnostics:
-- Undeclared symbol `A` at failed_import_cycles.rue:1:8
-- Undeclared symbol `B` at failed_import_cycles.rue:2:8
-- Undeclared symbol `C` at failed_import_cycles.rue:3:8
+- |-
+  Undeclared symbol `A` at failed_import_cycles.rue:1:8
+    note: did you mean `a`?
+- |-
+  Undeclared symbol `B` at failed_import_cycles.rue:2:8
+    note: did you mean `b`?
+- |-
+  Undeclared symbol `C` at failed_import_cycles.rue:3:8
+    note: did you mean `c`?
 - Undeclared symbol `F` at failed_import_cycles.rue:6:8
 - Undeclared symbol `G` at failed_import_cycles.rue:7:8
 - Undeclared symbol `H` at failed_import_cycles.rue:8:8
