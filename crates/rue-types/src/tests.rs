@@ -4434,4 +4434,48 @@ mod subtraction {
         let result = subtract(&mut db.arena, &db.builtins, l, r);
         assert_eq!(db.cmp(l, result), Comparison::Assign);
     }
+
+    /// A function is an atom or a pair at runtime, so it's narrowed like `Any` is.
+    #[test]
+    fn splits_function() {
+        let mut db = Db::new();
+        let (int, nil, atom) = (db.builtins.int, db.builtins.nil, db.builtins.atom);
+        let function = db.function(&[], int);
+        let lhs = db.union(&[function, nil]);
+
+        // Either could be left, with the atom first
+        let any_pair = db.builtins.recursive_any_pair;
+        let either = db.union(&[atom, any_pair]);
+        let either = db.name(either);
+        assert_eq!(sub(&mut db, lhs, nil), either);
+        let any_pair = db.name(any_pair);
+        assert_eq!(sub(&mut db, lhs, atom), any_pair);
+    }
+
+    /// A variant that's in several aliases and structs stays in each of them, rather than only in
+    /// the first one, since they're how it's displayed and what it can be assigned to (#496).
+    #[test]
+    fn keeps_every_path() {
+        let mut db = Db::new();
+        let (int, nil, bytes32) = (db.builtins.int, db.builtins.nil, db.builtins.bytes32);
+        let pair = db.pair(int, int);
+        let int_or_pair = db.union(&[int, pair]);
+        let shared = db.alias("Shared", &[], int_or_pair);
+        let first = db.alias("First", &[], shared);
+        let second = db.strukt("Second", shared);
+        let shared_or_bytes32 = db.union(&[shared, bytes32]);
+        let third = db.alias("Third", &[], shared_or_bytes32);
+        let nil_pair = db.pair(nil, bytes32);
+        let lhs = db.union(&[nil_pair, first, second, third, shared]);
+
+        // Only the first member is narrowed, so the others are kept as they are
+        assert_eq!(
+            sub(&mut db, lhs, nil_pair),
+            "First | Second | Third | Shared"
+        );
+
+        // Both pairs are removed from every member, so the aliases no longer describe what's
+        // left and are left out, but a narrowed struct is still that struct
+        assert_eq!(sub(&mut db, lhs, pair), "Int | Second | Bytes32");
+    }
 }

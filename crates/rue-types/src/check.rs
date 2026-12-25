@@ -603,7 +603,7 @@ fn unless_too_large(result: Result<Check, CheckError>) -> Result<Option<Check>, 
 fn variants_of(arena: &Arena<Type>, builtins: &BuiltinTypes, id: TypeId) -> Vec<TypeId> {
     let mut variants = Vec::new();
 
-    for_each_leaf(arena, id, Walk::Leaves, |id, ty, _| {
+    for_each_leaf(arena, id, Walk::Leaves, |id, ty| {
         match ty {
             // A function is kept as is, rather than as the atom or pair that it's compiled to, so
             // that a check which has to look at it is an error. How a function is represented
@@ -631,7 +631,7 @@ fn variants_of(arena: &Arena<Type>, builtins: &BuiltinTypes, id: TypeId) -> Vec<
 fn atoms_of(arena: &Arena<Type>, id: TypeId, target: bool) -> Result<Option<Atoms>, CheckError> {
     let mut restrictions = IndexSet::new();
 
-    let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty, _| match ty {
+    let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty| match ty {
         Type::Unresolved | Type::Never | Type::Pair(_) => ControlFlow::Continue(()),
         Type::Generic(_) if target => ControlFlow::Break(Err(CheckError::GenericType)),
         Type::Generic(_) | Type::Any => ControlFlow::Break(Ok(Atoms::Unrestricted)),
@@ -684,7 +684,7 @@ fn pairs_of(
 ) -> Result<Vec<Pair>, CheckError> {
     let mut pairs = Vec::new();
 
-    let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty, _| {
+    let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty| {
         match ty {
             Type::Unresolved | Type::Never | Type::Atom(_) => {}
             &Type::Pair(pair) => pairs.push(pair),

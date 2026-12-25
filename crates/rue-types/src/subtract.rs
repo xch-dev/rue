@@ -3,9 +3,9 @@ use log::{Level, log_enabled, trace};
 
 use crate::{
     Alias, BuiltinTypes, Comparison, ComparisonContext, FieldShape, FxHashMap, FxHashSet,
-    IntersectContext, Pair, Type, TypeId, Union, Walk, compare_impl, extract_pairs_substituted,
-    for_each_leaf, grow_stack, intersect_substituted, reachable, reaches_non_contractive_cycle,
-    step, stringify_substituted, substitute, union_of_parts,
+    IntersectContext, Pair, Struct, Type, TypeId, Union, Walk, compare_impl,
+    extract_pairs_substituted, for_each_leaf, grow_stack, intersect_substituted, reachable,
+    reaches_non_contractive_cycle, step, stringify_substituted, substitute, union_of_parts,
 };
 
 pub fn subtract(
@@ -76,15 +76,10 @@ fn subtract_impl(
 ) -> Subtracted {
     let mut cx = Subtraction::default();
 
-    let type_id = match remaining_variants(arena, builtins, &mut cx, lhs_id, rhs_id) {
-        Some(remaining) => repackage(
-            arena,
-            builtins,
-            &remaining.narrowed,
-            &mut cx.merged_structs,
-            remaining.variants,
-        ),
-        None => lhs_id,
+    let type_id = match remaining(arena, builtins, &mut cx, lhs_id, rhs_id) {
+        Part::Unchanged => lhs_id,
+        Part::Removed => arena.alloc(Type::Never),
+        Part::Narrowed(type_id) => type_id,
     };
 
     Subtracted {
@@ -117,10 +112,9 @@ fn merged_structs_in(arena: &Arena<Type>, type_id: TypeId, merged: &[MergedStruc
 struct Subtraction {
     /// The subtractions in progress, to stop at a cycle through the parts of recursive types.
     stack: FxHashSet<(TypeId, TypeId)>,
-    /// What's left of each variant once a target is subtracted from it. The same variant often
-    /// appears many times, such as in a union that repeats a type at each level (#496), and each
-    /// copy should be narrowed to the same type. The same subtraction can also be reached through
-    /// either part of the pairs in a target, so this keeps nested splits from being exponential.
+    /// What's left of each variant once a target is subtracted from it. The same subtraction can be
+    /// reached through either part of the pairs in a target, so this keeps nested splits from being
+    /// exponential.
     variants: FxHashMap<(TypeId, TypeId), Outcome>,
     /// Shared by every comparison, since they all start from an empty stack. Otherwise each part
     /// of a nested split would compare the whole of the types it's given again.
@@ -165,11 +159,11 @@ struct MergedStruct {
 enum Outcome {
     Unchanged,
     Removed,
-    /// The variant is replaced by these types, each with the same semantic types as the variant.
+    /// The variant is replaced by these types, in each of the aliases and structs it's in.
     Narrowed(Vec<TypeId>),
 }
 
-/// What's left of a part of a pair once a part of a target pair is subtracted from it.
+/// What's left of a type once a target is subtracted from it.
 #[derive(Debug, Clone, Copy)]
 enum Part {
     Unchanged,
@@ -182,90 +176,75 @@ enum Part {
 /// of the type. Past this, the remaining pairs are kept whole, which is only wider than it could be.
 pub(crate) const MAX_SPLIT_PAIRS: usize = 16;
 
-/// What's left of a type once a target is subtracted from it.
-struct Remaining {
-    variants: Vec<Variant>,
-    /// The aliases and structs that a variant was removed or narrowed under, which are narrower
-    /// than they were.
-    narrowed: FxHashSet<TypeId>,
-}
-
-/// The variants of `lhs_id` that aren't covered by `rhs_id`, or `None` if none of them changed.
+/// Subtracts `rhs_id` from `lhs_id`, by removing or narrowing each of its variants, and rebuilding
+/// the aliases, structs and unions they're in around what's left of them (see `Rebuild`).
 ///
 /// A pair variant that isn't covered as a whole is split by the pairs in the target (see
 /// `split_pair`).
-fn remaining_variants(
+fn remaining(
     arena: &mut Arena<Type>,
     builtins: &BuiltinTypes,
     cx: &mut Subtraction,
     lhs_id: TypeId,
     rhs_id: TypeId,
-) -> Option<Remaining> {
-    grow_stack(|| remaining_variants_inner(arena, builtins, cx, lhs_id, rhs_id))
+) -> Part {
+    grow_stack(|| remaining_inner(arena, builtins, cx, lhs_id, rhs_id))
 }
 
-fn remaining_variants_inner(
+fn remaining_inner(
     arena: &mut Arena<Type>,
     builtins: &BuiltinTypes,
     cx: &mut Subtraction,
     lhs_id: TypeId,
     rhs_id: TypeId,
-) -> Option<Remaining> {
+) -> Part {
     step();
 
     cx.stack.insert((lhs_id, rhs_id));
 
-    let variants = variants_of(arena, builtins, lhs_id);
     let mut rhs_pairs = None;
     let mut changed = false;
-    let mut remaining = Vec::with_capacity(variants.len());
-    let mut narrowed = FxHashSet::default();
 
-    for variant in variants {
-        let key = (variant.type_id, rhs_id);
+    for variant in variants_of(arena, builtins, lhs_id) {
+        let key = (variant, rhs_id);
 
-        let outcome = if let Some(outcome) = cx.variants.get(&key) {
-            outcome.clone()
+        if let Some(outcome) = cx.variants.get(&key) {
+            changed |= !matches!(outcome, Outcome::Unchanged);
+            continue;
+        }
+
+        let outcome = if covered(arena, builtins, cx, variant, rhs_id) {
+            Outcome::Removed
+        } else if let Type::Pair(pair) = arena[variant] {
+            let rhs_pairs =
+                rhs_pairs.get_or_insert_with(|| extract_pairs_substituted(arena, rhs_id));
+            split_pair(arena, builtins, cx, pair, rhs_pairs)
         } else {
-            let outcome = if covered(arena, builtins, cx, variant.type_id, rhs_id) {
-                Outcome::Removed
-            } else if let Type::Pair(pair) = arena[variant.type_id] {
-                let rhs_pairs =
-                    rhs_pairs.get_or_insert_with(|| extract_pairs_substituted(arena, rhs_id));
-                split_pair(arena, builtins, cx, pair, rhs_pairs)
-            } else {
-                Outcome::Unchanged
-            };
-
-            cx.variants.insert(key, outcome.clone());
-            outcome
+            Outcome::Unchanged
         };
 
-        if !matches!(outcome, Outcome::Unchanged) {
-            changed = true;
-            narrowed.extend(variant.semantic_type_ids.iter().copied());
-        }
-
-        match outcome {
-            Outcome::Unchanged => remaining.push(variant),
-            Outcome::Removed => {}
-            Outcome::Narrowed(type_ids) => {
-                for type_id in type_ids {
-                    remaining.push(Variant {
-                        semantic_type_ids: variant.semantic_type_ids.clone(),
-                        type_id,
-                    });
-                }
-            }
-        }
+        changed |= !matches!(outcome, Outcome::Unchanged);
+        cx.variants.insert(key, outcome);
     }
 
     cx.stack.remove(&(lhs_id, rhs_id));
 
-    changed.then_some(Remaining {
-        variants: remaining,
-        narrowed,
-    })
+    if !changed {
+        return Part::Unchanged;
+    }
+
+    let mut rebuild = Rebuild {
+        builtins,
+        variants: &cx.variants,
+        merged_structs: &mut cx.merged_structs,
+        rhs_id,
+        rebuilt: FxHashMap::default(),
+    };
+
+    match rebuild.rebuild(arena, lhs_id).type_id {
+        Some(type_id) => Part::Narrowed(type_id),
+        None => Part::Removed,
+    }
 }
 
 /// Subtracts each of the pairs in the target from the pair, one at a time.
@@ -391,142 +370,167 @@ fn subtract_part(
         return Part::Unchanged;
     }
 
-    match remaining_variants(arena, builtins, cx, lhs_id, rhs_id) {
-        None => Part::Unchanged,
-        Some(remaining) if remaining.variants.is_empty() => Part::Removed,
-        Some(remaining) => Part::Narrowed(repackage(
-            arena,
-            builtins,
-            &remaining.narrowed,
-            &mut cx.merged_structs,
-            remaining.variants,
-        )),
+    remaining(arena, builtins, cx, lhs_id, rhs_id)
+}
+
+/// What a type becomes once its variants have been removed or narrowed.
+#[derive(Debug, Clone, Copy)]
+struct Rebuilt {
+    /// `None` if none of its variants are left.
+    type_id: Option<TypeId>,
+    /// Whether any of its variants was removed or narrowed.
+    narrowed: bool,
+}
+
+/// Rebuilds a type around what's left of its variants, which have all been worked out already.
+///
+/// A variant can be reached through many different paths of aliases and structs: a union that
+/// repeats a type at each level, such as `type U1 = U0 | U0`, doubles them at each level (#496),
+/// since every reference to an alias is substituted into a type of its own. Which aliases and
+/// structs a variant is in matters, since that's how it's displayed and what it can be assigned to,
+/// so none of the paths can be dropped. Instead, each type is rebuilt once and shared by everything
+/// that refers to it, so the work and the result grow with the size of the type rather than with
+/// the number of paths.
+struct Rebuild<'a> {
+    builtins: &'a BuiltinTypes,
+    variants: &'a FxHashMap<(TypeId, TypeId), Outcome>,
+    merged_structs: &'a mut Vec<MergedStruct>,
+    rhs_id: TypeId,
+    /// The types that have been rebuilt. This isn't kept for other subtractions of the same target,
+    /// since what's left of a variant can be replaced once a subtraction that was in progress when
+    /// it was first worked out is done (see `subtract_part`).
+    rebuilt: FxHashMap<TypeId, Rebuilt>,
+}
+
+impl Rebuild<'_> {
+    fn rebuild(&mut self, arena: &mut Arena<Type>, id: TypeId) -> Rebuilt {
+        if let Some(&rebuilt) = self.rebuilt.get(&id) {
+            return rebuilt;
+        }
+
+        step();
+
+        let rebuilt = grow_stack(|| self.rebuild_members(arena, id));
+        self.rebuilt.insert(id, rebuilt);
+        rebuilt
     }
-}
 
-fn repackage(
-    arena: &mut Arena<Type>,
-    builtins: &BuiltinTypes,
-    narrowed: &FxHashSet<TypeId>,
-    merged_structs: &mut Vec<MergedStruct>,
-    variants: Vec<Variant>,
-) -> TypeId {
-    grow_stack(|| repackage_inner(arena, builtins, narrowed, merged_structs, variants))
-}
+    /// Rebuilds each of the members of a union, or the type itself if it isn't one. The aliases and
+    /// structs come first, followed by the variants that aren't in one.
+    fn rebuild_members(&mut self, arena: &mut Arena<Type>, id: TypeId) -> Rebuilt {
+        let mut named = Vec::new();
+        let mut variants = Vec::new();
 
-fn repackage_inner(
-    arena: &mut Arena<Type>,
-    builtins: &BuiltinTypes,
-    narrowed: &FxHashSet<TypeId>,
-    merged_structs: &mut Vec<MergedStruct>,
-    variants: Vec<Variant>,
-) -> TypeId {
-    let mut collected = vec![];
-    let mut semantic_type_id = None;
-    let mut leftover = vec![];
+        for_each_leaf(arena, id, Walk::ToNamed, |id, ty| match ty {
+            Type::Alias(_) | Type::Struct(_) => named.push(id),
+            _ => variants.extend(leaf_variants(self.builtins, id, ty)),
+        });
 
-    for mut variant in variants {
-        if let Some(id) = variant.semantic_type_ids.last().copied() {
-            if let Some(semantic_type_id) = semantic_type_id {
-                if id == semantic_type_id {
-                    variant.semantic_type_ids.pop().unwrap();
-                    collected.push(variant);
-                } else {
-                    leftover.push(variant);
+        let mut narrowed = false;
+        let mut types = Vec::new();
+
+        for id in named {
+            let rebuilt = self.rebuild_named(arena, id);
+            narrowed |= rebuilt.narrowed;
+            types.extend(rebuilt.type_id);
+        }
+
+        let mut unnamed = Vec::new();
+
+        for variant in variants {
+            match &self.variants[&(variant, self.rhs_id)] {
+                Outcome::Unchanged => unnamed.push(variant),
+                Outcome::Removed => narrowed = true,
+                Outcome::Narrowed(type_ids) => {
+                    narrowed = true;
+                    unnamed.extend(type_ids);
                 }
-            } else {
-                semantic_type_id = Some(id);
-                variant.semantic_type_ids.pop().unwrap();
-                collected.push(variant);
             }
-        } else {
-            leftover.push(variant);
         }
-    }
 
-    if collected.is_empty() {
-        let leftover: Vec<TypeId> = leftover
+        if !unnamed.is_empty() {
+            types.push(union_of_parts(arena, unnamed));
+        }
+
+        // The members are nested rather than in one flat union, which holds the same values, but
+        // subtracting from a flat one again can give another type if it's recursive
+        let type_id = types
             .into_iter()
-            .map(|variant| variant.type_id)
-            .collect();
+            .rev()
+            .reduce(|rest, ty| arena.alloc(Type::Union(Union::new(vec![ty, rest]))));
 
-        if leftover.is_empty() {
-            return arena.alloc(Type::Never);
-        } else if leftover.len() == 1 {
-            return leftover[0];
-        }
-
-        return arena.alloc(Type::Union(Union::new(leftover)));
+        Rebuilt { type_id, narrowed }
     }
 
-    let semantic_type_id = semantic_type_id.unwrap();
+    /// Rebuilds an alias or struct around what's left of its inner type.
+    fn rebuild_named(&mut self, arena: &mut Arena<Type>, id: TypeId) -> Rebuilt {
+        let (Type::Alias(Alias { inner, .. }) | Type::Struct(Struct { inner, .. })) = arena[id]
+        else {
+            unreachable!();
+        };
 
-    let result = match arena[semantic_type_id].clone() {
-        Type::Alias(alias) => {
-            let inner = repackage(arena, builtins, narrowed, merged_structs, collected);
+        let Rebuilt { type_id, narrowed } = self.rebuild(arena, inner);
 
+        let type_id = type_id.map(|inner| match arena[id].clone() {
             // An alias is transparent, so once it's narrowed it's left out, rather than being
             // displayed by a name that no longer describes the type (such as `List<A | B>` for a
             // list that can't start with an `A`). It counts as narrowed if a variant was removed
             // or narrowed under it, even if another variant still covers those values (such as
             // `Int` in `Int | 5` minus `5`), which only changes how it's displayed.
-            if narrowed.contains(&semantic_type_id) {
-                inner
-            } else {
-                arena.alloc(Type::Alias(Alias { inner, ..alias }))
-            }
-        }
-        Type::Struct(ty) => {
-            let inner = repackage(arena, builtins, narrowed, merged_structs, collected);
+            Type::Alias(_) if narrowed => inner,
+            Type::Alias(alias) => arena.alloc(Type::Alias(Alias { inner, ..alias })),
+            Type::Struct(ty) => self.rebuild_struct(arena, id, ty, inner),
+            _ => unreachable!(),
+        });
 
-            // A struct's pair can be split into several pairs (see `split_pair`), at any of the
-            // levels that its fields are read through. Its fields are read from a union of
-            // structs, but not through a union in a struct's inner type, so each pair gets its own
-            // copy of the struct. Past the limit, the pairs at each level are merged into one pair
-            // instead, which is only wider than it could be. The last level read through can be a
-            // union, but it's split as well, so that every copy is displayed the same way.
-            let shape = ty.shape();
-
-            match spine_variants(arena, inner, &shape) {
-                Some(inners) if inners.len() == 1 => {
-                    let ty = ty.narrow(arena, builtins, inner);
-                    arena.alloc(Type::Struct(ty))
-                }
-                Some(inners) => {
-                    let copies = inners
-                        .into_iter()
-                        .map(|inner| {
-                            let ty = ty.clone().narrow(arena, builtins, inner);
-                            arena.alloc(Type::Struct(ty))
-                        })
-                        .collect();
-
-                    arena.alloc(Type::Union(Union::new(copies)))
-                }
-                None => {
-                    let inner = merge_spine(arena, inner, &shape);
-                    let ty = ty.narrow(arena, builtins, inner);
-                    let merged = arena.alloc(Type::Struct(ty));
-
-                    merged_structs.push(MergedStruct {
-                        semantic: semantic_type_id,
-                        merged,
-                    });
-
-                    merged
-                }
-            }
-        }
-        _ => unreachable!(),
-    };
-
-    if leftover.is_empty() {
-        return result;
+        Rebuilt { type_id, narrowed }
     }
 
-    let leftover = repackage(arena, builtins, narrowed, merged_structs, leftover);
+    /// Rebuilds a struct around what's left of its inner type.
+    ///
+    /// A struct's pair can be split into several pairs (see `split_pair`), at any of the levels
+    /// that its fields are read through. Its fields are read from a union of structs, but not
+    /// through a union in a struct's inner type, so each pair gets its own copy of the struct. Past
+    /// the limit, the pairs at each level are merged into one pair instead, which is only wider
+    /// than it could be. The last level read through can be a union, but it's split as well, so
+    /// that every copy is displayed the same way.
+    fn rebuild_struct(
+        &mut self,
+        arena: &mut Arena<Type>,
+        id: TypeId,
+        ty: Struct,
+        inner: TypeId,
+    ) -> TypeId {
+        let shape = ty.shape();
 
-    arena.alloc(Type::Union(Union::new(vec![result, leftover])))
+        let Some(inners) = spine_variants(arena, inner, &shape) else {
+            let inner = merge_spine(arena, inner, &shape);
+            let ty = ty.narrow(arena, self.builtins, inner);
+            let merged = arena.alloc(Type::Struct(ty));
+
+            self.merged_structs.push(MergedStruct {
+                semantic: id,
+                merged,
+            });
+
+            return merged;
+        };
+
+        if inners.len() == 1 {
+            let ty = ty.narrow(arena, self.builtins, inner);
+            return arena.alloc(Type::Struct(ty));
+        }
+
+        let copies = inners
+            .into_iter()
+            .map(|inner| {
+                let ty = ty.clone().narrow(arena, self.builtins, inner);
+                arena.alloc(Type::Struct(ty))
+            })
+            .collect();
+
+        arena.alloc(Type::Union(Union::new(copies)))
+    }
 }
 
 /// The most copies that a struct can be split into (see `spine_variants`).
@@ -603,45 +607,27 @@ fn merge_spine(arena: &mut Arena<Type>, id: TypeId, shape: &FieldShape) -> TypeI
     arena.alloc(Type::Pair(Pair::new(first, rest)))
 }
 
-struct Variant {
-    semantic_type_ids: Vec<TypeId>,
-    type_id: TypeId,
-}
-
-/// The variants of a type, each with the aliases and structs it's in, innermost first. A variant
-/// is only listed once for each path of aliases and structs it's reached through (see
-/// `walk_leaves`), so a union that repeats a type at each level doesn't double the variants at
-/// each level (#496). The values of a repeated variant are already in the first one.
-fn variants_of(arena: &Arena<Type>, builtins: &BuiltinTypes, id: TypeId) -> Vec<Variant> {
+/// The variants of a type, with each one once, however many aliases and structs it's in.
+fn variants_of(arena: &Arena<Type>, builtins: &BuiltinTypes, id: TypeId) -> Vec<TypeId> {
     let mut variants = Vec::new();
 
-    for_each_leaf(arena, id, Walk::WithPaths, |id, ty, path| {
-        let semantic_type_ids = || path.iter().rev().copied().collect::<Vec<_>>();
-
-        match ty {
-            // Nothing is known about the values of a generic type, so it can't be split into
-            // narrower variants. It's kept as is, and only removed if the target covers every
-            // possible value.
-            Type::Unresolved | Type::Atom(_) | Type::Pair(_) | Type::Generic(_) => {
-                variants.push(Variant {
-                    semantic_type_ids: semantic_type_ids(),
-                    type_id: id,
-                });
-            }
-            Type::Never => {}
-            Type::Function(_) | Type::Any => {
-                variants.extend([builtins.atom, builtins.recursive_any_pair].map(|type_id| {
-                    Variant {
-                        semantic_type_ids: semantic_type_ids(),
-                        type_id,
-                    }
-                }));
-            }
-            Type::Ref(_) | Type::Alias(_) | Type::Struct(_) | Type::Union(_) | Type::Apply(_) => {
-                unreachable!()
-            }
-        }
+    for_each_leaf(arena, id, Walk::Leaves, |id, ty| {
+        variants.extend(leaf_variants(builtins, id, ty));
     });
 
     variants
+}
+
+/// The variants that a leaf other than an alias or struct is made of.
+fn leaf_variants(builtins: &BuiltinTypes, id: TypeId, ty: &Type) -> Vec<TypeId> {
+    match ty {
+        // Nothing is known about the values of a generic type, so it can't be split into narrower
+        // variants. It's kept as is, and only removed if the target covers every possible value.
+        Type::Unresolved | Type::Atom(_) | Type::Pair(_) | Type::Generic(_) => vec![id],
+        Type::Never => Vec::new(),
+        Type::Function(_) | Type::Any => vec![builtins.atom, builtins.recursive_any_pair],
+        Type::Ref(_) | Type::Alias(_) | Type::Struct(_) | Type::Union(_) | Type::Apply(_) => {
+            unreachable!()
+        }
+    }
 }
