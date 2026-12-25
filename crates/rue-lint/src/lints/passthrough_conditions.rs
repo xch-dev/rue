@@ -34,7 +34,10 @@
 //! whose return type lists no condition element are skipped; a call result that is taken apart
 //! (`inner(..).rest`, a destructure-and-reassemble) is never a whole pass-through; "looks at" is
 //! syntactic — any second reference counts, and it need not be on every path; in-program checks
-//! (`assert tree_hash(puzzle) == CURRIED_HASH`) are not recognized as binding; a filter that lets
+//! (`assert tree_hash(puzzle) == CURRIED_HASH`) are not recognized as binding, and neither is a
+//! signature over a value that an `if` chooses (sign each of the values it chooses from); what's
+//! only passed on through a recursive call's arguments (an accumulator) is reported by
+//! `malleable_condition` alone; a filter that lets
 //! a reserved condition through is not detected; and intended pass-through wrappers with a curried
 //! inner puzzle warn until allowed.
 
@@ -68,6 +71,7 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
     // The same finding can arise once per entrypoint that shares a helper, at the same location
     // in the helper: report it once.
     let mut seen: HashSet<(String, usize, PassthroughSource, bool)> = HashSet::new();
+    let mut seen_budget: HashSet<(String, usize)> = HashSet::new();
     for (symbol, function) in functions {
         let flows = input.solution_flows(cx.db_mut(), symbol);
         for finding in &flows.passthrough {
@@ -89,13 +93,9 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
         if flows.budget_exceeded
             && let Some(srcloc) = cx.db().hir_srcloc(function.body).cloned()
         {
-            // Once per entrypoint, at the function body.
-            if seen.insert((
-                format!("{:?}", srcloc.source.kind),
-                srcloc.span.start,
-                PassthroughSource::Computed,
-                false,
-            ))
+            // Once per entrypoint, at the function body. It's kept apart from the findings, since a
+            // body can be a call that one of them is reported at.
+            if seen_budget.insert((format!("{:?}", srcloc.source.kind), srcloc.span.start))
                 && let Some(diagnostic) = cx.report(
                     Lint::PassthroughConditions,
                     srcloc,

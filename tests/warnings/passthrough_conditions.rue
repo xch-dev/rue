@@ -344,3 +344,109 @@ export fn allowed_statement(
 test fn test_case(conditions: List<Condition>) -> List<Condition> {
     conditions
 }
+
+// Reported: a solution struct that's returned whole holds the conditions.
+export fn whole_struct(out: Out) -> Out {
+    out
+}
+
+// Reported for both: a field of whichever one is chosen.
+export fn field_of_chosen(flag: Bool, a: Sol, b: Sol) -> List<Condition> {
+    let sol = if flag {
+        a
+    } else {
+        b
+    };
+    sol.conditions
+}
+
+// Reported: a field of what a helper returns on one of its paths.
+export fn field_of_helper(sol: Sol) -> List<Condition> {
+    sol_or_empty(sol).conditions
+}
+
+fn sol_or_empty(sol: Sol) -> Sol {
+    if sol.nonce > 3 {
+        return sol;
+    }
+    Sol { nonce: 1, conditions: nil }
+}
+
+// Reported for the conditions, but not for the state that's next to them.
+export fn destructured_branches(
+    flag: Bool,
+    state: Any,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    let (_, chosen) = if flag {
+        (state, conditions)
+    } else {
+        (state, nil as List<Condition>)
+    };
+    chosen
+}
+
+// Reported: the fields of an updated struct.
+export fn field_of_updated(conditions: List<Condition>) -> List<Condition> {
+    Out { ...Out { state: 1, conditions }, state: 2 }.conditions
+}
+
+// Reported: each item of a list that the solution's conditions are only a part of.
+export fn loop_over_spread(conditions: List<Condition>) -> List<Condition> {
+    for condition in [Remark { rest: nil }, ...conditions] { condition }
+}
+
+// Reported: the return type has another reading, but the conditions are still output.
+export fn conditions_or_pair(conditions: List<Condition>) -> List<Condition> | (Int, Bytes32) {
+    conditions
+}
+
+type Puzzle = fn(...solution: Any) -> List<Condition>;
+
+// Reported for the function from the solution, although what it returns is checked.
+export fn checked_chosen_puzzle(
+    #[curried] inner: Puzzle,
+    flag: Bool,
+    puzzle: Puzzle,
+    solution: Any,
+) -> List<Condition> {
+    let chosen = if flag {
+        puzzle
+    } else {
+        inner
+    };
+    let conditions = chosen(...solution);
+    for condition in conditions {
+        assert !(condition is CreateCoin);
+    }
+    conditions
+}
+
+// Not reported: the conditions are built on every path, and the amount is `malleable_condition`'s.
+export fn field_of_built(#[curried] ph: Bytes32, flag: Bool, amount: Int) -> List<Condition> {
+    let out = if flag {
+        Out { state: amount, conditions: [CreateCoin { puzzle_hash: ph, amount }] }
+    } else {
+        Out { state: 2, conditions: nil }
+    };
+    out.conditions
+}
+
+// Not reported: whichever is chosen, a signature covers it.
+export fn field_of_chosen_signed(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    a: Sol,
+    b: Sol,
+) -> List<Condition> {
+    let sol = if flag {
+        a
+    } else {
+        b
+    };
+    [
+        AggSigMe { public_key: pk, message: tree_hash(a) },
+        AggSigMe { public_key: pk, message: tree_hash(b.conditions) },
+        ...sol.conditions,
+    ]
+}
