@@ -161,63 +161,8 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
         return;
     }
 
-    let tests: HashSet<SymbolId> = cx.db().tests().map(|test| test.symbol).collect();
-
-    // The functions the solution's arguments bind to: every file's `main` (each file can be
-    // built on its own) and the main file's exports, with re-exports resolved to the declaration
-    // they name, so a function re-exported from another file is checked whatever file its body
-    // is in. Tests and external functions are excluded. An exported constant that names a
-    // function is built as that function (see `entrypoint()`), so it's followed to the function,
-    // through constant aliases.
-    let mut functions = Vec::new();
-    for &symbol in input.solution_entrypoints {
-        if tests.contains(&symbol) {
-            continue;
-        }
-        match cx.db().symbol(symbol) {
-            Symbol::Function(function) => {
-                if function.kind == FunctionKind::External {
-                    continue;
-                }
-                functions.push((symbol, function.clone()));
-            }
-            Symbol::Constant(constant) => {
-                let mut value = constant.value.hir;
-                let mut seen = HashSet::from([symbol]);
-                loop {
-                    if let Hir::Cast(inner) = cx.db().hir(value) {
-                        value = *inner;
-                    } else if let Hir::Reference(next) = cx.db().hir(value)
-                        && let Symbol::Constant(c) = cx.db().symbol(*next)
-                        && seen.insert(*next)
-                    {
-                        value = c.value.hir;
-                    } else {
-                        break;
-                    }
-                }
-                if let Hir::Reference(function) | Hir::Lambda(function) = cx.db().hir(value)
-                    && let Symbol::Function(f) = cx.db().symbol(*function)
-                    && f.kind != FunctionKind::External
-                    && !tests.contains(function)
-                {
-                    functions.push((*function, f.clone()));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let mut seen = HashSet::new();
-    functions.retain(|(symbol, _)| seen.insert(*symbol));
-
-    // Report in source order, so the diagnostics don't depend on hash iteration order
-    functions.sort_by_key(|(_, function)| {
-        cx.db()
-            .hir_srcloc(function.body)
-            .map(|srcloc| (format!("{:?}", srcloc.source.kind), srcloc.span.start))
-            .unwrap_or_default()
-    });
+    // The functions the solution's arguments bind to (see `solution_functions`).
+    let functions = super::solution::solution_functions(cx, input);
 
     for (symbol, function) in functions {
         check_function(cx, input, symbol, &function);

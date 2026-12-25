@@ -39,7 +39,7 @@
 use std::collections::HashSet;
 
 use rue_diagnostic::{Lint, Note};
-use rue_hir::{FunctionKind, Symbol, SymbolId, malleable_conditions};
+use rue_hir::malleable_conditions;
 
 use crate::{LintContext, LintInput};
 
@@ -50,70 +50,18 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
         return;
     }
 
-    let tests: HashSet<SymbolId> = cx.db().tests().map(|test| test.symbol).collect();
-
     // The functions the solution's arguments bind to, resolved the same way `unchecked_shape`
-    // resolves them: every file's `main` and the main file's exports, with re-exports resolved
-    // to the declaration they name, and an exported constant that names a function followed to
-    // it through casts and constant aliases. Tests and external functions are excluded.
-    let mut functions = Vec::new();
-    for &symbol in input.solution_entrypoints {
-        if tests.contains(&symbol) {
-            continue;
-        }
-        match cx.db().symbol(symbol) {
-            Symbol::Function(function) => {
-                if function.kind == FunctionKind::External {
-                    continue;
-                }
-                functions.push((symbol, function.clone()));
-            }
-            Symbol::Constant(constant) => {
-                let mut value = constant.value.hir;
-                let mut seen = HashSet::from([symbol]);
-                loop {
-                    if let rue_hir::Hir::Cast(inner) = cx.db().hir(value) {
-                        value = *inner;
-                    } else if let rue_hir::Hir::Reference(next) = cx.db().hir(value)
-                        && let Symbol::Constant(c) = cx.db().symbol(*next)
-                        && seen.insert(*next)
-                    {
-                        value = c.value.hir;
-                    } else {
-                        break;
-                    }
-                }
-                if let rue_hir::Hir::Reference(function) | rue_hir::Hir::Lambda(function) =
-                    cx.db().hir(value)
-                    && let Symbol::Function(f) = cx.db().symbol(*function)
-                    && f.kind != FunctionKind::External
-                    && !tests.contains(function)
-                {
-                    functions.push((*function, f.clone()));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let mut seen = HashSet::new();
-    functions.retain(|(symbol, _)| seen.insert(*symbol));
-
-    // Skip entrypoints where the lint is allowed: the analysis is the expensive part, and
-    // nothing it finds there would be reported.
-    functions.retain(|(_, function)| {
-        cx.db()
-            .hir_srcloc(function.body)
-            .is_none_or(|srcloc| cx.is_enabled_at(Lint::MalleableCondition, srcloc))
-    });
-
-    // Report in source order, so the diagnostics don't depend on hash iteration order
-    functions.sort_by_key(|(_, function)| {
-        cx.db()
-            .hir_srcloc(function.body)
-            .map(|srcloc| (format!("{:?}", srcloc.source.kind), srcloc.span.start))
-            .unwrap_or_default()
-    });
+    // resolves them (see `solution_functions`). Skip entrypoints where the lint is allowed: the
+    // analysis is the expensive part, and nothing it finds there would be reported.
+    let functions = super::solution::solution_functions(cx, input);
+    let functions: Vec<_> = functions
+        .into_iter()
+        .filter(|(_, function)| {
+            cx.db()
+                .hir_srcloc(function.body)
+                .is_none_or(|srcloc| cx.is_enabled_at(Lint::MalleableCondition, srcloc))
+        })
+        .collect();
 
     // The same finding can arise once per entrypoint that shares a helper, at the same location
     // in the helper: report it once. The source kind is part of the key — two files can share a
@@ -123,7 +71,7 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
     for (symbol, _) in functions {
         for finding in malleable_conditions(cx.db_mut(), symbol) {
             // A destructured parameter, such as `(a, b): (Int, Int)`, has no name of its own
-            let name = parameter_name(cx.db(), finding.parameter)
+            let name = super::solution::parameter_name(cx.db(), finding.parameter)
                 .unwrap_or_else(|| "(destructured parameter)".to_string());
             // Known limitation: two distinct destructured parameters that reach the same site by
             // the same path share the fallback name above, so they merge into one warning
@@ -183,12 +131,4 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
             }
         }
     }
-}
-
-/// The name of a parameter.
-fn parameter_name(db: &rue_hir::Database, parameter: SymbolId) -> Option<String> {
-    let Symbol::Parameter(symbol) = db.symbol(parameter) else {
-        return None;
-    };
-    symbol.name.as_ref().map(|name| name.text().to_string())
 }

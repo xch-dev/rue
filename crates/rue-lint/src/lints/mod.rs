@@ -22,6 +22,7 @@ mod prelude;
 mod recursion;
 mod returns;
 mod shadowing;
+mod solution;
 mod statements;
 mod struct_spreads;
 mod syntax;
