@@ -27,6 +27,7 @@ mod solution;
 mod statements;
 mod struct_spreads;
 mod syntax;
+mod unbound_announcement;
 mod unchecked_shape;
 mod unions;
 mod unreachable;
@@ -104,6 +105,10 @@ pub(crate) const INPUT_PASSES: &[InputPass] = &[
     InputPass {
         lints: passthrough_conditions::LINTS,
         run: passthrough_conditions::check,
+    },
+    InputPass {
+        lints: unbound_announcement::LINTS,
+        run: unbound_announcement::check,
     },
 ];
 

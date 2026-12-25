@@ -6,6 +6,9 @@ diagnostics:
 - Unused parameter `cat_maker` at partial_offer.dropped-my-coin-id.rue:23:16
 - Unused parameter `cat_maker_solution` at partial_offer.dropped-my-coin-id.rue:32:5
 - |-
+  The message that this `AssertPuzzleAnnouncement` expects is built from the solution alone (`receiver_puzzle_hash`, `proof.parent_coin_id` and `other_asset_amount`): nothing in it is `#[curried]`, pinned to this coin or covered by a trusted signature, so the same announcement also satisfies another spend that asserts it (replay), and whoever provides the solution picks which of the announcer's announcements counts at partial_offer.dropped-my-coin-id.rue:35:38
+    note: Put a value in the message that is pinned to this coin, such as the coin id that an `AssertMyCoinId` condition asserts, mark the parameters `#[curried]` if they are fixed when the coin is created, or allow `unbound_announcement` if the announcer vouches for this message for every spend that asserts it
+- |-
   `precisions.precision` comes from the solution and flows into the `amount` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds — for an amount, redirecting value to a coin they control at partial_offer.dropped-my-coin-id.rue:59:9
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
 - |-

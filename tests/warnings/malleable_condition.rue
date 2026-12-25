@@ -208,9 +208,9 @@ export fn not_pinned_through_helper(#[curried] ph: Bytes32, x: Int) -> List<Cond
     [AssertMyAmount { amount: ignores(x) }, CreateCoin { puzzle_hash: ph, amount: x }]
 }
 
-// Not reported: fields of the cross-spend communication conditions are deferred to the
-// `unbound_announcement` lint (roadmap 1.4) — whether they pin a value depends on other spends
-// in the bundle.
+// Not reported: malleable_condition does not report the fields of conditions that assert
+// something about another spend, and does not treat them as binding; unbound_announcement
+// reports this id, which is read from the solution.
 export fn deferred_assertion(#[curried] ph: Bytes32, id: Bytes32) -> List<Condition> {
     [AssertCoinAnnouncement { id }, CreateCoin { puzzle_hash: ph, amount: 1 }]
 }

@@ -84,6 +84,9 @@ diagnostics:
   `handle_pricing.solution.buy_time` comes from the solution and flows into the `seconds` field of an `AssertSecondsAbsolute` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at actions/xchandles/extend.rue:56:13
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
 - |-
+  The announcement that this `AssertPuzzleAnnouncement` expects is built from the solution alone (`OFFER_MOD_HASH`, `PAYOUT_PUZZLE_HASH`, `handle_pricing.puzzle` and 5 more): its id isn't bound to a coin id or puzzle hash that whoever provides the solution can't choose, so an announcement they make themselves satisfies it at actions/xchandles/extend.rue:72:13
+    note: Mark the parameters `#[curried]` if they are fixed when the coin is created (the marker only documents this; actually currying the values is what fixes them), build the coin id or puzzle hash from a `#[curried]` value or from one that an `AssertMy*` condition pins, or allow `unbound_announcement` if any coin may satisfy this assertion
+- |-
   Field `registered_time` of struct `PricingOutput` is never read at actions/xchandles/refund.rue:34:8
     note: If it's only needed for the layout of the struct, prefix its name with `_`
 - |-

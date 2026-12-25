@@ -10,3 +10,7 @@ tests:
   runtime_cost: 120841
   byte_cost: 13044000
   total_cost: 13164841
+diagnostics:
+- |-
+  The puzzle hash that this `AssertPuzzleAnnouncement` expects the announcement from is built from the solution alone (`singleton_mod_hash`, `launcher_id`, `launcher_puzzle_hash` and 1 more): nothing in it is `#[curried]`, pinned to this coin or covered by a trusted signature, so whoever provides the solution can point it at a coin of their own that makes the announcement, and the assertion checks nothing at p2_singleton.rue:27:9
+    note: Mark the parameters `#[curried]` if they are fixed when the coin is created (the marker only documents this; actually currying the values is what fixes them), build the coin id or puzzle hash from a `#[curried]` value or from one that an `AssertMy*` condition pins, or allow `unbound_announcement` if any coin may satisfy this assertion

@@ -54,5 +54,11 @@ tests:
   total_cost: 21315778
 diagnostics:
 - |-
+  The announcement that this `AssertPuzzleAnnouncement` expects is built from the solution alone (`singleton_struct`, `singleton_struct.launcher_id`, `singleton_struct.mod_hash` and 2 more): its id isn't bound to a coin id or puzzle hash that whoever provides the solution can't choose, so an announcement they make themselves satisfies it at nft_ownership_transfer_program_one_way_claim_with_royalties.rue:66:10
+    note: Mark the parameters `#[curried]` if they are fixed when the coin is created (the marker only documents this; actually currying the values is what fixes them), build the coin id or puzzle hash from a `#[curried]` value or from one that an `AssertMy*` condition pins, or allow `unbound_announcement` if any coin may satisfy this assertion
+- |-
+  The announcement that this `AssertPuzzleAnnouncement` expects is built from the solution alone (`singleton_struct.launcher_id`, `royalty_address`, `trade_price_percentage` and 2 more): its id isn't bound to a coin id or puzzle hash that whoever provides the solution can't choose, so an announcement they make themselves satisfies it at nft_ownership_transfer_program_one_way_claim_with_royalties.rue:92:9
+    note: Mark the parameters `#[curried]` if they are fixed when the coin is created (the marker only documents this; actually currying the values is what fixes them), build the coin id or puzzle hash from a `#[curried]` value or from one that an `AssertMy*` condition pins, or allow `unbound_announcement` if any coin may satisfy this assertion
+- |-
   `solution.trade_prices.rest` comes from the solution and is passed to a recursive call to a `for` loop, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at nft_ownership_transfer_program_one_way_claim_with_royalties.rue:93:24
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
