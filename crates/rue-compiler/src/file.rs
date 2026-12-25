@@ -12,7 +12,9 @@ use include_dir::{Dir, DirEntry, include_dir};
 use indexmap::{IndexMap, IndexSet, indexset};
 use rowan::{TextRange, TextSize};
 use rue_ast::{AstDocument, AstNode};
-use rue_diagnostic::{Diagnostic, DiagnosticKind, DiagnosticSeverity, Name, Source, SourceKind};
+use rue_diagnostic::{
+    Diagnostic, DiagnosticKind, DiagnosticSeverity, Name, Source, SourceKind, SrcLoc,
+};
 use rue_hir::{
     Declaration, DependencyGraph, Environment, Lowerer, MAX_LOWERING_DEPTH, ModuleDeclarations,
     ModuleSymbol, Namespace, Scope, ScopeId, Symbol, SymbolId, has_reachable_unresolved,
@@ -51,9 +53,14 @@ pub enum Error {
     UnresolvedCodegen,
 
     /// Code generation can't report diagnostics, since they've already been reported by then, so
-    /// this is an error that's already formatted as one.
-    #[error("{0}")]
-    LoweringTooDeep(String),
+    /// this carries a diagnostic along with its formatted message, so tools can read it
+    /// structurally (such as `--format json`).
+    #[error("{message}")]
+    LoweringTooDeep {
+        diagnostic: Box<Diagnostic>,
+        /// The diagnostic formatted as a message, for displaying as an error.
+        message: String,
+    },
 
     #[error("Debug metadata error: {0}")]
     DebugMetadata(#[from] EncodeError),
@@ -100,6 +107,19 @@ pub enum FileTree {
 }
 
 static STD_DIR: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/std");
+
+/// The source of a standard-library file, such as `std/tree_hash.rue`. The standard library is
+/// compiled into every compiler but isn't part of any project's tree, so its sources are read
+/// from here instead.
+pub fn std_source(kind: &SourceKind) -> Option<Source> {
+    let SourceKind::Std(path) = kind else {
+        return None;
+    };
+
+    let file = STD_DIR.get_file(path)?;
+    let text = String::from_utf8(file.contents().to_vec()).ok()?;
+    Some(Source::new(Arc::from(text), kind.clone()))
+}
 
 impl FileTree {
     pub fn empty(ctx: &mut Compiler) -> Result<Self, Error> {
@@ -556,6 +576,28 @@ impl FileTree {
         Ok(exports)
     }
 
+    /// Compiles one symbol to the program that computes its value — for example a constant whose
+    /// value `rue eval` prints — whether or not it's exported.
+    pub fn compile_symbol(
+        &self,
+        ctx: &mut Compiler,
+        allocator: &mut Allocator,
+        symbol: SymbolId,
+        base_path: &Path,
+    ) -> Result<CompiledExport, Error> {
+        let program = codegen(ctx, allocator, symbol, base_path.to_path_buf(), false)?;
+
+        Ok(CompiledExport {
+            name: ctx
+                .symbol(symbol)
+                .name()
+                .map_or_else(String::new, |name| name.text().to_string()),
+            symbol,
+            ptr: program.ptr,
+            debug_metadata: program.debug_metadata,
+        })
+    }
+
     pub fn tests(
         &self,
         ctx: &mut Compiler,
@@ -980,12 +1022,24 @@ fn codegen(
         // the symbol's name is the best place to point to
         let srcloc = srcloc.or_else(|| ctx.symbol(symbol).name()?.srcloc().cloned());
 
-        return Err(Error::LoweringTooDeep(match srcloc {
-            Some(srcloc) => {
-                Diagnostic::new(srcloc, kind, DiagnosticSeverity::Error).message(&base_path)
-            }
-            None => kind.to_string(),
-        }));
+        let (diagnostic, message) = if let Some(srcloc) = srcloc {
+            let diagnostic = Diagnostic::new(srcloc, kind, DiagnosticSeverity::Error);
+            let message = diagnostic.message(&base_path);
+            (diagnostic.clone(), message)
+        } else {
+            // No location means none of the HIR being lowered has one; point at the start of a
+            // placeholder source so the diagnostic is still structured
+            let source = Source::new(Arc::from(""), SourceKind::File("<generated>".to_string()));
+            let diagnostic =
+                Diagnostic::new(SrcLoc::new(source, 0..0), kind, DiagnosticSeverity::Error);
+            let message = diagnostic.message(&base_path);
+            (diagnostic.clone(), message)
+        };
+
+        return Err(Error::LoweringTooDeep {
+            diagnostic: Box::new(diagnostic),
+            message,
+        });
     }
 
     let debug_info = lowerer.take_debug_info();

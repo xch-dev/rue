@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use log::debug;
 use rue_ast::{AstNode, AstPathExpr, AstStructInitializerExpr, AstStructInitializerSpread};
-use rue_diagnostic::{DiagnosticKind, SrcLoc};
+use rue_diagnostic::{DiagnosticKind, MAX_CANDIDATES, SrcLoc, closest_matches};
 use rue_hir::{
     Block, FieldAccess, FieldKind, Hir, Statement, StructField, StructInitializer, StructTail,
     SymbolPath, TypePath, Value,
@@ -13,7 +13,7 @@ use rue_types::{Atom, AtomRestriction, Struct, Type, TypeId};
 use crate::{
     BoundValue, Compiler, CompletionContext, Field, FieldResult, PathKind, PathResult,
     PendingDefault, SyntaxField, SyntaxItemKind, alloc_field_access, bind_unless_path,
-    check_symbol_value, compile_expr, compile_field, compile_path,
+    check_symbol_value, compile_expr, compile_field, compile_path, field_name_candidates,
 };
 
 /// Says which struct an initializer's path is missing the generic arguments of, and how to write
@@ -134,6 +134,12 @@ pub fn compile_struct_initializer_expr(
     let base = compile_spreads(ctx, expr, &struct_type);
 
     let mut fields = HashMap::new();
+    // Every field written in the initializer, so that an unknown one isn't suggested a field that's
+    // already written, earlier or later
+    let written_fields: Vec<String> = expr
+        .fields()
+        .filter_map(|field| field.name().map(|name| name.text().to_string()))
+        .collect();
 
     for field in expr.fields() {
         let value = if let Some(expr) = field.expr() {
@@ -215,10 +221,18 @@ pub fn compile_struct_initializer_expr(
             }
         } else {
             let type_name = written.clone().unwrap_or_else(|| ctx.type_name(ty));
+            let candidates = closest_matches(
+                name.text(),
+                field_name_candidates(ctx, ty)
+                    .into_iter()
+                    .filter(|field| !written_fields.contains(field)),
+                MAX_CANDIDATES,
+            );
             ctx.diagnostic(
                 &name,
                 DiagnosticKind::UnknownField(name.text().to_string(), type_name),
-            );
+            )
+            .candidates = candidates;
             continue;
         }
 

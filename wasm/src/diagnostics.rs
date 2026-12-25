@@ -76,19 +76,22 @@ pub(crate) fn convert_diagnostics(
                 )
             };
 
-            let notes = diagnostic
-                .notes
-                .iter()
-                .map(|note| match &note.srcloc {
-                    Some(srcloc) if is_in(source, srcloc) => {
-                        format!("{} ({})", note.message, srcloc.start())
-                    }
-                    Some(srcloc) => {
-                        format!("{} ({})", note.message, srcloc.display(".".as_ref()))
-                    }
-                    None => note.message.clone(),
-                })
-                .collect();
+            let mut notes = Vec::new();
+
+            // What a misspelled name might have meant, like the command line's note
+            if let Some(candidates) = diagnostic.candidates_note() {
+                notes.push(candidates);
+            }
+
+            notes.extend(diagnostic.notes.iter().map(|note| match &note.srcloc {
+                Some(srcloc) if is_in(source, srcloc) => {
+                    format!("{} ({})", note.message, srcloc.start())
+                }
+                Some(srcloc) => {
+                    format!("{} ({})", note.message, srcloc.display(".".as_ref()))
+                }
+                None => note.message.clone(),
+            }));
 
             // Suggestions that change other sources can't be applied in the playground
             let suggestions = diagnostic
@@ -198,6 +201,8 @@ mod tests {
             Applicability::MaybeIncorrect,
         ));
 
+        diagnostic.candidates = vec!["amount".to_string()];
+
         let [converted] = convert_diagnostics(&main, &[diagnostic])
             .try_into()
             .unwrap();
@@ -211,7 +216,11 @@ mod tests {
         );
         assert_eq!(
             converted.notes,
-            ["In std (std/prelude.rue:1:1)", "In main (1:4)"]
+            [
+                "did you mean `amount`?",
+                "In std (std/prelude.rue:1:1)",
+                "In main (1:4)"
+            ]
         );
 
         let [suggestion] = converted.suggestions.try_into().unwrap();

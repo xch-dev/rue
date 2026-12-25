@@ -1,0 +1,43 @@
+diagnostics:
+- Cannot subpath non-module symbol `Point` at candidates.rue:5:8
+- Cannot reference private symbol `_secret` in module `hidden` at candidates.rue:6:16
+- |-
+  Undeclared symbol `pointz` at candidates.rue:7:8
+    note: did you mean one of `Pointy`, `pointy`?
+- |-
+  Unresolved import `origim` at candidates.rue:8:24
+    note: did you mean `origin`?
+- |-
+  Undeclared symbol `shaps` at candidates.rue:9:8
+    note: did you mean one of `Shape`, `shapes`?
+- Unknown field `z` on type `Point` at candidates.rue:57:45
+- |-
+  Unknown field `xs` on type `Point` at candidates.rue:58:19
+    note: did you mean `x`?
+- Unknown field `_ys` on type `Point` at candidates.rue:59:14
+- Unknown field `xs` on type `Point` at candidates.rue:62:33
+- Unknown field `xq` on type `Point` at candidates.rue:63:11
+- |-
+  Undeclared symbol `distnce` at candidates.rue:65:21
+    note: did you mean `distance`?
+- |-
+  Undeclared type `Poin` at candidates.rue:66:13
+    note: did you mean `Point`?
+- |-
+  Undeclared type `shaps` at candidates.rue:68:13
+    note: did you mean one of `Shape`, `shapes`?
+- |-
+  Unknown field `lenght` on type `"hello"` at candidates.rue:74:15
+    note: did you mean `length`?
+- |-
+  Unknown field `frist` on type `(1, 2)` at candidates.rue:76:18
+    note: did you mean `first`?
+- "Struct `Shape::Circle` is missing required fields: radius at candidates.rue:77:18"
+- |-
+  Unknown field `radus` on type `Shape::Circle` at candidates.rue:77:34
+    note: did you mean `radius`?
+- |-
+  Unknown field `radus` on type `Shape::Circle` at candidates.rue:78:20
+    note: did you mean `radius`?
+- Unknown field `discriminan` on type `Shape::Circle` at candidates.rue:79:24
+- Unknown field `frist` on type `Bytes32 | nil` at candidates.rue:82:16

@@ -248,6 +248,7 @@ impl Iterator for Lexer<'_> {
             ':' => TokenKind::Colon,
             ';' => TokenKind::Semicolon,
             '#' => TokenKind::Pound,
+            '?' => TokenKind::Question,
             _ => TokenKind::Unknown,
         };
 

@@ -1,0 +1,100 @@
+// Tests where the candidates for a missing name are looked for: a module's exports through a path,
+// not its private items or what's visible inside it; only modules for a segment with a path after
+// it; what `super` names; and no more than 8 names.
+
+import many::nnn;
+import tools::helpr;
+import tools::nested::deepr;
+
+mod many {
+    export const NN0: Int = 0;
+    export const NN1: Int = 1;
+    export const NN2: Int = 2;
+    export const NN3: Int = 3;
+    export const NN4: Int = 4;
+    export const NN5: Int = 5;
+    export const NN6: Int = 6;
+    export const NN7: Int = 7;
+    export const NN8: Int = 8;
+    export const NN9: Int = 9;
+}
+
+mod tools {
+    import super::top_levl;
+    import super::toolz::shown;
+
+    export mod nested {
+        import super::super::top_levl;
+
+        export fn deeper() -> Int {
+            super::helpr() + super::super::top_levle() + super::super::tols::shown()
+        }
+    }
+
+    fn helper() -> Int {
+        1
+    }
+
+    export fn helped() -> Int {
+        helper()
+    }
+
+    export fn shown() -> Int {
+        2
+    }
+}
+
+struct Wide {
+    aa0: Int,
+    aa1: Int,
+    aa2: Int,
+    aa3: Int,
+    aa4: Int,
+    aa5: Int,
+    aa6: Int,
+    aa7: Int,
+    aa8: Int,
+    aa9: Int,
+}
+
+struct Toolz {
+    value: Int,
+}
+
+struct Boxed<T> {
+    value: T,
+}
+
+fn top_level() -> Int {
+    3
+}
+
+fn toolx() -> Int {
+    4
+}
+
+fn main(wide: Wide, boxed: Boxed<Int> | Boxed<Bytes>) -> Int {
+    // Through a module, a private item isn't suggested, and neither is what's visible inside it
+    let a = tools::helpr();
+    let b = tools::top_levl();
+    // Only a module can have a path after it, so the function and struct aren't suggested
+    let c = toolz::shown();
+    let _d: toolz::Shown = 1;
+    // No more than 8 names, the closest first
+    let e = wide.aaa;
+    let _f = Wide { aa0: 1, aaa: 2 };
+    let { aa9: _g, aaa: _h } = wide;
+    let _i = many::NNN;
+    // A union of copies of one struct lists each field once
+    let _j = boxed.valeu;
+    let _t = Toolz { value: 1 };
+    a
+        + b
+        + c
+        + e
+        + tools::helped()
+        + tools::shown()
+        + tools::nested::deeper()
+        + top_level()
+        + toolx()
+}
