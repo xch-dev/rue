@@ -52,13 +52,13 @@
 //!
 //! Fields of the cross-spend communication conditions — `AssertCoinAnnouncement`,
 //! `AssertPuzzleAnnouncement`, `AssertConcurrentSpend`, `AssertConcurrentPuzzle` and
-//! `ReceiveMessage` — are neither reported nor treated as binding: whether they pin a value
-//! depends on other spends in the bundle, which a single-puzzle analysis can't see, and the
-//! attacks through them (an announcement asserted without binding it to a coin id or puzzle
-//! hash) are the `unbound_announcement` lint's scope (roadmap 1.4). This is a known false
-//! negative, not a claim that those fields are harmless. Time and height assertions
-//! (`AssertSecondsRelative` and friends) ARE reported: a solution-chosen delay weakens the
-//! guard outright.
+//! `ReceiveMessage` — are neither reported nor treated as binding by the malleable findings:
+//! whether they pin a value depends on other spends in the bundle, which a single-puzzle
+//! analysis can't see. The first argument of opcodes 61, 63, 64 and 65 is examined by the
+//! `unbound_announcement` lint instead (see "Assertions about other spends" below);
+//! `ReceiveMessage` remains a known false negative, not a claim that its fields are harmless.
+//! Time and height assertions (`AssertSecondsRelative` and friends) ARE reported: a
+//! solution-chosen delay weakens the guard outright.
 //!
 //! ## Conditions passed through
 //!
@@ -136,6 +136,38 @@
 //! there, so that's reported by neither. A tuple that's written as a list, with a struct or a tuple in
 //! it that holds the conditions (`[Out { .. }, 2]`), warns on fully signed code, and `[(1,
 //! conditions)]` where the type can be a list is read as one, whose conditions are a Remark's memo.
+//!
+//! ## Assertions about other spends
+//!
+//! An announcement's id is `sha256(announcer + message)`, where the announcer is the spending
+//! coin's id (`AssertCoinAnnouncement`) or puzzle hash (`AssertPuzzleAnnouncement`). Announcements
+//! are shared by every spend in the block, so an assertion says exactly as much as its id does.
+//! The id has two parts: the **announcer** (who made the announcement — if the solution chooses
+//! it, the assertion can be pointed at a coin of the spender's own) and the **message** (what was
+//! announced — if the solution chooses it, nothing ties the announcement to this coin, so the
+//! same one also satisfies another spend that asserts it). `AssertConcurrentSpend` and
+//! `AssertConcurrentPuzzle` assert that another coin is spent alongside this one; their single
+//! argument is that coin's id or puzzle hash, judged by the same rule as the announcer.
+//!
+//! A part is **built from the solution alone** — and reported by the `unbound_announcement` lint —
+//! when it holds free solution data (from an unmarked entrypoint parameter) and neither a value
+//! pinned to this coin or covered by a trusted signature (the same must-sets `malleable_condition`
+//! reads, via `bound_at`) nor a value that derives from a `#[curried]` parameter. The walk records
+//! every condition field's value in `asserted`; `unbound_announcements` then splits the first
+//! argument of opcodes 61 and 63 at the visible `sha256` — the first concatenation leaf is the
+//! announcer, the rest the message — looking through bindings, casts, visible helpers and
+//! `sha256_inline`, and judges each part from its leaves' taint and curried flags. An id that is
+//! not a visible hash is judged as a whole.
+//!
+//! Known limits, on top of the general ones below: an id with no solution data is never reported;
+//! one anchor binds the whole part; an id chosen by an `if` or read back out of a struct field is
+//! judged as a whole; the first operand is taken as the announcer without a length check; a
+//! curried function vouches for its result; `ReceiveMessage` and the creating side are not
+//! examined; only struct initializers of a condition variant are examined; a trusted announcer
+//! vouching for a solution value is reported (fail-closed); unmarked puzzles warn on nearly every
+//! assertion; in-program checks do not bind; a pin that a loop or recursion reaches on another
+//! path does not bind uses in the body; a helper reached with several arguments is judged per
+//! call; curried values captured by a fold's state are not carried.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -367,9 +399,11 @@ const TAINT_CAP: usize = 256;
 const COLLECT_NODE_CAP: usize = 4096;
 
 /// The opcodes of the cross-spend communication conditions whose fields are neither reported nor
-/// treated as binding (see the module docs): `AssertCoinAnnouncement`, `AssertPuzzleAnnouncement`,
-/// `AssertConcurrentSpend`, `AssertConcurrentPuzzle` and `ReceiveMessage`. Deferred to the
-/// `unbound_announcement` lint (roadmap 1.4). See `std/conditions/types.rue`.
+/// treated as binding by the malleable findings (see the module docs): `AssertCoinAnnouncement`,
+/// `AssertPuzzleAnnouncement`, `AssertConcurrentSpend`, `AssertConcurrentPuzzle` and
+/// `ReceiveMessage`. The first argument of the first four is examined by the `unbound_announcement`
+/// lint (see `ANNOUNCEMENT_ASSERTIONS` and `CONCURRENT_ASSERTIONS`); `ReceiveMessage` is not
+/// examined by any lint. See `std/conditions/types.rue`.
 const DEFERRED_OPCODES: &[i64] = &[61, 63, 64, 65, 67];
 
 /// The opcodes of the conditions that assert an announcement: `AssertCoinAnnouncement` and

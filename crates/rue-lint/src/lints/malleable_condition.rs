@@ -27,8 +27,12 @@
 //! lint, not here; recursive calls are cut where the function is already being walked, and the
 //! arguments' solution data is reported as reaching the output through an unexamined recursive
 //! call; values from calls the analysis can't see into are reported as unknown rather than
-//! treated as clean; fields of assertion conditions other than `AssertMy*` are reported like any
-//! other field, though changing them usually fails the spend rather than redirecting value; a
+//! treated as clean; time and height assertions (`AssertSecondsRelative` and friends) are
+//! reported like any other field, though changing them usually fails the spend rather than
+//! redirecting value; assertions about other spends (`AssertCoinAnnouncement`,
+//! `AssertPuzzleAnnouncement`, `AssertConcurrentSpend`, `AssertConcurrentPuzzle`,
+//! `ReceiveMessage`) are neither reported nor treated as binding here — the
+//! `unbound_announcement` lint examines the first four; a
 //! struct spread in a condition initializer is reported as the field `(spread)`; a finding
 //! inside a standard-library body is reported at the user code that reached it; the same finding
 //! arising once per entrypoint that shares a helper is reported once; a compiler-generated

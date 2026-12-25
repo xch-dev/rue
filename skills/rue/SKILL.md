@@ -129,6 +129,10 @@ fn main() -> Any {
   them — sign solution conditions with an `AggSig*` over their `tree_hash`, and check or rebuild
   an inner puzzle's conditions (a `for` loop over the list) before returning them. The
   `malleable_condition` and `passthrough_conditions` lints flag both.
+- **An announcement is seen by every spend in the block.** An assertion means only what its id
+  says: compute the announcer from a `#[curried]` value, and put this coin's pinned id in the
+  message — otherwise whoever provides the solution can satisfy the assertion with an announcement
+  of their own, or replay one made for another spend. The `unbound_announcement` lint flags this.
 - **Declared types on solution values are not checked at run time.** A `main(solution: MyType)`
   trusts the caller, and a guard that only repeats the declared type (`assert amount is Int` on
   an `Int`) compiles to nothing — the declaration is trusted. Make the check real by casting
