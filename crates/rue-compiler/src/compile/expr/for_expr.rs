@@ -12,7 +12,7 @@ use super::call_inference::{list_of, pair_parts, references_call_generics};
 use super::list::{list_item_types, union_of};
 use crate::{
     BlockKind, Compiler, CompletionContext, SyntaxItemKind, compile_block, compile_expr,
-    compile_type, create_binding,
+    compile_type, condition_hole_expected, create_binding,
 };
 
 /// The result of a fold for the rest of the list.
@@ -282,7 +282,7 @@ pub fn compile_for_expr(
 
     let filter = expr.filter().map(|filter| {
         if let Some(condition) = filter.condition() {
-            let value = compile_expr(ctx, &condition, None);
+            let value = compile_expr(ctx, &condition, condition_hole_expected(&condition, ctx));
             ctx.check_condition(condition.syntax(), value.ty);
             value
         } else {

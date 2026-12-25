@@ -1,0 +1,3 @@
+fn main(public_key: PublicKey, conditions: List<Condition>) -> List<Condition> {
+    [...conditions]
+}

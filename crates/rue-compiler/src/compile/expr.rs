@@ -8,6 +8,7 @@ mod for_expr;
 mod function_call;
 mod group;
 mod guard;
+mod hole;
 mod if_expr;
 mod index;
 mod lambda;
@@ -28,6 +29,7 @@ pub use for_expr::*;
 pub use function_call::*;
 pub use group::*;
 pub use guard::*;
+pub use hole::*;
 pub use if_expr::*;
 pub use index::*;
 pub use lambda::*;
@@ -55,6 +57,7 @@ pub fn compile_expr(ctx: &mut Compiler, expr: &AstExpr, expected_type: Option<Ty
         AstExpr::PathExpr(expr) => compile_path_expr(ctx, expr),
         AstExpr::StructInitializerExpr(expr) => compile_struct_initializer_expr(ctx, expr),
         AstExpr::LiteralExpr(expr) => compile_literal_expr(ctx, expr),
+        AstExpr::HoleExpr(expr) => compile_hole_expr(ctx, expr, expected_type),
         AstExpr::ConstExpr(expr) => compile_const_expr(ctx, expr, expected_type),
         AstExpr::GroupExpr(expr) => compile_group_expr(ctx, expr, expected_type),
         AstExpr::PairExpr(expr) => compile_pair_expr(ctx, expr, expected_type),

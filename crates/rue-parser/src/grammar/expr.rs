@@ -128,6 +128,10 @@ fn expr_with_inner(p: &mut Parser, checkpoint: Checkpoint, options: ExprOptions)
         p.start(SyntaxKind::LiteralExpr);
         p.expect(kind);
         p.finish();
+    } else if p.at_quiet(T![?]) {
+        p.start(SyntaxKind::HoleExpr);
+        p.expect(T![?]);
+        p.finish();
     } else if !options.inline && p.at_quiet(T![const]) && p.lookahead(1) != SyntaxKind::Ident {
         p.start_at(checkpoint, SyntaxKind::ConstExpr);
         p.expect(T![const]);
@@ -651,6 +655,35 @@ mod tests {
     use crate::grammar::tests::check;
 
     use super::*;
+
+    #[test]
+    fn test_hole_expr() {
+        check(
+            expr,
+            "?",
+            expect![[r#"
+                HoleExpr@0..1
+                  Question@0..1 "?"
+            "#]],
+            expect![],
+        );
+
+        check(
+            expr,
+            "? + 1",
+            expect![[r#"
+                BinaryExpr@0..5
+                  HoleExpr@0..1
+                    Question@0..1 "?"
+                  Whitespace@1..2 " "
+                  Plus@2..3 "+"
+                  Whitespace@3..4 " "
+                  LiteralExpr@4..5
+                    Integer@4..5 "1"
+            "#]],
+            expect![],
+        );
+    }
 
     #[test]
     fn test_literal_expr() {
