@@ -66,6 +66,7 @@
 
 mod evaluation;
 mod may_fail;
+mod solution_taint;
 
 use std::{
     cell::RefCell,
@@ -80,6 +81,7 @@ use crate::{
 
 pub(crate) use evaluation::*;
 pub(crate) use may_fail::*;
+pub use solution_taint::*;
 
 /// What the checks need to know about how the HIR is lowered.
 pub(crate) trait AnalysisContext {

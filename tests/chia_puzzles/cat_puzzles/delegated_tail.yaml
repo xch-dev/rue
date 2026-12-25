@@ -17,3 +17,31 @@ tests:
   runtime_cost: 79651
   byte_cost: 9504000
   total_cost: 9583651
+diagnostics:
+- |-
+  `public_key` comes from the solution and flows into the `public_key` field of an `AggSigUnsafe` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at delegated_tail.rue:59:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `solution.delegated_puzzle` comes from the solution and flows into the `message` field of an `AggSigUnsafe` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at delegated_tail.rue:59:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `truths` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at delegated_tail.rue:60:12
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `parent_is_cat` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at delegated_tail.rue:60:12
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `lineage_proof` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at delegated_tail.rue:60:12
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `delta` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at delegated_tail.rue:60:12
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `inner_conditions` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at delegated_tail.rue:60:12
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `solution.delegated_puzzle` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at delegated_tail.rue:60:12
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `solution.delegated_puzzle` comes from the solution and the conditions it returns are output as they are; no trusted signature covers `solution.delegated_puzzle` and no assertion pins it to the coin, so whoever provides the solution chooses the puzzle that runs and every condition it returns at delegated_tail.rue:60:12
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding its `tree_hash` to the `message` of an `AggSig*` condition whose key is curried, or allow `passthrough_conditions` if anyone may choose these conditions

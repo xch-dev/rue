@@ -7,6 +7,9 @@ diagnostics:
   This `if` statement only raises, so it can be written as an `assert` at manual_assert.rue:6:5
     help: Replace it with an `assert`
 - |-
+  `value` comes from the solution and is declared `Int | nil`, which nothing checks at run time; compared against nil where only the comparison's truthiness is observed, it's compiled to a truthiness test that a pair passes, so a malformed value is silently treated as non-nil instead of failing the spend at manual_assert.rue:6:8
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), guard its shape first with a check that fails on pairs, such as `assert (value as Any) is Int | nil`, or allow `unchecked_shape` if the declared type is an accepted assumption
+- |-
   This `if` statement only raises, so it can be written as an `assert` at manual_assert.rue:10:5
     help: Replace it with an `assert`
 - |-

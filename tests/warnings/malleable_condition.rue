@@ -1,0 +1,1903 @@
+#![warn(malleable_condition)]
+
+// Cases that are reported are marked "reported"; the snapshot records each warning. Solution
+// data is bound when changing it would fail the spend on every path: a signature covers it (the
+// value itself, or a structural projection or `tree_hash` of it, feeds the `message` of an
+// `AggSig*` condition whose key carries no solution data), or an assertion pins it to the coin
+// (it feeds a field of an `AssertMy*` condition, structurally). Bound data is bound everywhere
+// it appears, matched by path, and bindings are intersected across sibling branches.
+
+struct Payout {
+    puzzle_hash: Bytes32,
+    share: Int,
+}
+
+// Not an enum, so a struct returned in a list is not a condition and nothing is reported,
+// even though solution data flows into its fields.
+struct NotACondition {
+    amount: Int,
+}
+
+fn helper(share: Int, total: Int) -> Int {
+    share * total
+}
+
+// The roadmap's example: the signature covers the puzzle hash but not the amount, so a relayer
+// can change how much goes to the new coin.
+fn main(
+    #[curried] fixed: Bytes32,
+    #[curried] public_key: PublicKey,
+    puzzle_hash: Bytes32,
+    amount: Int,
+    my_amount: Int,
+    total_shares: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key, message: puzzle_hash },
+        // Not reported: `puzzle_hash` feeds the message under a trusted key, so the signature
+        // covers it — and the same value in CreateCoin's puzzle_hash below, since bound data is
+        // bound everywhere it appears.
+        CreateCoin { puzzle_hash, amount: 0 },
+        // Reported: `amount` is unsigned solution data; a relayer can redirect it to a coin
+        // they control.
+        CreateCoin { puzzle_hash: fixed, amount },
+        // Not reported: `fixed` is marked `#[curried]`, so it isn't solution data.
+        CreateCoin { puzzle_hash: fixed, amount: 0 },
+        // Not reported: `my_amount` is pinned to the coin by AssertMyAmount below, and bound
+        // data is bound everywhere it appears.
+        CreateCoin { puzzle_hash: fixed, amount: my_amount },
+        AssertMyAmount { amount: my_amount },
+        // Reported: `total_shares` reaches the amount field through a helper call.
+        CreateCoin { puzzle_hash: fixed, amount: helper(1, total_shares) },
+    ]
+}
+
+// Reported: with a solution-chosen key the signature binds nothing — the relayer substitutes
+// their own key, changes the message, and re-signs — so `public_key`, the message, and the
+// puzzle hash in CreateCoin are all malleable.
+export fn untrusted_key(
+    #[curried] ph: Bytes32,
+    public_key: PublicKey,
+    puzzle_hash: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key, message: puzzle_hash },
+        CreateCoin { puzzle_hash, amount },
+        CreateCoin { puzzle_hash: ph, amount: 0 },
+    ]
+}
+
+// Reported: `payouts.first.puzzle_hash` reaches the puzzle_hash field, and
+// `payouts.first.share` and `total_shares` reach the amount field through a helper call.
+export fn payout_cases(
+    #[curried] public_key: PublicKey,
+    payouts: List<Payout>,
+    total_shares: Int,
+) -> List<Condition> {
+    if payouts is nil {
+        return [AggSigMe { public_key, message: sha256("empty") }];
+    }
+
+    [CreateCoin {
+        puzzle_hash: payouts.first.puzzle_hash,
+        amount: helper(payouts.first.share, total_shares),
+    }]
+}
+
+// Not reported: a signed whole binds uses at paths under it. `tree_hash(payouts)` feeds the
+// message under a trusted key, so the signature covers `payouts`, and changing
+// `payouts.first.share` would change the signed hash.
+export fn signed_list(#[curried] public_key: PublicKey, payouts: List<Payout>) -> List<Condition> {
+    if payouts is nil {
+        return nil;
+    }
+
+    [
+        AggSigMe { public_key, message: tree_hash(payouts) },
+        CreateCoin { puzzle_hash: payouts.first.puzzle_hash, amount: payouts.first.share },
+    ]
+}
+
+// Reported: signing a deeper path doesn't bind a sibling. Only `payouts.first.puzzle_hash`
+// feeds the message (and the same path in CreateCoin is bound), so `payouts.first.share` is
+// still malleable.
+export fn signed_field(#[curried] public_key: PublicKey, payouts: List<Payout>) -> List<Condition> {
+    if payouts is nil {
+        return nil;
+    }
+
+    [
+        AggSigMe { public_key, message: payouts.first.puzzle_hash },
+        CreateCoin { puzzle_hash: payouts.first.puzzle_hash, amount: payouts.first.share },
+    ]
+}
+
+// Reported: the message is `a + b`, a concatenation — the inputs can change while the signed
+// bytes stay the same, so the signature binds neither, and `a` in the Remark is malleable.
+export fn signed_sum(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    a: Bytes,
+    b: Bytes,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key, message: a + b },
+        CreateCoin { puzzle_hash: ph, amount: 1 },
+        Remark { rest: a },
+    ]
+}
+
+// Not reported: `tree_hash(x)` is a structural hash, so the signature binds `x`, here and in
+// the Remark.
+export fn signed_tree_hash(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    x: Bytes32,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key, message: tree_hash(x) },
+        CreateCoin { puzzle_hash: ph, amount: 1 },
+        Remark { rest: x },
+    ]
+}
+
+// Reported: `AggSigUnsafe` commits to no coin data, so its signatures replay across coins and
+// it binds nothing, even under a trusted key.
+export fn unsafe_sig(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    x: Bytes,
+) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key, message: x },
+        CreateCoin { puzzle_hash: ph, amount: 1 },
+        Remark { rest: x },
+    ]
+}
+
+// Reported once: the then-branch signs `x`, so its own Remark is bound, but on the else path
+// `x` reaches the Remark unsigned — a binding must hold on every path.
+export fn signed_in_one_branch(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    x: Bytes32,
+    flag: Bool,
+) -> List<Condition> {
+    if flag {
+        [AggSigMe { public_key, message: x }, Remark { rest: x }]
+    } else {
+        [CreateCoin { puzzle_hash: ph, amount: 1 }, Remark { rest: x }]
+    }
+}
+
+// Not reported: both branches sign `x`, so every path binds it, including the straight-line
+// Remark after the if.
+export fn signed_in_both_branches(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    x: Bytes32,
+    flag: Bool,
+) -> List<Condition> {
+    let sigs = if flag {
+        [AggSigMe { public_key, message: x }]
+    } else {
+        [AggSigMe { public_key, message: x }]
+    };
+    [CreateCoin { puzzle_hash: ph, amount: 1 }, ...sigs, Remark { rest: x }]
+}
+
+fn doubles(x: Int) -> Int {
+    x * 2
+}
+
+fn ignores(_x: Int) -> Int {
+    5
+}
+
+// Reported: `doubles(x)` is arithmetic, so the assertion pins the derived value, not `x` —
+// the analysis doesn't recognize injectivity, and `x` in the CreateCoin is reported
+// (conservative). Only a structural flow pins.
+export fn pinned_through_helper(#[curried] ph: Bytes32, x: Int) -> List<Condition> {
+    [AssertMyAmount { amount: doubles(x) }, CreateCoin { puzzle_hash: ph, amount: x }]
+}
+
+// Reported: `ignores(x)` doesn't depend on `x`, so the assertion pins nothing about `x`, and
+// `x` flowing into CreateCoin's amount is malleable.
+export fn not_pinned_through_helper(#[curried] ph: Bytes32, x: Int) -> List<Condition> {
+    [AssertMyAmount { amount: ignores(x) }, CreateCoin { puzzle_hash: ph, amount: x }]
+}
+
+// Not reported: fields of the cross-spend communication conditions are deferred to the
+// `unbound_announcement` lint (roadmap 1.4) — whether they pin a value depends on other spends
+// in the bundle.
+export fn deferred_assertion(#[curried] ph: Bytes32, id: Bytes32) -> List<Condition> {
+    [AssertCoinAnnouncement { id }, CreateCoin { puzzle_hash: ph, amount: 1 }]
+}
+
+// Reported: a solution-chosen delay weakens the time lock outright — the relayer sets it to
+// zero and the guard is gone.
+export fn time_lock(#[curried] ph: Bytes32, delay: Int) -> List<Condition> {
+    [AssertSecondsRelative { seconds: delay }, CreateCoin { puzzle_hash: ph, amount: 1 }]
+}
+
+// Not reported: the return type lists a plain struct, not an enum, so its fields aren't
+// condition fields.
+export fn not_conditions(amount: Int) -> List<NotACondition> {
+    [NotACondition { amount }]
+}
+
+// Not reported: tests aren't entrypoints, so their parameters aren't solution data.
+test fn test_case(amount: Int) -> List<Condition> {
+    [CreateCoin { puzzle_hash: sha256("x"), amount }]
+}
+
+// --- Adversarial retest cases (review 28): each was silent or wrong before the fixes ---
+
+// Reported: the signature is in the returning branch and the CreateCoin after it, so the
+// flag=false path outputs the amount unsigned. An early `return` splits the paths.
+export fn early_return_sig(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    x: Int,
+    flag: Bool,
+) -> List<Condition> {
+    if flag {
+        return [AggSigMe { public_key: pk, message: x as Bytes }];
+    }
+    [CreateCoin { puzzle_hash: ph, amount: x }]
+}
+
+// Reported: the mirror — the CreateCoin is in the returning branch, so the flag=true path
+// outputs the amount unsigned.
+export fn early_return_use(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    x: Int,
+    flag: Bool,
+) -> List<Condition> {
+    if flag {
+        return [CreateCoin { puzzle_hash: ph, amount: x }];
+    }
+    [AggSigMe { public_key: pk, message: x as Bytes }]
+}
+
+// Not reported: the signature is before the early return, on every path that outputs the
+// CreateCoin.
+export fn early_return_bound(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    x: Int,
+    flag: Bool,
+) -> List<Condition> {
+    let sigs = [AggSigMe { public_key: pk, message: x as Bytes }];
+    if flag {
+        return nil;
+    }
+    [CreateCoin { puzzle_hash: ph, amount: x }, ...sigs]
+}
+
+fn clamp(x: Int) -> Int {
+    if x > 10 {
+        return x;
+    }
+    10
+}
+
+// Reported: a `return` inside an `if` is a conditional exit, so `clamp(x)` derives from `x`
+// non-structurally and the amount is malleable.
+export fn clamped_amount(#[curried] ph: Bytes32, x: Int) -> List<Condition> {
+    [CreateCoin { puzzle_hash: ph, amount: clamp(x) }]
+}
+
+fn pick_key(c: Bool, attacker: PublicKey, trusted: PublicKey) -> PublicKey {
+    if c {
+        return attacker;
+    }
+    trusted
+}
+
+// Reported: a key chosen inside an `if` may be the attacker's, so the signature binds nothing —
+// both the key and the message are malleable.
+export fn if_key(
+    #[curried] ph: Bytes32,
+    #[curried] trusted: PublicKey,
+    c: Bool,
+    attacker: PublicKey,
+    x: Bytes,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: pick_key(c, attacker, trusted), message: x },
+        CreateCoin { puzzle_hash: ph, amount: 1 },
+    ]
+}
+
+fn with_sig(pk: PublicKey, conditions: List<Condition>) -> List<Condition> {
+    [AggSigMe { public_key: pk, message: sha256("msg") }, ...conditions]
+}
+
+// Reported: conditions passed to a helper as an argument are examined through the callee's
+// parameter, in the caller's context.
+export fn helper_conditions(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    x: Int,
+) -> List<Condition> {
+    with_sig(pk, [CreateCoin { puzzle_hash: ph, amount: x }])
+}
+
+fn sum(list: List<Int>, acc: Int) -> Int {
+    if list is nil {
+        return acc;
+    }
+    sum(list.rest, acc + list.first)
+}
+
+// Reported: the amount derives from `values` through a recursive call whose deeper iterations
+// aren't examined — reported both as the amount and as the unexamined recursive call.
+export fn recursive_sum(#[curried] ph: Bytes32, values: List<Int>) -> List<Condition> {
+    [CreateCoin { puzzle_hash: ph, amount: sum(values, 0) }]
+}
+
+fn pay(payouts: List<Payout>) -> List<Condition> {
+    if payouts is nil {
+        return nil;
+    }
+    [
+        CreateCoin { puzzle_hash: payouts.first.puzzle_hash, amount: payouts.first.share },
+        ...pay(payouts.rest),
+    ]
+}
+
+// Reported once: the signature covers `payouts.first`, so the first iteration's CreateCoin is
+// bound, but the deeper iterations reached through the recursive call are reported as
+// unexamined.
+export fn recursive_pay(#[curried] pk: PublicKey, payouts: List<Payout>) -> List<Condition> {
+    if payouts is nil {
+        return nil;
+    }
+    [AggSigMe { public_key: pk, message: tree_hash(payouts.first) as Bytes }, ...pay(payouts)]
+}
+
+struct Build {
+    conditions: List<Condition>,
+    sigs: List<Condition>,
+}
+
+fn build(pk: PublicKey, ph: Bytes32, x: Int) -> Build {
+    Build {
+        conditions: [CreateCoin { puzzle_hash: ph, amount: x }],
+        sigs: [AggSigMe { public_key: pk, message: x as Bytes }],
+    }
+}
+
+// Reported: the AggSigMe sits in `sigs`, which is never output, so it binds nothing — the
+// amount in `conditions` is malleable. (The message is reported too, conservatively: the walk
+// looks inside more than is output there.)
+export fn never_output(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    x: Int,
+) -> List<Condition> {
+    build(pk, ph, x).conditions
+}
+
+enum Note {
+    AssertMyNote = 1 { note: Int },
+    Other = 2 { value: Int },
+}
+
+// Reported: a variant named `AssertMy*` but with opcode 1 (Remark on chain) pins nothing —
+// conditions are recognized by opcode, not by name.
+export fn spoofed_assert(x: Int) -> List<Note> {
+    [Note::AssertMyNote { note: x }]
+}
+
+fn two(a: List<Int>, b: List<Int>) -> List<List<Int>> {
+    [a, b]
+}
+
+// Reported: `l` may hold `a` or `b`, so signing `l.first` can't be attributed to a single path
+// and binds nothing — `b.first` is malleable.
+export fn merged_aggregate(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    a: List<Int>,
+    b: List<Int>,
+) -> List<Condition> {
+    let l = two(a, b);
+    if l is nil {
+        return nil;
+    }
+    if b is nil {
+        return nil;
+    }
+    [
+        AggSigMe { public_key: pk, message: tree_hash(l.first) as Bytes },
+        CreateCoin { puzzle_hash: ph, amount: b.first },
+    ]
+}
+
+struct PA {
+    fee: Int,
+    amount: Int,
+}
+
+struct PB {
+    amount: Int,
+    fee: Int,
+}
+
+// Reported: the cast reinterprets the layout, so `q.amount` is positionally `p.fee` — signing
+// it must not bind `p.amount`, whose name path means a different position.
+export fn reinterpret_cast(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    p: PA,
+) -> List<Condition> {
+    let q = p as PB;
+    [
+        AggSigMe { public_key: pk, message: tree_hash(q.amount) as Bytes },
+        CreateCoin { puzzle_hash: ph, amount: p.amount },
+    ]
+}
+
+// Not reported: the else branch raises, so the spend fails there — every path that outputs the
+// CreateCoin also outputs the signature, and the raising branch doesn't dilute the binding.
+export fn raising_branch(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    x: Int,
+    flag: Bool,
+) -> List<Condition> {
+    let sigs = if flag {
+        [AggSigMe { public_key: pk, message: x as Bytes }]
+    } else {
+        raise "no signature";
+    };
+    [CreateCoin { puzzle_hash: ph, amount: x }, ...sigs]
+}
+
+struct Out {
+    state: Int,
+    conditions: List<Condition>,
+}
+
+// Reported: a struct return holding a conditions field is examined too.
+export fn struct_return(#[curried] ph: Bytes32, x: Int) -> Out {
+    Out { state: 0, conditions: [CreateCoin { puzzle_hash: ph, amount: x }] }
+}
+
+// Regression (adversarial review 40): a cast that swaps LATER field names must not let a
+// signature over one slot cover another slot's payment. After `x as SwapB`, `y.b` is really
+// `x.c`, so signing `tree_hash(y.b)` does not cover the `amount: x.b` payment.
+struct SwapA {
+    a: Int,
+    b: Int,
+    c: Int,
+}
+
+struct SwapB {
+    _a: Int,
+    _c: Int,
+    _b: Int,
+}
+
+// Reported: the signature covers `x.c`'s slot, not the paid `x.b`.
+export fn cast_swaps_later_fields(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    x: SwapA,
+) -> List<Condition> {
+    let y = x as SwapB;
+    [
+        AggSigMe { public_key: pk, message: tree_hash(y._b) },
+        CreateCoin { puzzle_hash: ph, amount: x.b },
+    ]
+}
+
+// Regression (adversarial review 40): a closure argument runs in the environment it was
+// defined in, not the caller's — solution data passed through it must still be examined.
+fn apply_to(f: fn(cs: List<Condition>) -> List<Condition>, cs: List<Condition>) -> List<Condition> {
+    f(cs)
+}
+
+// Reported: the payment's amount reaches the output through the closure, unsigned.
+export fn closure_passes_payment(#[curried] ph: Bytes32, x: Int) -> List<Condition> {
+    apply_to(fn(cs: List<Condition>) => cs, [CreateCoin { puzzle_hash: ph, amount: x }])
+}
+
+// Regression (adversarial review 40): a closure called inside a loop used to panic the
+// analysis (the lint is on by default, so this crashed `rue build` too).
+fn apply_each(f: fn(c: Condition) -> Condition, cs: List<Condition>) -> List<Condition> {
+    [...for c in cs { f(c) }]
+}
+
+// Reported: the same unsigned payment, now through a closure inside a loop.
+export fn closure_in_loop(#[curried] ph: Bytes32, x: Int) -> List<Condition> {
+    apply_each(fn(c: Condition) => c, [CreateCoin { puzzle_hash: ph, amount: x }])
+}
+
+// Reported: a relayer chooses a destructured parameter's parts like any other solution value.
+export fn destructured_parameter(
+    #[curried] ph: Bytes32,
+    (amount, _fee): (Int, Int),
+) -> List<Condition> {
+    [CreateCoin { puzzle_hash: ph, amount }]
+}
+
+fn pay_in_loop(rest: List<Condition>, puzzle_hash: Bytes32, amount: Int) -> List<Condition> {
+    [...for fee in [1, 2] { CreateCoin { puzzle_hash, amount: amount + fee } }, ...rest]
+}
+
+// Reported: the inner call's loop isn't recursion of the outer call's, although the outer one
+// reads the inner one's result from inside of its loop.
+export fn nested_loop_helper(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    pay_in_loop(pay_in_loop(nil, ph, amount), ph, 5)
+}
+
+fn pay_in_lambda(rest: List<Condition>, puzzle_hash: Bytes32, amount: Int) -> List<Condition> {
+    let pay = fn() => [CreateCoin { puzzle_hash, amount }, ...rest];
+    pay()
+}
+
+// Reported: the same, through a lambda that captures the inner call's result.
+export fn nested_lambda_helper(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    pay_in_lambda(pay_in_lambda(nil, ph, amount), ph, 5)
+}
+
+struct Split {
+    left: Int,
+    conditions: List<Condition>,
+}
+
+// Reported: a fold's body reads the state from the iteration before, so `total` reaches the
+// payments through the fold's initial value even though the loop is only passed the list.
+export fn fold_running_balance(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    total: Int,
+    fees: List<Int>,
+) -> List<Condition> {
+    let split = for fee in fees fold split = (Split { left: total, conditions: nil }) {
+        Split {
+            left: split.left - fee,
+            conditions: [CreateCoin { puzzle_hash: ph, amount: split.left }, ...split.conditions],
+        }
+    };
+    [AggSigMe { public_key, message: tree_hash(fees) }, ...split.conditions]
+}
+
+// Not reported: the same with `total` signed as well.
+export fn fold_running_balance_signed(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    total: Int,
+    fees: List<Int>,
+) -> List<Condition> {
+    let split = for fee in fees fold split = (Split { left: total, conditions: nil }) {
+        Split {
+            left: split.left - fee,
+            conditions: [CreateCoin { puzzle_hash: ph, amount: split.left }, ...split.conditions],
+        }
+    };
+    [AggSigMe { public_key, message: tree_hash((total, fees)) }, ...split.conditions]
+}
+
+// Reported: each iteration outputs the conditions that the one before put in the other field.
+export fn fold_moves_conditions(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+    list: List<Int>,
+) -> List<Condition> {
+    let state = for _item in list fold state: (List<Condition>, List<Condition>) = (nil, nil) {
+        ([CreateCoin { puzzle_hash: ph, amount }], state.first)
+    };
+    [AggSigMe { public_key, message: tree_hash(list) }, ...state.rest]
+}
+
+// Reported: the last call signs 5 rather than the `paid` that the solution provides.
+export fn entrypoint_calls_itself(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] calls: Int,
+    signed: Int,
+    paid: Int,
+) -> List<Condition> {
+    if calls == 0 {
+        return [AggSigMe { public_key, message: tree_hash(paid) }];
+    }
+    [
+        AggSigMe { public_key, message: tree_hash(signed) },
+        CreateCoin { puzzle_hash: ph, amount: paid },
+        ...entrypoint_calls_itself(public_key, ph, calls - 1, paid, 5),
+    ]
+}
+
+struct SwapC {
+    a: Int,
+    c: Int,
+    b: Int,
+}
+
+fn pay_swapped(ph: Bytes32, swapped: SwapC) -> List<Condition> {
+    [CreateCoin { puzzle_hash: ph, amount: swapped.b }]
+}
+
+// Reported: the function is cast to take a `SwapA`, so what it pays is really `x.c`, which the
+// signature over `x.b` doesn't cover.
+export fn function_cast_swaps_fields(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    x: SwapA,
+) -> List<Condition> {
+    let pay = pay_swapped as fn(ph: Bytes32, x: SwapA) -> List<Condition>;
+    [AggSigMe { public_key, message: tree_hash(x.b) }, ...pay(ph, x)]
+}
+
+struct RawPayment {
+    _opcode: 51,
+    _puzzle_hash: Bytes32,
+    _amount: Int,
+}
+
+// Reported: a struct cast to a condition is one on chain, whatever it's declared as.
+export fn struct_cast_to_condition(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    [RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount } as Condition]
+}
+
+struct RawPaymentWithMemos {
+    _opcode: 51,
+    _puzzle_hash: Bytes32,
+    _amount: Int,
+    _memos: List<Bytes32>,
+}
+
+struct RawOutput {
+    _state: Int,
+    _conditions: List<RawPayment>,
+}
+
+struct CastOutput {
+    _state: Int,
+    _conditions: List<Condition>,
+}
+
+fn raw_payments(ph: Bytes32, amount: Int) -> List<RawPayment> {
+    [
+        RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: 5 },
+        RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount },
+    ]
+}
+
+// Reported: every struct in the cast is a condition, not only the first.
+export fn struct_list_cast_to_conditions(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    raw_payments(ph, amount) as List<Condition>
+}
+
+// Reported: the same for each branch.
+export fn struct_branches_cast_to_condition(
+    #[curried] ph: Bytes32,
+    #[curried] small: Bool,
+    amount: Int,
+) -> List<Condition> {
+    let payment = if small {
+        RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: 5 }
+    } else {
+        RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount }
+    };
+    [payment as Condition]
+}
+
+// Reported: a field of the struct that could hold anything, such as a list, doesn't matter.
+export fn struct_with_list_cast_to_condition(
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    let memos = [ph];
+    [
+        RawPaymentWithMemos {
+            _opcode: 51,
+            _puzzle_hash: ph,
+            _amount: amount,
+            _memos: memos,
+        } as Condition,
+    ]
+}
+
+// Reported: the conditions are inside of the struct that's cast.
+export fn struct_cast_to_output(#[curried] ph: Bytes32, amount: Int) -> CastOutput {
+    RawOutput {
+        _state: 1,
+        _conditions: [RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount }],
+    } as CastOutput
+}
+
+// Reported: a fold moves the struct to the field that's cast.
+export fn fold_moves_struct_cast_to_condition(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+    list: List<Int>,
+) -> List<Condition> {
+    let fixed = RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: 5 };
+    let state = for _item in list fold state: (RawPayment, RawPayment) = (fixed, fixed) {
+        (RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount }, state.first)
+    };
+    [AggSigMe { public_key, message: tree_hash(list) }, state.rest as Condition]
+}
+
+// Not reported: the same payments, with the amount signed.
+export fn struct_list_cast_to_conditions_signed(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key, message: tree_hash(amount) },
+        ...raw_payments(ph, amount) as List<Condition>,
+    ]
+}
+
+// Not reported: the struct is in a condition's data, and that condition's fields aren't checked.
+export fn struct_cast_inside_condition(
+    #[curried] ph: Bytes32,
+    parent: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    [ReceiveMessage { mode: 5, message: ph, sender: CoinPart { parent, amount } as List<Bytes> }]
+}
+
+struct CoinPart {
+    parent: Bytes32,
+    amount: Int,
+}
+
+// Reported: the fold drops the signature that it starts with, and the loop inside of its body
+// doesn't change that.
+export fn fold_drops_signature(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+    list: List<Int>,
+) -> List<Condition> {
+    let signed = [AggSigMe { public_key, message: tree_hash(amount) }];
+    for _item in list fold _conditions: List<Condition> = signed {
+        [
+            ...for item in list { AggSigMe { public_key, message: tree_hash(item) } },
+            CreateCoin { puzzle_hash: ph, amount },
+        ]
+    }
+}
+
+struct Pending {
+    _conditions: List<Condition>,
+    _next: RawPayment,
+}
+
+fn close(pending: Pending) -> List<Condition> {
+    pending._conditions
+}
+
+// Reported: each iteration casts the struct that the one before it built, wherever the result of
+// the fold is read.
+export fn fold_casts_struct_from_state(
+    #[curried] ph: Bytes32,
+    #[curried] list: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    let fixed = RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: 5 };
+    close(
+        for _item in list fold state: Pending = (Pending { _conditions: nil, _next: fixed }) {
+            Pending {
+                _conditions: [state._next as Condition, ...state._conditions],
+                _next: RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount },
+            }
+        },
+    )
+}
+
+// Not reported: the same fold, with the amount signed.
+export fn fold_casts_struct_from_state_signed(
+    #[curried] public_key: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] list: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    let fixed = RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: 5 };
+    let state = for _item in list
+        fold state: Pending = (Pending { _conditions: nil, _next: fixed })
+    {
+        Pending {
+            _conditions: [state._next as Condition, ...state._conditions],
+            _next: RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount },
+        }
+    };
+    [AggSigMe { public_key, message: tree_hash(amount) }, ...close(state)]
+}
+
+// Not reported: the struct that's cast is fixed, and the one with the amount isn't a condition.
+export fn struct_in_state_not_cast(#[curried] ph: Bytes32, amount: Int) -> Pending {
+    Pending {
+        _conditions: [RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: 5 } as Condition],
+        _next: RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount },
+    }
+}
+
+struct SamePayment {
+    _opcode: 51,
+    _puzzle_hash: Bytes32,
+    _amount: Int,
+}
+
+struct RawHolder {
+    _payment: RawPayment,
+}
+
+struct SameHolder {
+    _payment: SamePayment,
+}
+
+fn same_payment(ph: Bytes32, amount: Int) -> SamePayment {
+    SamePayment { _opcode: 51, _puzzle_hash: ph, _amount: amount }
+}
+
+// Reported: the field is read through a cast to a struct with the same fields.
+export fn struct_field_cast_to_condition(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    let payment = SamePayment { _opcode: 51, _puzzle_hash: ph, _amount: amount };
+    [(SameHolder { _payment: payment } as RawHolder)._payment as Condition]
+}
+
+// Reported: the same for what a function returns.
+export fn function_cast_to_condition(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    let payment = same_payment as fn(ph: Bytes32, amount: Int) -> RawPayment;
+    [payment(ph, amount) as Condition]
+}
+
+struct StateAndPayment {
+    _state: Int,
+    _opcode: 51,
+    _puzzle_hash: Bytes32,
+    _amount: Int,
+}
+
+struct PaymentFields {
+    _puzzle_hash: Bytes32,
+    _amount: Int,
+}
+
+// Reported: the condition is the rest of the struct.
+export fn struct_rest_cast_to_condition(#[curried] ph: Bytes32, amount: Int) -> (Int, Condition) {
+    StateAndPayment { _state: 1, _opcode: 51, _puzzle_hash: ph, _amount: amount } as (
+        Int,
+        Condition,
+    )
+}
+
+// Reported: the struct is the rest of the condition.
+export fn struct_in_tuple_cast_to_condition(
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    [(51, PaymentFields { _puzzle_hash: ph, _amount: amount }) as Condition]
+}
+
+type PlainCondition = RawPayment | SamePayment;
+
+struct PlainState {
+    _conditions: List<PlainCondition>,
+    _pending: List<PlainCondition>,
+}
+
+// Reported: a fold moves the conditions to the field that's output, with an element type that isn't
+// an enum.
+export fn fold_moves_plain_conditions(
+    #[curried] ph: Bytes32,
+    #[curried] list: List<Int>,
+    amount: Int,
+) -> List<PlainCondition> {
+    let state = for _item in list
+        fold state: PlainState = (PlainState { _conditions: nil, _pending: nil })
+    {
+        PlainState {
+            _conditions: state._pending,
+            _pending: [RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount }],
+        }
+    };
+    state._conditions
+}
+
+// Reported: `unchecked_cast` is a cast too, although it's a call.
+export fn unchecked_cast_to_condition(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    let payment = RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount };
+    [unchecked_cast::<Condition>(payment)]
+}
+
+struct PaidThenSigned {
+    paid: Int,
+    signed: Int,
+}
+
+struct SignedThenPaid {
+    signed: Int,
+    paid: Int,
+}
+
+// Reported: `parts.signed` is really `amount`, since the fields are in a different order.
+export fn unchecked_cast_swaps_fields(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+    other: Int,
+) -> List<Condition> {
+    let parts = unchecked_cast::<SignedThenPaid>(PaidThenSigned { paid: amount, signed: other });
+    [
+        AggSigMe { public_key: pk, message: tree_hash(other) },
+        CreateCoin { puzzle_hash: ph, amount: parts.signed },
+        CreateCoin { puzzle_hash: ph, amount: parts.paid },
+    ]
+}
+
+// Not reported: what's cast is signed whole.
+export fn signs_unchecked_cast(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    solution: Any,
+) -> List<Condition> {
+    let parts = unchecked_cast::<SignedThenPaid>(solution);
+    [
+        AggSigMe { public_key: pk, message: tree_hash(parts) },
+        CreateCoin { puzzle_hash: ph, amount: parts.signed },
+        CreateCoin { puzzle_hash: ph, amount: parts.paid },
+    ]
+}
+
+// Reported: a struct is narrowed to a condition, without a cast.
+export fn narrowed_to_condition(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    let payment: RawPayment | Condition = RawPayment {
+        _opcode: 51,
+        _puzzle_hash: ph,
+        _amount: amount,
+    };
+    if payment is Condition {
+        return [payment];
+    }
+    nil
+}
+
+struct MaybePaid {
+    conditions: List<Condition>,
+    pending: RawPayment | Condition | nil,
+}
+
+fn pay_pending(state: MaybePaid) -> List<Condition> {
+    if state.pending is Condition {
+        [state.pending, ...state.conditions]
+    } else {
+        state.conditions
+    }
+}
+
+// Reported: the same, for what the iteration before built.
+export fn fold_narrows_its_state(
+    #[curried] ph: Bytes32,
+    #[curried] list: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    let state = for _item in list
+        fold state: MaybePaid = (MaybePaid { conditions: nil, pending: nil })
+    {
+        MaybePaid {
+            conditions: pay_pending(state),
+            pending: RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount },
+        }
+    };
+    state.conditions
+}
+
+// Not reported: narrowed the same way, with the amount signed.
+export fn signs_narrowed_condition(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    let payment: RawPayment | Condition = RawPayment {
+        _opcode: 51,
+        _puzzle_hash: ph,
+        _amount: amount,
+    };
+    assert payment is Condition;
+    [payment, AggSigMe { public_key: pk, message: tree_hash(amount) }]
+}
+
+// Not reported: the field that's paid is signed, read through the same cast.
+export fn signs_unchecked_cast_field(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    solution: Any,
+) -> List<Condition> {
+    let parts = unchecked_cast::<SignedThenPaid>(solution);
+    [
+        AggSigMe { public_key: pk, message: tree_hash(parts.paid) },
+        CreateCoin { puzzle_hash: ph, amount: parts.paid },
+    ]
+}
+
+// Reported: what's signed as `paid` is what `other.signed` reads.
+export fn unchecked_cast_two_ways(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    solution: Any,
+) -> List<Condition> {
+    let parts = unchecked_cast::<SignedThenPaid>(solution);
+    let other = unchecked_cast::<PaidThenSigned>(solution);
+    [
+        AggSigMe { public_key: pk, message: tree_hash(parts.paid) },
+        CreateCoin { puzzle_hash: ph, amount: other.paid },
+    ]
+}
+
+struct RestThenFirst {
+    rest: Int,
+    first: Int,
+}
+
+// Reported: the first part of the pair is the struct's `rest`, not its `first`.
+export fn unchecked_cast_to_pair(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    solution: RestThenFirst,
+) -> List<Condition> {
+    let pair = unchecked_cast::<(Int, Int)>(solution);
+    [
+        AggSigMe { public_key: pk, message: tree_hash(pair.first) },
+        CreateCoin { puzzle_hash: ph, amount: solution.first },
+    ]
+}
+
+// Not reported: the signature after the loop is always output, even if the list is empty.
+export fn signs_after_loop(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    list: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: ph, amount },
+        ...for item in list { AggSigMe { public_key: pk, message: tree_hash(item) } },
+        AggSigMe { public_key: pk, message: tree_hash(amount) },
+    ]
+}
+
+// Reported: the signature is only output if the list isn't empty.
+export fn signs_in_loop(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] list: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: ph, amount },
+        ...for _item in list { AggSigMe { public_key: pk, message: tree_hash(amount) } },
+    ]
+}
+
+fn list_of_one<T>(value: T) -> List<Condition> {
+    unchecked_cast([value])
+}
+
+// Reported: the list that's cast is a `List<T>`, which doesn't say that there's a struct in it.
+export fn generic_in_cast_list(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    list_of_one(RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount })
+}
+
+struct HashThenAmount {
+    puzzle_hash: Bytes32,
+    amount: Int,
+}
+
+// Reported: the struct is everything after the opcode, typed as `Any`.
+export fn any_after_opcode(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    let arguments: Any = HashThenAmount { puzzle_hash: ph, amount };
+    [unchecked_cast::<Condition>((51, arguments))]
+}
+
+// Reported: the tuple that the struct is read from depends on a condition.
+export fn any_in_chosen_tuple(
+    #[curried] ph: Bytes32,
+    #[curried] first: Bool,
+    amount: Int,
+) -> List<Condition> {
+    let payment: Any = RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount };
+    let chosen = if first {
+        (payment, 1)
+    } else {
+        (payment, 2)
+    };
+    [unchecked_cast::<Condition>(chosen.first)]
+}
+
+fn with_state<T>(state: T, conditions: List<Condition>) -> (T, List<Condition>) {
+    (state, conditions)
+}
+
+struct Counter {
+    count: Int,
+}
+
+// Not reported: the state isn't cast to a condition, although its type is generic.
+export fn generic_state(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    count: Int,
+    amount: Int,
+) -> (Counter, List<Condition>) {
+    with_state(
+        Counter { count },
+        [
+            AggSigMe { public_key: pk, message: tree_hash(amount) },
+            CreateCoin { puzzle_hash: ph, amount },
+        ],
+    )
+}
+
+tree struct MemoThenPayment {
+    opcode: 1,
+    memo: Condition,
+    payment: Condition,
+    others: List<Condition>,
+}
+
+// Reported: the first item of the list is `(opcode, memo)`, which is a `Remark` with a signature in it.
+export fn signature_in_tree(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    MemoThenPayment {
+        opcode: 1,
+        memo: AggSigMe { public_key: pk, message: tree_hash(amount) },
+        payment: CreateCoin { puzzle_hash: ph, amount },
+        others: nil,
+    } as List<Condition>
+}
+
+// Reported: the same, without a cast.
+export fn signature_in_returned_tree(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> MemoThenPayment {
+    MemoThenPayment {
+        opcode: 1,
+        memo: AggSigMe { public_key: pk, message: tree_hash(amount) },
+        payment: CreateCoin { puzzle_hash: ph, amount },
+        others: nil,
+    }
+}
+
+tree struct PaymentThenOthers {
+    payment: Condition,
+    others: List<Condition>,
+}
+
+// Not reported: the tree is laid out as a list, and the signature is an item of it.
+export fn signature_after_tree(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    PaymentThenOthers {
+        payment: CreateCoin { puzzle_hash: ph, amount },
+        others: [AggSigMe { public_key: pk, message: tree_hash(amount) }],
+    } as List<Condition>
+}
+
+tree struct StateThenConditions {
+    state: Int,
+    conditions: List<Condition>,
+}
+
+// Not reported: the signature is one of the conditions of the tree that's returned.
+export fn signed_in_returned_tree(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> StateThenConditions {
+    StateThenConditions {
+        state: 1,
+        conditions: [
+            AggSigMe { public_key: pk, message: tree_hash(amount) },
+            CreateCoin { puzzle_hash: ph, amount },
+        ],
+    }
+}
+
+tree struct MemoThenAny {
+    opcode: 1,
+    memo: Condition,
+    payment: Condition,
+    others: Any,
+}
+
+// Reported: the last field is nil, which ends the list, although its type doesn't say so.
+export fn signature_in_tree_with_any(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> MemoThenAny {
+    MemoThenAny {
+        opcode: 1,
+        memo: AggSigMe { public_key: pk, message: tree_hash(amount) },
+        payment: CreateCoin { puzzle_hash: ph, amount },
+        others: nil,
+    }
+}
+
+// Reported: the same for a tuple, which ends in an `Int` that's zero.
+export fn signature_in_returned_tuple(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> ((Int, Condition), (Condition, Int)) {
+    (
+        (1, AggSigMe { public_key: pk, message: tree_hash(amount) }),
+        (CreateCoin { puzzle_hash: ph, amount }, 0),
+    )
+}
+
+tree struct Memo {
+    opcode: Int,
+    memo: Condition,
+}
+
+tree struct MemoAndPayment {
+    memo: Memo,
+    payment: PaymentThenOthers,
+}
+
+// Reported: the trees inside of the tree are `(opcode, memo)` and the rest of the list.
+export fn signature_in_nested_tree(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> MemoAndPayment {
+    MemoAndPayment {
+        memo: Memo { opcode: 1, memo: AggSigMe { public_key: pk, message: tree_hash(amount) } },
+        payment: PaymentThenOthers { payment: CreateCoin { puzzle_hash: ph, amount }, others: nil },
+    }
+}
+
+struct AnyMemoThenPayment {
+    memo: (Any, Condition),
+    payment: Condition,
+}
+
+// Reported: the opcode of `memo` is typed as `Any`.
+export fn signature_after_any_opcode(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> AnyMemoThenPayment {
+    AnyMemoThenPayment {
+        memo: (1, AggSigMe { public_key: pk, message: tree_hash(amount) }),
+        payment: CreateCoin { puzzle_hash: ph, amount },
+    }
+}
+
+tree struct AnyState {
+    state: Any,
+    count: Int,
+    conditions: List<Condition>,
+}
+
+// Not reported: the list isn't inside of an item, whatever the state is.
+export fn signed_after_any_state(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> AnyState {
+    AnyState {
+        state: nil,
+        count: 1,
+        conditions: [
+            AggSigMe { public_key: pk, message: tree_hash(amount) },
+            CreateCoin { puzzle_hash: ph, amount },
+        ],
+    }
+}
+
+// Reported: only the rest of the list is cast, which has the payment in it.
+export fn casts_rest_of_list(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    let values: List<Any> = [1, RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount }];
+    if values is nil {
+        return nil;
+    }
+    unchecked_cast(values.rest)
+}
+
+struct NamedPayments {
+    count: Int,
+    payments: Any,
+}
+
+struct OtherNames {
+    number: Int,
+    values: Any,
+}
+
+// Reported: what's read as `values` is what's written as `payments`.
+export fn casts_field_of_other_name(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    let named: Any = NamedPayments {
+        count: 1,
+        payments: [RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount }],
+    };
+    unchecked_cast(unchecked_cast::<OtherNames>(named).values)
+}
+
+tree enum TreeCondition {
+    Sign = 50 { key: PublicKey, arguments: (Bytes32, (Int, nil)) },
+    SignOnly = 43 { key: PublicKey, message: Bytes32, end: nil },
+}
+
+// Reported: only the first of the arguments is the message, and the amount is ignored.
+export fn signature_ignores_argument(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] message: Bytes32,
+    amount: Int,
+) -> List<TreeCondition | Condition> {
+    [
+        TreeCondition::Sign { key: pk, arguments: (message, (amount, nil)) },
+        CreateCoin { puzzle_hash: ph, amount },
+    ]
+}
+
+// Not reported: the message is laid out where the opcode reads it.
+export fn signature_in_tree_enum(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> List<TreeCondition | Condition> {
+    [
+        TreeCondition::SignOnly { key: pk, message: tree_hash(amount), end: nil },
+        CreateCoin { puzzle_hash: ph, amount },
+    ]
+}
+
+fn payment(puzzle_hash: Bytes32, amount: Int) -> CreateCoin {
+    CreateCoin { puzzle_hash, amount }
+}
+
+// Reported: what the payment is updated from isn't a path, so it's bound in a block first.
+export fn updated_from_call(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    [CreateCoin { ...payment(ph, amount), memos: nil }]
+}
+
+// Not reported: the same, with the amount signed.
+export fn signed_updated_from_call(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: pk, message: tree_hash(amount) },
+        CreateCoin { ...payment(ph, amount), memos: nil },
+    ]
+}
+
+// Reported: the payment is in the part of the struct that isn't updated.
+export fn casts_field_of_updated(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    let named = NamedPayments {
+        count: 1,
+        payments: [RawPayment { _opcode: 51, _puzzle_hash: ph, _amount: amount }],
+    };
+    let updated = NamedPayments { ...named, count: 2 };
+    unchecked_cast(updated.payments)
+}
+
+enum Kind {
+    End = 0,
+    Memo = 1,
+    Payment = 51,
+}
+
+struct KindThenPayment {
+    memo: (Kind, Condition),
+    payment: Condition,
+}
+
+// Reported: an enum without fields is an atom, so it's the opcode of `memo`.
+export fn signature_after_enum_opcode(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> KindThenPayment {
+    KindThenPayment {
+        memo: (Kind::Memo, AggSigMe { public_key: pk, message: tree_hash(amount) }),
+        payment: CreateCoin { puzzle_hash: ph, amount },
+    }
+}
+
+// Reported: `Kind::End` is zero, which ends the list.
+export fn signature_before_enum_end(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> ((Int, Condition), (Condition, Kind)) {
+    (
+        (1, AggSigMe { public_key: pk, message: tree_hash(amount) }),
+        (CreateCoin { puzzle_hash: ph, amount }, Kind::End),
+    )
+}
+
+struct Opcode {
+    ...value: Int,
+}
+
+struct OpcodeThenPayment {
+    memo: (Opcode, Condition),
+    payment: Condition,
+}
+
+// Reported: a struct whose only field is spread is the field, so it's an opcode too.
+export fn signature_after_struct_opcode(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> OpcodeThenPayment {
+    OpcodeThenPayment {
+        memo: (Opcode { value: 1 }, AggSigMe { public_key: pk, message: tree_hash(amount) }),
+        payment: CreateCoin { puzzle_hash: ph, amount },
+    }
+}
+
+struct PaymentArguments {
+    _puzzle_hash: Bytes32,
+    _amount: Int,
+}
+
+// Reported: the tuple that's cast to a condition opens with an enum.
+export fn casts_after_enum_opcode(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    unchecked_cast([(Kind::Payment, PaymentArguments { _puzzle_hash: ph, _amount: amount })])
+}
+
+struct KindAndConditions {
+    kind: Kind,
+    conditions: List<Condition>,
+}
+
+// Not reported: the list isn't inside of an item, whatever kind of state is before it.
+export fn signed_after_enum(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> KindAndConditions {
+    KindAndConditions {
+        kind: Kind::Memo,
+        conditions: [
+            AggSigMe { public_key: pk, message: tree_hash(amount) },
+            CreateCoin { puzzle_hash: ph, amount },
+        ],
+    }
+}
+
+// Reported: the loop only outputs its first item, so the signature isn't in the output.
+export fn last_result(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    let conditions: List<Condition> = [
+        CreateCoin { puzzle_hash: ph, amount },
+        AggSigMe { public_key: pk, message: tree_hash(amount) },
+    ];
+    for condition in conditions fold _last: List<Condition> = nil { [condition] }
+}
+
+// Reported: each iteration drops the first condition, which is the signature.
+export fn drops_first(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] skipped: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    let conditions: List<Condition> = [
+        AggSigMe { public_key: pk, message: tree_hash(amount) },
+        CreateCoin { puzzle_hash: ph, amount },
+    ];
+    for _item in skipped fold rest = conditions {
+        if rest is nil {
+            nil
+        } else {
+            rest.rest
+        }
+    }
+}
+
+struct SignatureThenPayments {
+    signature: Condition,
+    ...payments: List<Condition>,
+}
+
+// Reported: the payment is kept where it is, but the signature is replaced.
+export fn replaces_signature(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] memos: List<Int>,
+    amount: Int,
+) -> SignatureThenPayments {
+    for memo in memos
+        fold state = (SignatureThenPayments {
+            signature: AggSigMe { public_key: pk, message: tree_hash(amount) },
+            payments: [CreateCoin { puzzle_hash: ph, amount }],
+        })
+    {
+        SignatureThenPayments { ...state, signature: Remark { rest: memo } }
+    }
+}
+
+// Not reported: each iteration keeps all of the conditions, and adds to them.
+export fn signed_initial_value(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] memos: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    for memo in memos
+        fold conditions: List<Condition> = [
+            AggSigMe { public_key: pk, message: tree_hash(amount) },
+            CreateCoin { puzzle_hash: ph, amount },
+        ]
+    {
+        [Remark { rest: memo }, ...conditions]
+    }
+}
+
+// Not reported: the signature stays in the state, and what's added goes after it.
+export fn signed_initial_state(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] memos: List<Int>,
+    amount: Int,
+) -> SignatureThenPayments {
+    for memo in memos
+        fold state = (SignatureThenPayments {
+            signature: AggSigMe { public_key: pk, message: tree_hash(amount) },
+            payments: [CreateCoin { puzzle_hash: ph, amount }],
+        })
+    {
+        SignatureThenPayments {
+            signature: state.signature,
+            payments: [Remark { rest: memo }, ...state.payments],
+        }
+    }
+}
+
+// Reported: one iteration builds the signature and the payment, and the next one drops the first
+// condition, which is the signature.
+export fn drops_what_it_built(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] skipped: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    for _item in skipped fold conditions: List<Condition> = nil {
+        if conditions is nil {
+            [
+                AggSigMe { public_key: pk, message: tree_hash(amount) },
+                CreateCoin { puzzle_hash: ph, amount },
+            ]
+        } else {
+            conditions.rest
+        }
+    }
+}
+
+// Reported: each payment is signed, but only the first signature is in the output.
+export fn drops_other_signatures(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amounts: List<Int>,
+) -> List<Condition> {
+    for amount in amounts fold conditions: List<Condition> = nil {
+        [
+            AggSigMe { public_key: pk, message: tree_hash(amount) },
+            CreateCoin { puzzle_hash: ph, amount },
+            ...if conditions is nil {
+                nil
+            } else {
+                conditions.rest
+            },
+        ]
+    }
+}
+
+// Reported: an item that's skipped moves the signature, so the next one drops it.
+export fn drops_moved_signature(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] items: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    for item in items
+        fold conditions: List<Condition> = (
+            AggSigMe { public_key: pk, message: tree_hash(amount) },
+            (CreateCoin { puzzle_hash: ph, amount }, nil),
+        )
+    {
+        if item == 0 {
+            (Remark { rest: nil }, conditions)
+        } else if conditions is nil {
+            nil
+        } else if conditions.rest is nil {
+            nil
+        } else {
+            (conditions.first, (Remark { rest: nil }, conditions.rest.rest))
+        }
+    }
+}
+
+// Reported: the filter outputs the signature for the items that it skips, but not for the others.
+export fn filtered_fold(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] items: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    for item in items
+        if item > 0
+        fold _conditions: List<Condition> = [AggSigMe {
+            public_key: pk,
+            message: tree_hash(amount),
+        }]
+    {
+        [CreateCoin { puzzle_hash: ph, amount }]
+    }
+}
+
+struct SignatureFirst {
+    first_condition: Condition,
+    second_condition: Condition,
+}
+
+struct SignatureSecond {
+    _second_condition: Condition,
+    first_condition: Condition,
+}
+
+// Reported: the field that's kept has the name of the signature's, but it's the payment.
+export fn drops_other_layout(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] items: List<Int>,
+    amount: Int,
+) -> SignatureFirst {
+    for _item in items
+        fold state = (SignatureFirst {
+            first_condition: AggSigMe { public_key: pk, message: tree_hash(amount) },
+            second_condition: CreateCoin { puzzle_hash: ph, amount },
+        })
+    {
+        SignatureFirst {
+            first_condition: (state as SignatureSecond).first_condition,
+            second_condition: Remark { rest: nil },
+        }
+    }
+}
+
+// Not reported: each payment that's added is signed, and all of the conditions are kept.
+export fn signed_items(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amounts: List<Int>,
+) -> List<Condition> {
+    for amount in amounts if amount > 0 fold conditions: List<Condition> = nil {
+        [
+            AggSigMe { public_key: pk, message: tree_hash(amount) },
+            CreateCoin { puzzle_hash: ph, amount },
+            ...conditions,
+        ]
+    }
+}
+
+// Not reported: the signature that's dropped is the same one that's built again.
+export fn signed_again(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] items: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    for _item in items fold conditions: List<Condition> = nil {
+        [
+            AggSigMe { public_key: pk, message: tree_hash(amount) },
+            CreateCoin { puzzle_hash: ph, amount },
+            ...if conditions is nil {
+                nil
+            } else {
+                conditions.rest
+            },
+        ]
+    }
+}
+
+// Not reported: the signature is after the loop, which outputs it whichever items it skips.
+export fn signed_after_filter(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] items: List<Int>,
+    amount: Int,
+) -> List<Condition> {
+    [
+        ...for item in items if item > 0 { CreateCoin { puzzle_hash: ph, amount } },
+        AggSigMe { public_key: pk, message: tree_hash(amount) },
+    ]
+}
+
+enum OwnPayment {
+    OwnCreateCoin = 51 { puzzle_hash: Bytes32, amount: Int },
+}
+
+struct TuplePaymentFirst {
+    payment: (Int, (Bytes32, (Int, nil))),
+    ...conditions: List<Condition | OwnPayment>,
+}
+
+// Reported: only the payment is kept, whose type in the state doesn't say that it's a condition.
+export fn keeps_cast_payment(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] items: List<Int>,
+    amount: Int,
+) -> TuplePaymentFirst {
+    for _item in items
+        fold state = (TuplePaymentFirst {
+            payment: OwnPayment::OwnCreateCoin { puzzle_hash: ph, amount } as (
+                Int,
+                (Bytes32, (Int, nil)),
+            ),
+            conditions: [AggSigMe { public_key: pk, message: tree_hash(amount) }],
+        })
+    {
+        TuplePaymentFirst { payment: state.payment, conditions: nil }
+    }
+}
+
+struct AtomPaymentFirst {
+    payment: Int,
+    ...conditions: List<Condition>,
+}
+
+// Reported: the same, but the type of the payment is an atom, and the loop that drops the signature
+// is inside of the one that has them as its initial value.
+export fn keeps_payment_cast_to_atom(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] items: List<Int>,
+    amount: Int,
+) -> AtomPaymentFirst {
+    for _outer in items
+        fold state = (AtomPaymentFirst {
+            payment: unchecked_cast::<Int>(CreateCoin { puzzle_hash: ph, amount }),
+            conditions: [AggSigMe { public_key: pk, message: tree_hash(amount) }],
+        })
+    {
+        for _inner in items fold inner = state {
+            AtomPaymentFirst { payment: inner.payment, conditions: nil }
+        }
+    }
+}
+
+// Not reported: the payment and the signature are both kept.
+export fn keeps_cast_payment_and_signature(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] items: List<Int>,
+    amount: Int,
+) -> TuplePaymentFirst {
+    for item in items
+        fold state = (TuplePaymentFirst {
+            payment: OwnPayment::OwnCreateCoin { puzzle_hash: ph, amount } as (
+                Int,
+                (Bytes32, (Int, nil)),
+            ),
+            conditions: [AggSigMe { public_key: pk, message: tree_hash(amount) }],
+        })
+    {
+        TuplePaymentFirst {
+            payment: state.payment,
+            conditions: [Remark { rest: item }, ...state.conditions],
+        }
+    }
+}
+
+struct TuplePayments {
+    output: (Int, (Bytes32, (Int, nil))),
+    next: (Int, (Bytes32, (Int, nil))),
+}
+
+// Reported: only the `output` field of the loop's result is read, but each iteration moves the
+// payment that the one before built into it, and the type of the field that it's built in doesn't
+// say that it's a condition.
+export fn moves_cast_payment(
+    #[curried] ph: Bytes32,
+    #[curried] items: List<Int>,
+    amount: Int,
+) -> TuplePaymentFirst {
+    let state = for _item in items
+        fold state = (TuplePayments { output: (1, (ph, (0, nil))), next: (1, (ph, (0, nil))) })
+    {
+        TuplePayments {
+            output: state.next,
+            next: OwnPayment::OwnCreateCoin { puzzle_hash: ph, amount } as (
+                Int,
+                (Bytes32, (Int, nil)),
+            ),
+        }
+    };
+    TuplePaymentFirst { payment: state.output, conditions: nil }
+}
+
+struct AtomPayments {
+    output: Int,
+    next: Int,
+}
+
+struct AtomPaymentsSwapped {
+    next: Int,
+    output: Int,
+}
+
+// Reported: the same, but the type of the payment is an atom, and the field that's read has the
+// same name as the one that's output, in a layout where it's the other one.
+export fn moves_payment_cast_to_atom(
+    #[curried] ph: Bytes32,
+    #[curried] items: List<Int>,
+    amount: Int,
+) -> AtomPaymentFirst {
+    let state = for _item in items fold state = (AtomPayments { output: 1, next: 1 }) {
+        AtomPayments {
+            output: (state as AtomPaymentsSwapped).output,
+            next: unchecked_cast::<Int>(CreateCoin { puzzle_hash: ph, amount }),
+        }
+    };
+    AtomPaymentFirst { payment: state.output, conditions: nil }
+}
+
+// Not reported: the payment that's moved is signed where it's output.
+export fn moves_signed_cast_payment(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    #[curried] items: List<Int>,
+    amount: Int,
+) -> TuplePaymentFirst {
+    let state = for _item in items
+        fold state = (TuplePayments { output: (1, (ph, (0, nil))), next: (1, (ph, (0, nil))) })
+    {
+        TuplePayments {
+            output: state.next,
+            next: OwnPayment::OwnCreateCoin { puzzle_hash: ph, amount } as (
+                Int,
+                (Bytes32, (Int, nil)),
+            ),
+        }
+    };
+    TuplePaymentFirst {
+        payment: state.output,
+        conditions: [AggSigMe { public_key: pk, message: tree_hash(amount) }],
+    }
+}
+
+// Reported: the tuple can be a list too, since an `Any` can be its first condition. The second one is
+// then a Remark with the signature in its memo, which signs nothing.
+export fn signs_in_memo_after_any(
+    #[curried] pk: PublicKey,
+    #[curried] ph: Bytes32,
+    amount: Int,
+) -> (Any, ((Int, List<Condition>), nil)) | nil {
+    (
+        CreateCoin { puzzle_hash: ph, amount } as Any,
+        ((1, [AggSigMe { public_key: pk, message: tree_hash(amount) }]), nil),
+    )
+}

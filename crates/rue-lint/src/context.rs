@@ -60,6 +60,10 @@ impl<'a> LintContext<'a> {
         self.db
     }
 
+    pub fn db_mut(&mut self) -> &mut Database {
+        self.db
+    }
+
     pub fn builtin_types(&self) -> &BuiltinTypes {
         self.types
     }

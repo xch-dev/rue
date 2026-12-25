@@ -255,6 +255,9 @@ lints! {
     BytesIntConfusion("bytes_int_confusion", Warn, "Casts of byte literals to `Int` whose value is negative or not in canonical form"),
     UnknownLint("unknown_lint", Warn, "Lint names in attributes or `Rue.toml` that don't refer to a known lint or group"),
     UnfulfilledLintExpectation("unfulfilled_lint_expectation", Warn, "`expect` attributes whose lint is never reported inside of them"),
+    UncheckedShape("unchecked_shape", Warn, "Solution values compared against nil where only the comparison's truthiness is observed, without a shape guard, so a malformed value is treated as non-nil instead of failing the spend"),
+    MalleableCondition("malleable_condition", Warn, "Solution data that flows into an output condition that no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds"),
+    PassthroughConditions("passthrough_conditions", Warn, "Conditions from the solution or an inner puzzle that are output as they are, so whoever provides the solution, or the inner puzzle, can output any condition, including ones the puzzle is meant to control"),
 }
 
 impl Lint {
@@ -391,6 +394,11 @@ lint_groups! {
         BytesIntConfusion,
         BracketedFor,
         PreludeOverEnclosingItem,
+    ]),
+    Security("security", "Conditions that whoever provides the solution, or an inner puzzle, can choose", [
+        UncheckedShape,
+        MalleableCondition,
+        PassthroughConditions,
     ]),
 }
 

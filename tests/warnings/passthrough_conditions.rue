@@ -1,0 +1,839 @@
+#![warn(passthrough_conditions)]
+
+// Cases that are reported are marked "Reported"; the snapshot records each warning. Conditions
+// that the puzzle didn't build are passed through when they're output as they are: a solution
+// value, or what a function the analysis can't see into returns. A solution value, and what a
+// function from the solution returns, are reported unless a trusted signature covers the value or
+// the function (see `malleable_condition`). What a `#[curried]` function or an `extern fn`
+// returns is reported unless the puzzle looks at it somewhere.
+
+struct Sol {
+    nonce: Int,
+    conditions: List<Condition>,
+}
+
+struct Out {
+    state: Int,
+    conditions: List<Condition>,
+}
+
+struct State {
+    a: Bytes32,
+    b: Int,
+}
+
+struct Layer {
+    inner: fn(...s: Any) -> List<Condition>,
+}
+
+struct RawPayment {
+    opcode: Int,
+    puzzle_hash: Bytes32,
+    amount: Int,
+}
+
+// Reported: whoever provides the solution chooses every condition.
+fn main(conditions: List<Condition>) -> List<Condition> {
+    conditions
+}
+
+// Not reported: the signature covers the conditions, under a key that's curried.
+export fn signed(#[curried] pk: PublicKey, conditions: List<Condition>) -> List<Condition> {
+    [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+}
+
+// Reported: the signature covers another value.
+export fn wrong_message(#[curried] pk: PublicKey, conditions: List<Condition>) -> List<Condition> {
+    [AggSigMe { public_key: pk, message: tree_hash(nil) }, ...conditions]
+}
+
+// Reported: a key from the solution signs nothing.
+export fn solution_key(pk: PublicKey, conditions: List<Condition>) -> List<Condition> {
+    [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+}
+
+// Reported: `AggSigUnsafe` commits to no coin data, so it binds nothing.
+export fn unsafe_signature(
+    #[curried] pk: PublicKey,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    [AggSigUnsafe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+}
+
+// Reported: only one branch signs.
+export fn signed_on_one_path(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    if flag {
+        [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+    } else {
+        conditions
+    }
+}
+
+// Not reported: both branches sign.
+export fn signed_on_both_paths(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    if flag {
+        [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+    } else {
+        [
+            AggSigMe { public_key: pk, message: tree_hash(conditions) },
+            Remark { rest: nil },
+            ...conditions,
+        ]
+    }
+}
+
+// Not reported: the conditions are curried.
+export fn curried_conditions(#[curried] conditions: List<Condition>) -> List<Condition> {
+    conditions
+}
+
+// Reported: a single condition from the solution.
+export fn one_condition(#[curried] ph: Bytes32, condition: Condition) -> List<Condition> {
+    [condition, CreateCoin { puzzle_hash: ph, amount: 1 }]
+}
+
+// Reported: a field of the solution, before the puzzle's own conditions.
+export fn solution_field(#[curried] ph: Bytes32, sol: Sol) -> List<Condition> {
+    [...sol.conditions, CreateCoin { puzzle_hash: ph, amount: sol.nonce }]
+}
+
+// Reported: in a field of the struct that's returned.
+export fn returned_struct(sol: Sol) -> Out {
+    Out { state: 1, conditions: sol.conditions }
+}
+
+// Reported: in the tuple that's returned.
+export fn returned_tuple(conditions: List<Condition>) -> (Int, List<Condition>) {
+    (1, conditions)
+}
+
+// Not reported: the state isn't conditions, although it comes from the solution.
+export fn returned_state(#[curried] ph: Bytes32, state: State) -> (State, List<Condition>) {
+    (state, [CreateCoin { puzzle_hash: ph, amount: 1 }])
+}
+
+// Reported: an `Any` can hold a condition (fail closed).
+export fn returned_any_state(#[curried] ph: Bytes32, state: Any) -> (Any, List<Condition>) {
+    (state, [CreateCoin { puzzle_hash: ph, amount: 1 }])
+}
+
+// Reported: through a cast.
+export fn cast_from_any(sol: Any) -> List<Condition> {
+    unchecked_cast::<List<Condition>>(sol)
+}
+
+// Reported: a struct from the solution that's cast to a condition.
+export fn struct_cast_to_conditions(payment: RawPayment) -> List<Condition> {
+    unchecked_cast::<List<Condition>>([payment])
+}
+
+// Reported: through bindings, a branch and a helper that returns its parameter.
+export fn through_bindings(
+    #[curried] ph: Bytes32,
+    flag: Bool,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    let chosen = if flag {
+        conditions
+    } else {
+        [CreateCoin { puzzle_hash: ph, amount: 1 }]
+    };
+    let same = identity(chosen);
+    [Remark { rest: nil }, ...same]
+}
+
+fn identity(conditions: List<Condition>) -> List<Condition> {
+    conditions
+}
+
+// Reported: the rest of the list, without its first condition.
+export fn rest_only(conditions: List<Condition>) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    conditions.rest
+}
+
+// Reported: each item is output as it is. `malleable_condition` reports the loop too.
+export fn identity_loop(conditions: List<Condition>) -> List<Condition> {
+    for condition in conditions { condition }
+}
+
+// Reported: the conditions are checked, but whoever provides the solution still chooses them.
+export fn checked_solution(conditions: List<Condition>) -> List<Condition> {
+    for condition in conditions {
+        assert !(condition is CreateCoin);
+    }
+    conditions
+}
+
+// Not reported: solution data in the fields of conditions that the puzzle builds is
+// `malleable_condition`'s to report.
+export fn built_conditions(#[curried] ph: Bytes32, amount: Int) -> List<Condition> {
+    [CreateCoin { puzzle_hash: ph, amount }]
+}
+
+// Reported: the solution chooses the puzzle that's run.
+export fn solution_puzzle(
+    puzzle: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    puzzle(...solution)
+}
+
+// Not reported: the signature covers the puzzle.
+export fn signed_puzzle(
+    #[curried] pk: PublicKey,
+    puzzle: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    [AggSigMe { public_key: pk, message: tree_hash(puzzle) }, ...puzzle(...solution)]
+}
+
+// Reported: checking what it returns doesn't make the puzzle any less the solution's choice.
+export fn checked_solution_puzzle(
+    puzzle: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    let conditions = puzzle(...solution);
+    for condition in conditions {
+        assert !(condition is CreateCoin);
+    }
+    conditions
+}
+
+// Reported: a puzzle that's read from the solution.
+export fn puzzle_in_a_field(
+    sol: (fn(...solution: Any) -> List<Condition>, Any),
+) -> List<Condition> {
+    let puzzle = sol.first;
+    puzzle(...sol.rest)
+}
+
+// Reported: the inner puzzle's conditions are output after the puzzle's own assertion, which
+// doesn't restrict them.
+export fn inner_puzzle(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    my_id: Bytes32,
+    solution: Any,
+) -> List<Condition> {
+    [AssertMyCoinId { coin_id: my_id }, ...inner(...solution)]
+}
+
+// Reported once, where the inner puzzle is called: every use of the binding outputs it.
+export fn inner_puzzle_binding(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    flag: Bool,
+    solution: Any,
+) -> List<Condition> {
+    let conditions = inner(...solution);
+    if flag {
+        conditions
+    } else {
+        [Remark { rest: nil }, ...conditions]
+    }
+}
+
+// Not reported: the puzzle checks each condition before it returns them.
+export fn checked_inner_puzzle(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    let conditions = inner(...solution);
+    for condition in conditions {
+        assert !(condition is CreateCoin);
+    }
+    conditions
+}
+
+// Not reported: a helper checks them.
+export fn inner_puzzle_checked_by_helper(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    at_most_nine(inner(...solution))
+}
+
+fn at_most_nine(conditions: List<Condition>) -> List<Condition> {
+    let count = for _condition in conditions fold count = 0 { count + 1 };
+    assert count < 10;
+    conditions
+}
+
+// Reported: the helper only returns them.
+export fn inner_puzzle_through_helper(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    identity(inner(...solution))
+}
+
+// Not reported: each condition is rebuilt or output on its own.
+export fn morphed_inner_puzzle(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    #[curried] ph: Bytes32,
+    solution: Any,
+) -> List<Condition> {
+    for condition in inner(...solution) {
+        if condition is CreateCoin {
+            CreateCoin { puzzle_hash: ph, amount: condition.amount }
+        } else {
+            condition
+        }
+    }
+}
+
+// Reported: a single condition from the inner puzzle.
+export fn inner_condition(
+    #[curried] make: fn(amount: Int) -> Condition,
+    #[curried] amount: Int,
+) -> List<Condition> {
+    [make(amount)]
+}
+
+// Not reported: what the function returns is in a field of a condition, which is data.
+export fn inner_value(
+    #[curried] morpher: fn(hash: Bytes32) -> Bytes32,
+    #[curried] hash: Bytes32,
+) -> List<Condition> {
+    [CreateCoin { puzzle_hash: morpher(hash), amount: 1 }]
+}
+
+// Reported: in a field of the struct that's returned.
+export fn inner_puzzle_in_struct(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> Out {
+    Out { state: 1, conditions: inner(...solution) }
+}
+
+// Reported: a function that's read from a curried struct.
+export fn inner_puzzle_in_a_field(#[curried] layer: Layer, solution: Any) -> List<Condition> {
+    layer.inner(...solution)
+}
+
+// Reported for the function, and `malleable_condition` reports the amount: the conditions that are
+// built for a function the analysis can't see into are examined for the solution data in them.
+export fn conditions_for_inner_puzzle(
+    #[curried] ph: Bytes32,
+    #[curried] wrap: fn(conditions: List<Condition>) -> List<Condition>,
+    amount: Int,
+) -> List<Condition> {
+    wrap([CreateCoin { puzzle_hash: ph, amount }])
+}
+
+// Not reported: allowed on the statement.
+export fn allowed_statement(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    solution: Any,
+) -> List<Condition> {
+    #[allow(passthrough_conditions)]
+    let conditions = inner(...solution);
+    [Remark { rest: nil }, ...conditions]
+}
+
+// Not reported: tests aren't entrypoints.
+test fn test_case(conditions: List<Condition>) -> List<Condition> {
+    conditions
+}
+
+// Reported: a solution struct that's returned whole holds the conditions.
+export fn whole_struct(out: Out) -> Out {
+    out
+}
+
+// Reported for both: a field of whichever one is chosen.
+export fn field_of_chosen(flag: Bool, a: Sol, b: Sol) -> List<Condition> {
+    let sol = if flag {
+        a
+    } else {
+        b
+    };
+    sol.conditions
+}
+
+// Reported: a field of what a helper returns on one of its paths.
+export fn field_of_helper(sol: Sol) -> List<Condition> {
+    sol_or_empty(sol).conditions
+}
+
+fn sol_or_empty(sol: Sol) -> Sol {
+    if sol.nonce > 3 {
+        return sol;
+    }
+    Sol { nonce: 1, conditions: nil }
+}
+
+// Reported for the conditions, but not for the state that's next to them.
+export fn destructured_branches(
+    flag: Bool,
+    state: Any,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    let (_, chosen) = if flag {
+        (state, conditions)
+    } else {
+        (state, nil as List<Condition>)
+    };
+    chosen
+}
+
+// Reported: the fields of an updated struct.
+export fn field_of_updated(conditions: List<Condition>) -> List<Condition> {
+    Out { ...Out { state: 1, conditions }, state: 2 }.conditions
+}
+
+// Reported: each item of a list that the solution's conditions are only a part of.
+export fn loop_over_spread(conditions: List<Condition>) -> List<Condition> {
+    for condition in [Remark { rest: nil }, ...conditions] { condition }
+}
+
+// Reported: the return type has another reading, but the conditions are still output.
+export fn conditions_or_pair(conditions: List<Condition>) -> List<Condition> | (Int, Bytes32) {
+    conditions
+}
+
+type Puzzle = fn(...solution: Any) -> List<Condition>;
+
+// Reported for the function from the solution, although what it returns is checked.
+export fn checked_chosen_puzzle(
+    #[curried] inner: Puzzle,
+    flag: Bool,
+    puzzle: Puzzle,
+    solution: Any,
+) -> List<Condition> {
+    let chosen = if flag {
+        puzzle
+    } else {
+        inner
+    };
+    let conditions = chosen(...solution);
+    for condition in conditions {
+        assert !(condition is CreateCoin);
+    }
+    conditions
+}
+
+// Not reported: the conditions are built on every path, and the amount is `malleable_condition`'s.
+export fn field_of_built(#[curried] ph: Bytes32, flag: Bool, amount: Int) -> List<Condition> {
+    let out = if flag {
+        Out { state: amount, conditions: [CreateCoin { puzzle_hash: ph, amount }] }
+    } else {
+        Out { state: 2, conditions: nil }
+    };
+    out.conditions
+}
+
+// Not reported: whichever is chosen, a signature covers it.
+export fn field_of_chosen_signed(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    a: Sol,
+    b: Sol,
+) -> List<Condition> {
+    let sol = if flag {
+        a
+    } else {
+        b
+    };
+    [
+        AggSigMe { public_key: pk, message: tree_hash(a) },
+        AggSigMe { public_key: pk, message: tree_hash(b.conditions) },
+        ...sol.conditions,
+    ]
+}
+
+struct Payments {
+    count: Int,
+    payments: List<RawPayment>,
+}
+
+struct RawItem {
+    count: Int,
+    condition: List<Any>,
+}
+
+struct Single {
+    state: Int,
+    condition: Condition,
+}
+
+struct EitherList {
+    state: Int,
+    conditions: List<Condition> | (Int, Bytes32),
+}
+
+type Transform = fn(conditions: List<Condition>) -> List<Condition>;
+
+// Reported for both: a field of whichever one is chosen, whose type only says that it's conditions
+// once it's cast.
+export fn cast_field_of_chosen(flag: Bool, a: Payments, b: Payments) -> List<Condition> {
+    let chosen = if flag {
+        a
+    } else {
+        b
+    };
+    unchecked_cast::<List<Condition>>(chosen.payments)
+}
+
+// Not reported: whichever is chosen, a signature covers it.
+export fn cast_field_of_chosen_signed(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    a: Payments,
+    b: Payments,
+) -> List<Condition> {
+    let chosen = if flag {
+        a
+    } else {
+        b
+    };
+    [
+        AggSigMe { public_key: pk, message: tree_hash(a) },
+        AggSigMe { public_key: pk, message: tree_hash(b.payments) },
+        ...unchecked_cast::<List<Condition>>(chosen.payments),
+    ]
+}
+
+// Reported: a list that's output as a single condition.
+export fn list_as_condition(raw: RawItem) -> List<Condition> {
+    [unchecked_cast::<Condition>(raw.condition)]
+}
+
+// Reported: the same, in a list that's cast.
+export fn list_in_cast_list(raw: List<Any>) -> List<Condition> {
+    [Remark { rest: nil }, ...unchecked_cast::<List<Condition>>([raw])]
+}
+
+// Not reported: a signature covers the list.
+export fn list_as_condition_signed(#[curried] pk: PublicKey, raw: RawItem) -> List<Condition> {
+    [
+        AggSigMe { public_key: pk, message: tree_hash(raw.condition) },
+        unchecked_cast::<Condition>(raw.condition),
+    ]
+}
+
+// Reported: a struct that holds a single condition.
+export fn whole_single(single: Single) -> Single {
+    single
+}
+
+// Reported: a struct that holds conditions in one reading of a field's type.
+export fn whole_either(either: EitherList) -> EitherList {
+    either
+}
+
+// Not reported: the only path that outputs the conditions signs them.
+export fn conditions_or_pair_signed(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    conditions: List<Condition>,
+) -> List<Condition> | (Int, Bytes32) {
+    if flag {
+        return nil;
+    }
+    [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions]
+}
+
+// Reported: the inner puzzle's conditions, in a field of whichever struct is chosen.
+export fn inner_puzzle_in_chosen(
+    #[curried] inner: Puzzle,
+    flag: Bool,
+    solution: Any,
+) -> List<Condition> {
+    let out = if flag {
+        Out { state: 1, conditions: inner(...solution) }
+    } else {
+        Out { state: 2, conditions: nil }
+    };
+    out.conditions
+}
+
+// Not reported: the puzzle checks them.
+export fn inner_puzzle_in_chosen_checked(
+    #[curried] inner: Puzzle,
+    flag: Bool,
+    solution: Any,
+) -> List<Condition> {
+    let out = if flag {
+        Out { state: 1, conditions: inner(...solution) }
+    } else {
+        Out { state: 2, conditions: nil }
+    };
+    for condition in out.conditions {
+        assert !(condition is CreateCoin);
+    }
+    out.conditions
+}
+
+// Reported for the conditions, which one of the puzzle's own functions returns, although they're
+// checked.
+export fn checked_own_function(flag: Bool, conditions: List<Condition>) -> List<Condition> {
+    let transform = if flag {
+        nothing as Transform
+    } else {
+        identity as Transform
+    };
+    let transformed = transform(conditions);
+    for condition in transformed {
+        assert !(condition is CreateCoin);
+    }
+    transformed
+}
+
+fn nothing(_conditions: List<Condition>) -> List<Condition> {
+    nil
+}
+
+struct Holder {
+    _count: Int,
+    value: Any,
+}
+
+type RunPuzzle = fn(puzzle: Puzzle, solution: Any) -> List<Condition>;
+
+// Reported for both: a field that doesn't say what's in it, whichever struct is chosen.
+export fn any_field_of_chosen(flag: Bool, a: Payments, b: Payments) -> List<Condition> {
+    let holder = if flag {
+        Holder { _count: 1, value: a.payments }
+    } else {
+        Holder { _count: 2, value: b.payments }
+    };
+    unchecked_cast::<List<Condition>>(holder.value)
+}
+
+// Not reported: whichever is chosen, a signature covers it.
+export fn any_field_of_chosen_signed(
+    #[curried] pk: PublicKey,
+    flag: Bool,
+    a: Payments,
+    b: Payments,
+) -> List<Condition> {
+    let holder = if flag {
+        Holder { _count: 1, value: a.payments }
+    } else {
+        Holder { _count: 2, value: b.payments }
+    };
+    [
+        AggSigMe { public_key: pk, message: tree_hash(a.payments) },
+        AggSigMe { public_key: pk, message: tree_hash(b) },
+        ...unchecked_cast::<List<Condition>>(holder.value),
+    ]
+}
+
+// Reported: a tuple that's cast to the struct that's returned.
+export fn tuple_as_struct(conditions: List<Condition>) -> Out {
+    (1, (conditions, nil)) as Out
+}
+
+// Reported: a struct that's cast to the tuple that's returned.
+export fn struct_as_tuple(conditions: List<Condition>) -> (Int, (List<Condition>, nil)) {
+    Out { state: 1, conditions } as (Int, (List<Condition>, nil))
+}
+
+// Not reported: the conditions are built, and the state is `malleable_condition`'s.
+export fn built_tuple_as_struct(#[curried] ph: Bytes32, amount: Int) -> Out {
+    unchecked_cast::<Out>((amount, ([CreateCoin { puzzle_hash: ph, amount }], nil)))
+}
+
+// Reported: the second condition can be either one of the last two, since the first list can be empty.
+export fn item_after_spread(
+    #[curried] first: List<Condition>,
+    condition: Condition,
+) -> List<Condition> {
+    let conditions = [...first, Remark { rest: nil }, condition];
+    if conditions is (Any, (Any, Any)) {
+        return [conditions.rest.first];
+    }
+    nil
+}
+
+// Reported: a list that's only a spread is the list.
+export fn spread_as_condition(raw: List<Any>) -> List<Condition> {
+    [unchecked_cast::<Condition>([...raw])]
+}
+
+// Reported for the puzzle, which one of the puzzle's own functions runs, although what it returns is
+// checked.
+export fn checked_own_runner(flag: Bool, puzzle: Puzzle, solution: Any) -> List<Condition> {
+    let run: RunPuzzle = if flag {
+        run_puzzle
+    } else {
+        skip_puzzle
+    };
+    let conditions = run(puzzle, solution);
+    for condition in conditions {
+        assert !(condition is CreateCoin);
+    }
+    conditions
+}
+
+fn run_puzzle(puzzle: Puzzle, solution: Any) -> List<Condition> {
+    puzzle(...solution)
+}
+
+fn skip_puzzle(_puzzle: Puzzle, _solution: Any) -> List<Condition> {
+    nil
+}
+
+// Reported: the payments are in the rest of a struct that's updated before it's cast.
+export fn updated_before_cast(payment: RawPayment) -> Out {
+    let payments = Payments { count: 1, payments: [payment] };
+    unchecked_cast::<Out>(Payments { ...payments, count: 2 })
+}
+
+// Not reported: the payments are replaced.
+export fn replaced_before_cast(payment: RawPayment) -> Out {
+    let payments = Payments { count: 1, payments: [payment] };
+    unchecked_cast::<Out>(Payments { ...payments, payments: nil })
+}
+
+struct StateAndPayments {
+    _conditions: List<Condition>,
+    _state: State,
+    _payments: List<RawPayment>,
+}
+
+struct StateAndConditions {
+    _first: List<Condition>,
+    _state: State,
+    _second: List<Condition>,
+}
+
+// Reported for the payment only: a struct that has conditions can have payments that are cast to them
+// too, and its state isn't.
+export fn payments_next_to_conditions(
+    flag: Bool,
+    state: State,
+    payment: RawPayment,
+) -> StateAndConditions {
+    let chosen = if flag {
+        (1, StateAndPayments { _conditions: nil, _state: state, _payments: [payment] })
+    } else {
+        (2, StateAndPayments { _conditions: nil, _state: state, _payments: nil })
+    };
+    unchecked_cast::<StateAndConditions>(chosen.rest)
+}
+
+struct Renamed {
+    _count: Int,
+    _list: List<Condition>,
+}
+
+// Reported: a struct that's cast to one of the types that can be returned.
+export fn struct_as_union(conditions: List<Condition>) -> Out | (Int, List<Condition>) {
+    Renamed { _count: 1, _list: conditions } as Out
+}
+
+// Not reported: the state isn't conditions in either of them.
+export fn returned_union(#[curried] pk: PublicKey, state: Int, conditions: List<Condition>) -> Out
+    | (Int, List<Condition>)
+{
+    Out {
+        state,
+        conditions: [AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions],
+    }
+}
+
+// Reported: a tuple that's one of the types that can be returned, without a cast.
+export fn optional_tuple(flag: Bool, conditions: List<Condition>) -> (Int, (List<Condition>, nil))
+    | nil
+{
+    if flag {
+        return nil;
+    }
+    (1, (conditions, nil))
+}
+
+// Not reported: the signature covers the conditions.
+export fn optional_tuple_signed(#[curried] pk: PublicKey, conditions: List<Condition>) -> (
+    Int,
+    (List<Condition>, nil),
+)
+    | nil
+{
+    (1, ([AggSigMe { public_key: pk, message: tree_hash(conditions) }, ...conditions], nil))
+}
+
+// Reported: a tuple that's written as a list.
+export fn tuple_as_list(conditions: List<Condition>) -> (Int, (List<Condition>, nil)) {
+    [1, conditions]
+}
+
+// Reported: a list of conditions in one of the types is what comes after the first item in the other.
+export fn list_or_tuple(conditions: List<Condition>) -> List<Condition>
+    | (Int, (List<Condition>, nil))
+{
+    [1, conditions]
+}
+
+// Reported: it's cast to the struct, although it could be the tuple.
+export fn tuple_as_union(conditions: List<Condition>) -> Out | (Int, List<Condition>) {
+    unchecked_cast::<Out | (Int, List<Condition>)>((1, (conditions, nil)))
+}
+
+// Not reported: the state isn't conditions, even if it's a list.
+export fn list_as_state(state: List<Int>) -> (List<Int>, (List<Condition>, nil)) | nil {
+    (state, (nil, nil))
+}
+
+// Reported: a payment that's a tuple.
+export fn tuple_payment(payment: (Int, (Bytes32, (Int, nil)))) -> List<Condition> {
+    unchecked_cast::<List<Condition>>([payment])
+}
+
+struct GenericPayment<T> {
+    _opcode: Int,
+    _puzzle_hash: Bytes32,
+    _amount: T,
+}
+
+fn same<T>(value: T) -> T {
+    value
+}
+
+// Reported: a payment that's a generic struct.
+export fn generic_payment(payment: GenericPayment<Int>) -> List<Condition> {
+    unchecked_cast::<List<Condition>>([same(payment)])
+}
+
+type AliasedPayment<T> = GenericPayment<T>;
+
+// Reported: the same payment, named by a generic alias of the struct.
+export fn aliased_generic_payment(payment: AliasedPayment<Int>) -> List<Condition> {
+    unchecked_cast::<List<Condition>>([same(payment)])
+}
+
+struct Numbers {
+    count: Int,
+    numbers: List<Int>,
+}
+
+// Reported: a list of what's declared as atoms has no layout to recognize it by, but nothing checks
+// what the solution has there, so it's conditions once the struct that it's in is updated and cast.
+export fn atoms_updated_before_cast(numbers: List<Int>) -> Out {
+    let all = Numbers { count: 1, numbers };
+    unchecked_cast::<Out>(Numbers { ...all, count: 2 })
+}
+
+struct StateThenConditions {
+    state: Int,
+    ...conditions: List<Condition>,
+}
+
+// Reported: the struct is laid out as the tuple that it can be cast to, and it still is where a helper
+// returns it first.
+export fn spread_struct_from_helper(conditions: List<Condition>) -> Out | (Int, List<Condition>) {
+    unchecked_cast::<Out | (Int, List<Condition>)>(same(StateThenConditions {
+        state: 1,
+        conditions: [Remark { rest: nil }, ...conditions],
+    }))
+}

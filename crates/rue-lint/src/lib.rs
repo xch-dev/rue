@@ -19,11 +19,15 @@ pub use lints::{BytesAsInt, bytes_as_int};
 pub use sites::*;
 pub use visit::*;
 
-use std::{cell::OnceCell, collections::HashSet};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use rue_ast::AstDocument;
 use rue_diagnostic::{Diagnostic, DiagnosticSeverity, LintLevels, Source};
-use rue_hir::{Database, Declaration, FailureAnalysis};
+use rue_hir::{Database, Declaration, FailureAnalysis, SolutionFlows, SymbolId, solution_flows};
 use rue_options::CompilerOptions;
 use rue_types::BuiltinTypes;
 
@@ -36,13 +40,22 @@ pub struct LintInput<'a> {
     pub documents: Vec<(&'a Source, &'a AstDocument)>,
     /// The declarations that are used externally, such as `main`, tests and exports.
     pub entrypoints: &'a HashSet<Declaration>,
+    /// The functions whose parameters the solution provides: every file's `main` and the main
+    /// file's exports, with re-exports resolved to the declaration they name (see
+    /// `FileTree::solution_entrypoints`).
+    pub solution_entrypoints: &'a HashSet<SymbolId>,
     /// Whether compilation reported any errors. Code that failed to compile may not have recorded
     /// all of its sites, so `expect` attributes aren't checked, as in Rust.
     pub has_errors: bool,
     /// Whether the program is compiled for after hard fork 2.
     pub hard_fork_2: bool,
+    /// The options the program is compiled with.
+    pub options: CompilerOptions,
     /// The declarations that are live, which are computed the first time a pass needs them.
     live: OnceCell<HashSet<Declaration>>,
+    /// The solution flows of each entrypoint, computed the first time a pass needs them and
+    /// shared between the passes that report them.
+    flows: RefCell<HashMap<SymbolId, Rc<SolutionFlows>>>,
     /// Whether values may fail as written, which is shared between the passes that check it.
     failures: FailureAnalysis,
 }
@@ -52,6 +65,7 @@ impl<'a> LintInput<'a> {
         sites: LintSites,
         documents: Vec<(&'a Source, &'a AstDocument)>,
         entrypoints: &'a HashSet<Declaration>,
+        solution_entrypoints: &'a HashSet<SymbolId>,
         has_errors: bool,
         options: &CompilerOptions,
     ) -> Self {
@@ -59,9 +73,12 @@ impl<'a> LintInput<'a> {
             sites,
             documents,
             entrypoints,
+            solution_entrypoints,
             has_errors,
             hard_fork_2: options.hard_fork_2,
+            options: *options,
             live: OnceCell::new(),
+            flows: RefCell::new(HashMap::new()),
             failures: FailureAnalysis::new(options.enforces_operand_limits()),
         }
     }
@@ -69,6 +86,21 @@ impl<'a> LintInput<'a> {
     /// Whether values may fail as written (see [`FailureAnalysis`]).
     pub(crate) fn failures(&self) -> &FailureAnalysis {
         &self.failures
+    }
+
+    /// The malleable conditions and the conditions passed through of an entrypoint, from one
+    /// walk shared between the lints that report them.
+    pub(crate) fn solution_flows(
+        &self,
+        db: &mut Database,
+        function: SymbolId,
+    ) -> Rc<SolutionFlows> {
+        if let Some(flows) = self.flows.borrow().get(&function) {
+            return flows.clone();
+        }
+        let flows = Rc::new(solution_flows(db, function));
+        self.flows.borrow_mut().insert(function, flows.clone());
+        flows
     }
 
     /// The declarations whose code is evaluated, or is needed by code that's kept, starting from

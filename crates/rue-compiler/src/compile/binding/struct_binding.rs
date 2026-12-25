@@ -1,11 +1,11 @@
 use log::debug;
 use rue_ast::{AstNode, AstStructBinding};
-use rue_diagnostic::{DiagnosticKind, SpreadTarget};
+use rue_diagnostic::{DiagnosticKind, MAX_CANDIDATES, SpreadTarget, closest_matches};
 use rue_hir::{BindingSymbol, Declaration, Hir, Symbol, SymbolId, SymbolPath, Value};
 
 use crate::{
     Compiler, CompletionContext, Field, FieldResult, SyntaxField, SyntaxItemKind, compile_field,
-    create_binding, create_binding_for_identifier, field_container,
+    create_binding, create_binding_for_identifier, field_container, field_name_candidates,
 };
 
 pub fn create_struct_binding(
@@ -19,6 +19,13 @@ pub fn create_struct_binding(
 
     let container = field_container(ctx, ty);
     let mut specified_fields = Vec::new();
+    // Every field written in the pattern, so that an unknown one isn't suggested a field that's
+    // already bound, earlier or later
+    let written_fields: Vec<String> = struct_binding
+        .fields()
+        .filter(|field| field.spread().is_none())
+        .filter_map(|field| field.name().map(|name| name.text().to_string()))
+        .collect();
 
     let len = struct_binding.fields().count();
 
@@ -56,10 +63,18 @@ pub fn create_struct_binding(
             FieldResult::Unknown => {
                 debug!("Unresolved field access due to unknown field");
                 let type_name = ctx.type_name(reference.ty);
+                let candidates = closest_matches(
+                    name.text(),
+                    field_name_candidates(ctx, reference.ty)
+                        .into_iter()
+                        .filter(|field| !written_fields.contains(field)),
+                    MAX_CANDIDATES,
+                );
                 ctx.diagnostic(
                     &name,
                     DiagnosticKind::UnknownField(name.text().to_string(), type_name),
-                );
+                )
+                .candidates = candidates;
                 ctx.unresolved()
             }
             FieldResult::Error => {

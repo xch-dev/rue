@@ -17,3 +17,10 @@ tests:
   runtime_cost: 34368
   byte_cost: 6072000
   total_cost: 6106368
+diagnostics:
+- |-
+  `public_key` comes from the solution and flows into the `public_key` field of an `AggSigMe` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at everything_with_signature.rue:45:6
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `delta` comes from the solution and flows into the `message` field of an `AggSigMe` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at everything_with_signature.rue:45:6
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

@@ -45,3 +45,10 @@ tests:
   runtime_cost: 79530
   byte_cost: 8712000
   total_cost: 8791530
+diagnostics:
+- |-
+  `current_metadata.rest` comes from the solution and is passed to a recursive call to `add_url`, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at nft_metadata_updater_updateable.rue:59:16
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `solution.new_url` comes from the solution and is passed to a recursive call to `add_url`, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at nft_metadata_updater_updateable.rue:59:16
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

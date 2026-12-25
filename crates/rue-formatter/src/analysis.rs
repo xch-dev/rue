@@ -413,6 +413,7 @@ fn analyze_nodes(
             | AstNodeKind::StructInitializerField
             | AstNodeKind::StructInitializerSpread
             | AstNodeKind::LiteralExpr
+            | AstNodeKind::HoleExpr
             | AstNodeKind::ConstExpr
             | AstNodeKind::ListItem
             | AstNodeKind::BinaryExpr
@@ -485,6 +486,12 @@ fn analyze_nodes(
                         T!['['] if !delimiter_directly_contains_comments(id, stream, facts) => {
                             facts[id.index()].delimiter_style = Some(DelimiterStyle::Fill);
                         }
+                        // An attribute on a parameter, such as `#[curried]`, stays on the
+                        // parameter's line instead of ending it
+                        T![']']
+                            if node
+                                .parent()
+                                .is_some_and(|p| p.kind() == SyntaxKind::FunctionParameter) => {}
                         T![']'] => facts[id.index()].flags.insert(TokenFlags::ATTRIBUTE_END),
                         _ => {}
                     }

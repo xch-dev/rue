@@ -590,7 +590,11 @@ pub(crate) fn compile_lambda(
             _ => ty,
         };
 
-        let symbol = ctx.alloc_symbol(Symbol::Parameter(ParameterSymbol { name: None, ty }));
+        let symbol = ctx.alloc_symbol(Symbol::Parameter(ParameterSymbol {
+            name: None,
+            ty,
+            curried: false,
+        }));
 
         let name = param
             .binding()

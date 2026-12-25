@@ -10,3 +10,25 @@ tests:
   runtime_cost: 344139
   byte_cost: 22452000
   total_cost: 22796139
+diagnostics:
+- |-
+  `inner_puzzle_hash` comes from the solution and flows into the `puzzle_hash` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at standard_vc_revocation_puzzle.rue:82:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `announcement_nonce` comes from the solution and flows into the `message` field of a `CreateCoinAnnouncement` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at standard_vc_revocation_puzzle.rue:84:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `default_transfer_program_hash` comes from the solution and flows into the `transfer_program_solution` field of a `RunTransferProgram` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at standard_vc_revocation_puzzle.rue:85:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `launcher_id` comes from the solution and flows into the `morpher_solution` field of a `RunTransferProgram` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at standard_vc_revocation_puzzle.rue:85:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `ownership_lineage_proof` comes from the solution and flows into the `lineage_proof` field of a `RunTransferProgram` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at standard_vc_revocation_puzzle.rue:85:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `previous_metadata_hash` comes from the solution and flows into the `morpher_solution` field of a `RunTransferProgram` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at standard_vc_revocation_puzzle.rue:85:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `provider_solution.my_coin_id` comes from the solution and flows into the `transfer_program_solution` field of a `RunTransferProgram` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at standard_vc_revocation_puzzle.rue:85:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

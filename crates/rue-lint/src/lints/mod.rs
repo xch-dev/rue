@@ -13,17 +13,21 @@ mod guards;
 mod hard_fork;
 mod inline_ifs;
 mod inline_values;
+mod malleable_condition;
 mod matches;
 mod naming;
 mod narrowing;
 mod operators;
+mod passthrough_conditions;
 mod prelude;
 mod recursion;
 mod returns;
 mod shadowing;
+mod solution;
 mod statements;
 mod struct_spreads;
 mod syntax;
+mod unchecked_shape;
 mod unions;
 mod unreachable;
 mod unused;
@@ -89,6 +93,18 @@ pub(crate) const INPUT_PASSES: &[InputPass] = &[
         lints: unions::LINTS,
         run: unions::check,
     },
+    InputPass {
+        lints: unchecked_shape::LINTS,
+        run: unchecked_shape::check,
+    },
+    InputPass {
+        lints: malleable_condition::LINTS,
+        run: malleable_condition::check,
+    },
+    InputPass {
+        lints: passthrough_conditions::LINTS,
+        run: passthrough_conditions::check,
+    },
 ];
 
 /// Every [`HirLintPass`], which all run during the same walk over the HIR.
@@ -140,10 +156,12 @@ mod tests {
         }
 
         let entrypoints = std::collections::HashSet::new();
+        let solution_entrypoints = std::collections::HashSet::new();
         let input = LintInput::new(
             crate::LintSites::default(),
             Vec::new(),
             &entrypoints,
+            &solution_entrypoints,
             false,
             &rue_options::CompilerOptions::default(),
         );
