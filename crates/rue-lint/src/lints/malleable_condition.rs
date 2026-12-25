@@ -39,7 +39,6 @@
 use std::collections::HashSet;
 
 use rue_diagnostic::{Lint, Note};
-use rue_hir::malleable_conditions;
 
 use crate::{LintContext, LintInput};
 
@@ -69,7 +68,7 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
     // are all reported.
     let mut seen: HashSet<(String, usize, String, String, String, Vec<String>)> = HashSet::new();
     for (symbol, _) in functions {
-        for finding in malleable_conditions(cx.db_mut(), symbol) {
+        for finding in input.solution_flows(cx.db_mut(), symbol).malleable.clone() {
             // A destructured parameter, such as `(a, b): (Int, Int)`, has no name of its own
             let name = super::solution::parameter_name(cx.db(), finding.parameter)
                 .unwrap_or_else(|| "(destructured parameter)".to_string());

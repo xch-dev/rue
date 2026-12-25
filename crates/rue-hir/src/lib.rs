@@ -20,7 +20,10 @@ mod types;
 mod unresolved;
 mod value;
 
-pub use analysis::{FailureAnalysis, MalleableCondition, malleable_conditions};
+pub use analysis::{
+    FailureAnalysis, MalleableCondition, PassthroughCondition, PassthroughSource, SolutionFlows,
+    malleable_conditions, solution_flows,
+};
 pub use builtin_docs::*;
 pub use builtins::*;
 pub use database::*;

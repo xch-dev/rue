@@ -19,11 +19,15 @@ pub use lints::{BytesAsInt, bytes_as_int};
 pub use sites::*;
 pub use visit::*;
 
-use std::{cell::OnceCell, collections::HashSet};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use rue_ast::AstDocument;
 use rue_diagnostic::{Diagnostic, DiagnosticSeverity, LintLevels, Source};
-use rue_hir::{Database, Declaration, FailureAnalysis, SymbolId};
+use rue_hir::{Database, Declaration, FailureAnalysis, SolutionFlows, SymbolId, solution_flows};
 use rue_options::CompilerOptions;
 use rue_types::BuiltinTypes;
 
@@ -49,6 +53,9 @@ pub struct LintInput<'a> {
     pub options: CompilerOptions,
     /// The declarations that are live, which are computed the first time a pass needs them.
     live: OnceCell<HashSet<Declaration>>,
+    /// The solution flows of each entrypoint, computed the first time a pass needs them and
+    /// shared between the passes that report them.
+    flows: RefCell<HashMap<SymbolId, Rc<SolutionFlows>>>,
     /// Whether values may fail as written, which is shared between the passes that check it.
     failures: FailureAnalysis,
 }
@@ -71,6 +78,7 @@ impl<'a> LintInput<'a> {
             hard_fork_2: options.hard_fork_2,
             options: *options,
             live: OnceCell::new(),
+            flows: RefCell::new(HashMap::new()),
             failures: FailureAnalysis::new(options.enforces_operand_limits()),
         }
     }
@@ -78,6 +86,21 @@ impl<'a> LintInput<'a> {
     /// Whether values may fail as written (see [`FailureAnalysis`]).
     pub(crate) fn failures(&self) -> &FailureAnalysis {
         &self.failures
+    }
+
+    /// The malleable conditions and the conditions passed through of an entrypoint, from one
+    /// walk shared between the lints that report them.
+    pub(crate) fn solution_flows(
+        &self,
+        db: &mut Database,
+        function: SymbolId,
+    ) -> Rc<SolutionFlows> {
+        if let Some(flows) = self.flows.borrow().get(&function) {
+            return flows.clone();
+        }
+        let flows = Rc::new(solution_flows(db, function));
+        self.flows.borrow_mut().insert(function, flows.clone());
+        flows
     }
 
     /// The declarations whose code is evaluated, or is needed by code that's kept, starting from

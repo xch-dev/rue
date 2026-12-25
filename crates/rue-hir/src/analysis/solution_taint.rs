@@ -330,6 +330,157 @@ pub struct MalleableCondition {
     pub srcloc: SrcLoc,
 }
 
+/// Where conditions that are passed through to the output come from: a value that holds
+/// conditions the puzzle did not build.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum PassthroughSource {
+    /// An unmarked entrypoint parameter, or a part of one, output as conditions as it is. Whoever
+    /// provides the solution chooses them, so they are reported unless a trusted signature covers
+    /// them or an assertion pins them to the coin.
+    Solution {
+        parameter: SymbolId,
+        path: Vec<String>,
+    },
+    /// The result of calling a function that is itself solution data (an unmarked function-typed
+    /// parameter, or a function read out of the solution), output as it is. Reported unless the
+    /// function value is bound.
+    SolutionPuzzle {
+        parameter: SymbolId,
+        path: Vec<String>,
+    },
+    /// The result of calling a `#[curried]` function-typed parameter — a trusted inner puzzle,
+    /// fixed when the coin is created. Reported unless the puzzle looks at the result.
+    InnerPuzzle { parameter: SymbolId },
+    /// The result of calling an `extern fn` loaded from a file, output as it is. Reported unless
+    /// the puzzle looks at the result.
+    External { function: SymbolId },
+    /// The result of a callee the analysis can't resolve (an if-selected or computed callee) that
+    /// carries no solution data, output as it is. Reported unless the puzzle looks at the result.
+    Computed,
+}
+
+/// A condition, or list of conditions, the puzzle did not build that reaches the output as it
+/// is — the finding the `passthrough_conditions` lint reports.
+#[derive(Debug, Clone)]
+pub struct PassthroughCondition {
+    pub source: PassthroughSource,
+    /// A single item of the output list, rather than the list or the rest of one.
+    pub item: bool,
+    pub srcloc: SrcLoc,
+}
+
+/// The findings of one walk over an entrypoint: the malleable conditions and the conditions
+/// passed through, so the two lints that report them share the analysis.
+#[derive(Debug, Clone, Default)]
+pub struct SolutionFlows {
+    pub malleable: Vec<MalleableCondition>,
+    pub passthrough: Vec<PassthroughCondition>,
+    /// The step budget ran out, so `passthrough` may be incomplete.
+    pub budget_exceeded: bool,
+}
+
+#[derive(Clone)]
+enum CalleeRoot {
+    Parameter(SymbolId),
+    External(SymbolId),
+    Computed,
+}
+
+#[derive(Clone)]
+enum PassedSource {
+    Solution,
+    Call(CalleeRoot),
+}
+
+struct Passed {
+    source: PassedSource,
+    taint: Taint,
+    region: usize,
+    hir: HirId,
+    srcloc: Option<SrcLoc>,
+    item: bool,
+    enclosing: Vec<(HirId, bool)>,
+    via: Vec<SymbolId>,
+    typed: bool,
+    ty: Option<TypeId>,
+    in_cast: bool,
+}
+
+/// Whether a value of the type can be, or hold, a condition: a variant of the element type is
+/// somewhere in it, or the type doesn't say what's in it (`Any`, a generic type, a function). A
+/// named struct that isn't a variant is data, even with `Any` fields, unless a cast turns it into
+/// a condition (decided after the walk from `cast_conditions`).
+fn may_hold_conditions(db: &Database, ty: TypeId, elements: &[TypeId]) -> bool {
+    // Whether the type is inside of a struct that isn't a condition, which is data unless it's
+    // cast: only a condition that its fields are declared to hold counts there.
+    let mut stack = vec![(ty, false)];
+    let mut visited = HashSet::new();
+    while let Some((ty, in_struct)) = stack.pop() {
+        if !visited.insert((ty, in_struct)) {
+            continue;
+        }
+        match db.ty(ty) {
+            Type::Ref(inner) => stack.push((*inner, in_struct)),
+            Type::Alias(alias) => stack.push((alias.inner, in_struct)),
+            Type::Union(union) => stack.extend(union.types.iter().map(|&ty| (ty, in_struct))),
+            Type::Pair(pair) => stack.extend([(pair.first, in_struct), (pair.rest, in_struct)]),
+            Type::Struct(struct_) => {
+                if is_variant(db, struct_, elements) {
+                    return true;
+                }
+                stack.push((struct_.inner, true));
+            }
+            Type::Atom(_) | Type::Never => {}
+            _ if in_struct => {}
+            _ => return true,
+        }
+    }
+    false
+}
+
+/// Every reference node reachable from a node, by the symbol it refers to: the body's
+/// statements and values, binding and constant values, and function bodies (references, lambdas,
+/// nested programs). Used to tell whether the puzzle looks at a value it also outputs.
+fn reachable_references(db: &Database, root: HirId) -> HashMap<SymbolId, HashSet<HirId>> {
+    let mut references: HashMap<SymbolId, HashSet<HirId>> = HashMap::new();
+    let mut visited: HashSet<HirId> = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(hir) = stack.pop() {
+        if !visited.insert(hir) {
+            continue;
+        }
+        let node = db.hir(hir);
+        match node {
+            Hir::Reference(symbol) => {
+                references.entry(*symbol).or_default().insert(hir);
+                match db.symbol(*symbol) {
+                    Symbol::Binding(binding) => stack.push(binding.value.hir),
+                    Symbol::Constant(constant) => stack.push(constant.value.hir),
+                    Symbol::Function(function) => stack.push(function.body),
+                    _ => {}
+                }
+            }
+            Hir::Lambda(symbol) | Hir::Program(symbol) => {
+                if let Symbol::Function(function) = db.symbol(*symbol) {
+                    stack.push(function.body);
+                }
+            }
+            Hir::Block(block) => {
+                for statement in &block.statements {
+                    if let Statement::Let(symbol, _) = statement
+                        && let Symbol::Binding(binding) = db.symbol(*symbol)
+                    {
+                        stack.push(binding.value.hir);
+                    }
+                }
+            }
+            _ => {}
+        }
+        stack.extend(node.children());
+    }
+    references
+}
+
 /// The solution data of an entrypoint: its parameters not marked `#[curried]`, which whoever
 /// provides the solution chooses.
 fn solution_parameters(db: &Database, function: &FunctionSymbol) -> HashSet<SymbolId> {
@@ -1674,25 +1825,30 @@ fn loop_covered(
 /// assertion pinning it to the coin. `function` must be a function that's built as an
 /// entrypoint, such as a file's `main` or an export; anything else returns no findings.
 pub fn malleable_conditions(db: &mut Database, function: SymbolId) -> Vec<MalleableCondition> {
+    solution_flows(db, function).malleable
+}
+
+/// The malleable conditions and the conditions passed through of an entrypoint, from one walk
+/// over its body, so the two lints that report them share the analysis. `function` must be a
+/// function that's built as an entrypoint, such as a file's `main` or an export; anything else
+/// returns no findings.
+pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
     let Symbol::Function(symbol) = db.symbol(function) else {
-        return Vec::new();
+        return SolutionFlows::default();
     };
     if symbol.kind == FunctionKind::External {
-        return Vec::new();
+        return SolutionFlows::default();
     }
     let function = symbol.clone();
 
     let sources = solution_parameters(db, &function);
-    if sources.is_empty() {
-        return Vec::new();
-    }
 
     let (elements, elements_overflow) = condition_elements(db, function.return_type);
     // With no condition element in the return type, no candidate can classify as a condition
     // and no unexamined call is reported, so the analysis would find nothing: skip the walk.
     // An overflowed walk fails closed instead: every struct is treated as a condition.
     if elements.is_empty() && !elements_overflow {
-        return Vec::new();
+        return SolutionFlows::default();
     }
 
     let return_type = rue_types::substitute(db.types_mut(), function.return_type);
@@ -1762,11 +1918,17 @@ pub fn malleable_conditions(db: &mut Database, function: SymbolId) -> Vec<Mallea
         next_frame_id: 0,
         steps: 0,
         budget_exceeded: false,
+        passed: Vec::new(),
+        projecting: 0,
+        via: Vec::new(),
+        whole_refs: HashMap::new(),
     };
     walker.walk_output(function.body, &Vec::new(), 0, true);
     let Walker {
         regions,
         candidates,
+        passed,
+        whole_refs,
         unexamined,
         referenced_params,
         casts,
@@ -2128,6 +2290,193 @@ pub fn malleable_conditions(db: &mut Database, function: SymbolId) -> Vec<Mallea
     }
     findings.retain(|finding| !finding.condition.is_empty());
 
+    // Classify each value recorded as passed through to the output whole (see `Passed`): drop
+    // the ones in regions that always raise, the ones inside a struct that classifies as a
+    // condition (their fields are data, which the malleable findings cover), and the ones whose
+    // type holds no condition and isn't cast to one; then apply each source family's rule.
+    let references = reachable_references(db, function.body);
+    let looked_at = |pass: &Passed| {
+        pass.via.iter().any(|symbol| {
+            let all = references.get(symbol).map_or(0, HashSet::len);
+            let whole = whole_refs.get(symbol).map_or(0, HashSet::len);
+            all > whole
+        })
+    };
+    let mut passthrough: Vec<(PassthroughSource, bool, HirId, Option<SrcLoc>)> = Vec::new();
+    for pass in &passed {
+        if region_raises(pass.region, &regions) {
+            continue;
+        }
+        let is_data = pass.enclosing.iter().any(|&(enclosing, _)| {
+            classify_struct(db, enclosing, &elements, elements_overflow, &mut cache)
+                .is_some_and(|classified| classified.is_condition)
+        });
+        if is_data {
+            continue;
+        }
+        // A value whose type holds no condition is one if a struct in it is cast to one
+        if !pass.typed {
+            let cast = (pass.in_cast || casts_lost)
+                && pass.ty.is_some_and(|ty| {
+                    let ty = rue_types::substitute(db.types_mut(), ty);
+                    structs_in(db, ty).iter().any(|struct_| {
+                        cast_conditions.contains(struct_) || cast_parts.contains(struct_)
+                    })
+                });
+            if !cast {
+                continue;
+            }
+        }
+        match &pass.source {
+            PassedSource::Solution => {
+                let mut entries: Vec<&Entry> = pass.taint.iter().collect();
+                entries.sort_by_key(|entry| (entry.parameter.index(), entry.path.clone()));
+                for entry in entries {
+                    if !bound_at(
+                        pass.region,
+                        entry.parameter,
+                        &entry.path,
+                        &entry.loop_root,
+                        &coverage,
+                        false,
+                    ) {
+                        passthrough.push((
+                            PassthroughSource::Solution {
+                                parameter: entry.parameter,
+                                path: shown_path(&entry.path),
+                            },
+                            pass.item,
+                            pass.hir,
+                            pass.srcloc.clone(),
+                        ));
+                    }
+                }
+            }
+            PassedSource::Call(CalleeRoot::Parameter(parameter)) => {
+                if sources.contains(parameter) {
+                    if !bound_at(pass.region, *parameter, &[], &Vec::new(), &coverage, false) {
+                        passthrough.push((
+                            PassthroughSource::SolutionPuzzle {
+                                parameter: *parameter,
+                                path: Vec::new(),
+                            },
+                            pass.item,
+                            pass.hir,
+                            pass.srcloc.clone(),
+                        ));
+                    }
+                } else if !looked_at(pass) {
+                    passthrough.push((
+                        PassthroughSource::InnerPuzzle {
+                            parameter: *parameter,
+                        },
+                        pass.item,
+                        pass.hir,
+                        pass.srcloc.clone(),
+                    ));
+                }
+            }
+            PassedSource::Call(CalleeRoot::External(_)) if looked_at(pass) => {}
+            PassedSource::Call(CalleeRoot::External(function)) => {
+                passthrough.push((
+                    PassthroughSource::External {
+                        function: *function,
+                    },
+                    pass.item,
+                    pass.hir,
+                    pass.srcloc.clone(),
+                ));
+            }
+            PassedSource::Call(CalleeRoot::Computed) => {
+                // The callee's own solution data, if it's a pure projection of the solution
+                let mut entries: Vec<&Entry> =
+                    pass.taint.iter().filter(|entry| entry.structural).collect();
+                entries.sort_by_key(|entry| (entry.parameter.index(), entry.path.clone()));
+                if entries.is_empty() && !looked_at(pass) {
+                    passthrough.push((
+                        PassthroughSource::Computed,
+                        pass.item,
+                        pass.hir,
+                        pass.srcloc.clone(),
+                    ));
+                }
+                for entry in entries {
+                    if !bound_at(
+                        pass.region,
+                        entry.parameter,
+                        &entry.path,
+                        &entry.loop_root,
+                        &coverage,
+                        false,
+                    ) {
+                        passthrough.push((
+                            PassthroughSource::SolutionPuzzle {
+                                parameter: entry.parameter,
+                                path: shown_path(&entry.path),
+                            },
+                            pass.item,
+                            pass.hir,
+                            pass.srcloc.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let mut seen_pass = HashSet::new();
+    let mut passthrough: Vec<PassthroughCondition> = passthrough
+        .into_iter()
+        .filter_map(|(source, item, hir, srcloc)| {
+            let own = db.hir_srcloc(hir).cloned();
+            let srcloc = match own {
+                Some(srcloc) if matches!(srcloc.source.kind, SourceKind::File(_)) => Some(srcloc),
+                own => srcloc
+                    .or(own)
+                    .or_else(|| db.hir_srcloc(function.body).cloned()),
+            }?;
+            if !seen_pass.insert((
+                format!("{:?}", srcloc.source.kind),
+                srcloc.span.start,
+                source.clone(),
+                item,
+            )) {
+                return None;
+            }
+            Some(PassthroughCondition {
+                source,
+                item,
+                srcloc,
+            })
+        })
+        .collect();
+    // Reported in source order, so the diagnostics don't depend on hash iteration order: by
+    // location, then by source variant in declaration order, then by parameter and path.
+    let variant_order = |source: &PassthroughSource| match source {
+        PassthroughSource::Solution { .. } => 0,
+        PassthroughSource::SolutionPuzzle { .. } => 1,
+        PassthroughSource::InnerPuzzle { .. } => 2,
+        PassthroughSource::External { .. } => 3,
+        PassthroughSource::Computed => 4,
+    };
+    let source_key = |source: &PassthroughSource| match source {
+        PassthroughSource::Solution { parameter, path }
+        | PassthroughSource::SolutionPuzzle { parameter, path } => {
+            (parameter.index(), path.clone())
+        }
+        PassthroughSource::InnerPuzzle { parameter } => (parameter.index(), Vec::new()),
+        PassthroughSource::External { function } => (function.index(), Vec::new()),
+        PassthroughSource::Computed => (usize::MAX, Vec::new()),
+    };
+    passthrough.sort_by_key(|finding| {
+        (
+            format!("{:?}", finding.srcloc.source.kind),
+            finding.srcloc.span.start,
+            variant_order(&finding.source),
+            source_key(&finding.source),
+            finding.item,
+        )
+    });
+
     // One finding per condition site, parameter and field, keeping the shortest path (then the
     // lexicographically smallest, so the choice doesn't depend on hash iteration order), reported
     // in source order so the diagnostics don't depend on hash iteration order.
@@ -2157,7 +2506,7 @@ pub fn malleable_conditions(db: &mut Database, function: SymbolId) -> Vec<Mallea
         )
     });
 
-    findings
+    let malleable = findings
         .into_iter()
         .filter_map(|finding| {
             // The finding's own node when it's user code; otherwise the user-code call site
@@ -2189,7 +2538,12 @@ pub fn malleable_conditions(db: &mut Database, function: SymbolId) -> Vec<Mallea
                 srcloc,
             })
         })
-        .collect()
+        .collect();
+    SolutionFlows {
+        malleable,
+        passthrough,
+        budget_exceeded,
+    }
 }
 
 /// What a struct initializer constructs, once classified: its variant name without the enum's
@@ -3201,6 +3555,17 @@ struct Walker<'a> {
     /// Whether the step budget ran out: the results may be incomplete, and this is reported
     /// loudly rather than returned silently.
     budget_exceeded: bool,
+    /// Values recorded as passed through to the output whole, classified after the walk.
+    passed: Vec<Passed>,
+    /// How many projections (`first`/`rest`) the walk is inside: a projected part of a value is
+    /// not the value output whole.
+    projecting: usize,
+    /// The bindings and helper parameters that carry a passed-through value to the output, so
+    /// the classification can tell whether the puzzle looks at it anywhere else.
+    via: Vec<SymbolId>,
+    /// The reference nodes at which each symbol is read as a whole value in output structure,
+    /// against which `reachable_references` is compared to tell a look-at from an output.
+    whole_refs: HashMap<SymbolId, HashSet<HirId>>,
 }
 
 impl Walker<'_> {
@@ -4152,6 +4517,11 @@ impl Walker<'_> {
                 }
             }
             Hir::FieldAccess(access) => {
+                let noted = matches!(access.kind, FieldKind::Path(_))
+                    && self.note_solution_passthrough(hir, env, region, structure, &read_as);
+                if noted {
+                    self.projecting += 1;
+                }
                 // A field of a constructor or binding is followed to the field's value; anything
                 // else is walked whole, which can only look inside more than is output, so what
                 // it finds are uses only, never bindings.
@@ -4250,6 +4620,9 @@ impl Walker<'_> {
                         }
                     },
                 }
+                if noted {
+                    self.projecting -= 1;
+                }
             }
             Hir::Reference(symbol) => match self.db.symbol(*symbol) {
                 Symbol::Binding(binding) => {
@@ -4257,7 +4630,12 @@ impl Walker<'_> {
                     self.in_binding_value = true;
                     self.cut_field = cut_field;
                     self.see_type(&mut read_as, binding.value.ty);
+                    if structure && self.projecting == 0 {
+                        self.whole_refs.entry(*symbol).or_default().insert(hir);
+                    }
+                    self.via.push(*symbol);
                     self.walk_same(&read_as, binding.value.hir, env, region, structure);
+                    self.via.pop();
                     self.in_binding_value = saved;
                 }
                 Symbol::Constant(constant) => {
@@ -4277,14 +4655,22 @@ impl Walker<'_> {
                     if structure && !self.in_list_item && self.enclosing.is_empty() {
                         self.referenced_params[region].insert(*symbol);
                     }
+                    if lookup_arg(env, *symbol).is_none() {
+                        self.note_solution_passthrough(hir, env, region, structure, &read_as);
+                    }
                     if let Some((args, frame)) = lookup_arg(env, *symbol) {
                         let visiting =
                             std::mem::replace(&mut self.visiting, frame.visiting.clone());
                         let saved = self.in_arg_walk;
                         self.in_arg_walk = true;
+                        if structure && self.projecting == 0 {
+                            self.whole_refs.entry(*symbol).or_default().insert(hir);
+                        }
+                        self.via.push(*symbol);
                         for arg in args {
                             self.walk_same(&read_as, arg, &frame.caller, region, structure);
                         }
+                        self.via.pop();
                         self.in_arg_walk = saved;
                         self.visiting = visiting;
                     }
@@ -4476,7 +4862,18 @@ impl Walker<'_> {
                 if let Hir::Reference(parameter) = self.db.hir(*child) {
                     self.projections.push(*parameter);
                 }
+                let projects = matches!(op, UnaryOp::First | UnaryOp::Rest);
+                if projects {
+                    let item = self.in_list_item;
+                    self.in_list_item = saved;
+                    self.note_solution_passthrough(hir, env, region, structure, &read_as);
+                    self.in_list_item = item;
+                    self.projecting += 1;
+                }
                 self.walk_output(*child, env, region, base_structure);
+                if projects {
+                    self.projecting -= 1;
+                }
                 self.projections.truncate(projections);
                 self.in_list_item = saved;
             }
@@ -4729,17 +5126,142 @@ impl Walker<'_> {
                         }
                         self.walk_output(arg, env, region, false);
                     }
+                    if self.passes_whole(structure) {
+                        let taint = if callee_value.pure && !callee_value.unknown {
+                            callee_value.taint.clone()
+                        } else {
+                            Taint::new()
+                        };
+                        self.passed.push(Passed {
+                            source: PassedSource::Call(CalleeRoot::Computed),
+                            taint,
+                            region,
+                            hir,
+                            srcloc: self.passed_srcloc(hir),
+                            item: self.in_list_item,
+                            enclosing: self.enclosing.clone(),
+                            via: self.via.clone(),
+                            typed: self.typed_as_conditions(hir, &read_as),
+                            ty: self.db.hir_type(hir),
+                            in_cast: self.in_cast,
+                        });
+                    }
                 } else {
-                    // A callee whose body can't be seen — an inner puzzle, or a function that's
-                    // loaded from a file — may output what it's given, so the conditions that
-                    // are built for it here are walked, for uses only: it may also drop them,
-                    // so a signature among them binds nothing.
+                    if self.passes_whole(structure) {
+                        let root = self.callee_root(call.function, env, CALLEE_DEPTH);
+                        self.passed.push(Passed {
+                            source: PassedSource::Call(root),
+                            taint: Taint::new(),
+                            region,
+                            hir,
+                            srcloc: self.passed_srcloc(hir),
+                            item: self.in_list_item,
+                            enclosing: self.enclosing.clone(),
+                            via: self.via.clone(),
+                            typed: self.typed_as_conditions(hir, &read_as),
+                            ty: self.db.hir_type(hir),
+                            in_cast: self.in_cast,
+                        });
+                    }
+                    // r52 optional hardening
                     for &arg in &call.args {
                         self.walk_output(arg, env, region, false);
                     }
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Whether the value at this node is output whole, as conditions passed through: in output
+    /// structure, not inside a `first`/`rest` projection, not inside the arguments of a cut
+    /// recursive call, not inside a struct initializer that is itself in list-item position, and
+    /// in a position that is a list item, holds a list, or is unknown.
+    fn passes_whole(&self, structure: bool) -> bool {
+        structure
+            && self.projecting == 0
+            && !self.in_cut_args
+            && !self.enclosing.iter().any(|&(_, in_item)| in_item)
+            && (self.in_list_item
+                || holds_list(&self.shape)
+                || matches!(&*self.shape, Shape::Unknown))
+    }
+
+    fn typed_as_conditions(&self, hir: HirId, read_as: &[ReadAs]) -> bool {
+        self.db
+            .hir_type(hir)
+            .is_none_or(|ty| may_hold_conditions(self.db, ty, self.elements))
+            || read_as.iter().any(|part| {
+                part.from.is_empty()
+                    && types_at(self.db, part.ty, &part.path, self.elements)
+                        .0
+                        .iter()
+                        .any(|&ty| may_hold_conditions(self.db, ty, self.elements))
+            })
+    }
+
+    fn passed_srcloc(&self, hir: HirId) -> Option<SrcLoc> {
+        match self.db.hir_srcloc(hir) {
+            Some(srcloc) if matches!(srcloc.source.kind, SourceKind::File(_)) => {
+                Some(srcloc.clone())
+            }
+            own => self.last_srcloc.clone().or_else(|| own.cloned()),
+        }
+    }
+
+    fn note_solution_passthrough(
+        &mut self,
+        hir: HirId,
+        env: &Env,
+        region: usize,
+        structure: bool,
+        read_as: &[ReadAs],
+    ) -> bool {
+        if !self.passes_whole(structure) {
+            return false;
+        }
+        let value = self.value_of(hir, env, FIELDS_DEPTH);
+        if !value.pure || value.unknown || value.taint.is_empty() {
+            return false;
+        }
+        self.passed.push(Passed {
+            source: PassedSource::Solution,
+            taint: value.taint,
+            region,
+            hir,
+            srcloc: self.passed_srcloc(hir),
+            item: self.in_list_item,
+            enclosing: self.enclosing.clone(),
+            via: self.via.clone(),
+            typed: self.typed_as_conditions(hir, read_as),
+            ty: self.db.hir_type(hir),
+            in_cast: self.in_cast,
+        });
+        true
+    }
+
+    fn callee_root(&self, hir: HirId, env: &Env, depth: usize) -> CalleeRoot {
+        if depth == 0 {
+            return CalleeRoot::Computed;
+        }
+        match self.db.hir(hir) {
+            Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                Symbol::Function(function) if function.kind == FunctionKind::External => {
+                    CalleeRoot::External(*symbol)
+                }
+                Symbol::Parameter(_) => match lookup_arg(env, *symbol) {
+                    None => CalleeRoot::Parameter(*symbol),
+                    Some((args, frame)) if args.len() == 1 => {
+                        self.callee_root(args[0], &frame.caller, depth - 1)
+                    }
+                    Some(_) => CalleeRoot::Computed,
+                },
+                Symbol::Binding(binding) => self.callee_root(binding.value.hir, env, depth - 1),
+                Symbol::Constant(constant) => self.callee_root(constant.value.hir, env, depth - 1),
+                _ => CalleeRoot::Computed,
+            },
+            Hir::Cast(inner) => self.callee_root(*inner, env, depth - 1),
+            _ => CalleeRoot::Computed,
         }
     }
 
