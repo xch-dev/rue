@@ -1,0 +1,13 @@
+diagnostics:
+- |-
+  Unresolved import `Alphb` at candidates_hidden.rue:5:8
+    note: did you mean `Alpha`?
+- Unresolved import `Alpha` at candidates_hidden.rue:6:15
+- Unresolved import `sha256` at candidates_hidden.rue:7:15
+- |-
+  Field `host` of struct `Alpha` is never read at candidates_hidden.rue:16:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- Undeclared symbol `sha265` at candidates_hidden.rue:21:17
+- |-
+  Unknown field `hots` on type `Alpha` at candidates_hidden.rue:23:11
+    note: did you mean `host`?

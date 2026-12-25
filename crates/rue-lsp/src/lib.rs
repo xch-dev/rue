@@ -1147,6 +1147,12 @@ fn diagnostic(
     let mut message = diagnostic.kind.to_string();
     let mut related_information = Vec::new();
 
+    // What a misspelled name might have meant, like the command line's `note: did you mean ...?`
+    if let Some(candidates) = diagnostic.candidates_note() {
+        message.push('\n');
+        message.push_str(&candidates);
+    }
+
     // Notes that point to a file are shown at that location if the client supports it, and the
     // rest are part of the message
     for note in &diagnostic.notes {

@@ -1,4 +1,6 @@
+mod candidates;
 mod diagnostic;
+mod json;
 mod kind;
 mod line_col;
 mod line_index;
@@ -8,7 +10,9 @@ mod severity;
 mod srcloc;
 mod suggestion;
 
+pub use candidates::*;
 pub use diagnostic::*;
+pub use json::*;
 pub use kind::*;
 pub use line_col::*;
 pub use line_index::*;
