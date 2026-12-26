@@ -430,3 +430,67 @@ test fn lambda_parameters() {
     );
     assert last == 5;
 }
+
+// A type parameter could be a `1` as well, so that pair is kept until the rest is checked
+#[allow(indistinguishable_union_member)]
+fn generic_part_survives<T>(value: (T, (Int, Int)) | (1, Point)) -> Int {
+    let is_struct = value.rest is (Any, (Any, Any));
+
+    if value.first is 1 {
+        if value.rest is (Any, (Any, Any)) {
+            return 1;
+        }
+        return 2;
+    }
+
+    if is_struct {
+        3
+    } else {
+        value.rest.first
+    }
+}
+
+test fn surviving_generic_parts() {
+    assert generic_part_survives::<Int>((1, (5, 6))) == 2;
+    assert generic_part_survives::<Int>((1, Point { x: 5, y: 6 })) == 1;
+    assert generic_part_survives::<Int>((2, (5, 6))) == 5;
+}
+
+fn map<A, B>(list: List<A>, function: fn(item: A) -> B) -> List<B> {
+    if list is nil {
+        return nil;
+    }
+
+    [function(list.first), ...map(list.rest, function)]
+}
+
+fn apply<A>(
+    value: (0, List<A>) | (1, (A, A)),
+    function: fn(value: (0, List<A>) | (1, (A, A))) -> Int,
+) -> Int {
+    function(value)
+}
+
+test fn inferred_lambda_parameters() {
+    let shapes: List<Shape> = [(0, (5, 6)), (1, Point { x: 7, y: 8 }), (2, HASH)];
+    let sizes = map(
+        shapes,
+        fn(shape) => if shape.first is 0 {
+            shape.rest.rest
+        } else if shape.first is 1 {
+            shape.rest.y
+        } else {
+            shape.rest.length
+        },
+    );
+    assert sizes is (6, (8, (32, nil)));
+
+    assert apply(
+        (1, (3, 4)),
+        fn(value) => if value.first is 1 {
+            value.rest.first
+        } else {
+            100
+        },
+    ) == 3;
+}

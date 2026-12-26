@@ -40,10 +40,24 @@ fn pair_pattern(value: (0, (Int, Int)) | (1, Point)) -> Int {
     x
 }
 
+// The first guard on the rest can't fail, so nothing is left after it, which is an error to read a
+// field of even though it's never reached, the same as after a guard on the whole value
+fn nothing_left(value: (0, (Int, Int)) | (1, Point)) -> Int {
+    if value.first is 0 {
+        if value.rest is (Int, Int) {
+            return 1;
+        }
+
+        return value.rest.x;
+    }
+
+    2
+}
+
 export fn main(
     a: (0, (Int, Int)) | (1, Bytes32),
     b: (0, (Int, Int)) | (0, Point) | (1, Bytes32),
     c: (0, (Int, Int)) | (1, Point),
 ) -> Int {
-    ruled_out(a) + not_ruled_out(b) + pair_pattern(c)
+    ruled_out(a) + not_ruled_out(b) + pair_pattern(c) + nothing_left(c)
 }

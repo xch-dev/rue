@@ -11,3 +11,5 @@ diagnostics:
     note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
 - Unused binding `rest` at other_parts_errors.rue:33:17
 - Cannot destructure type `Point` into a pair at other_parts_errors.rue:39:9
+- Unnecessary type guard from `(Int, Int)` to `(Int, Int)`, since they are already compatible types at other_parts_errors.rue:47:12
+- Unknown field `x` on type `Never` at other_parts_errors.rue:51:27

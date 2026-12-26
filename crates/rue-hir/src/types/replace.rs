@@ -83,8 +83,11 @@ fn replace_type_inner(
     let Some(next) = path.first().copied() else {
         let ty = rue_types::intersect(db.types_mut(), builtins, from, to.ty);
 
-        let mut left = ty;
-        let mut impossible = rue_types::is_uninhabited(db.types_mut(), left);
+        let mut impossible = rue_types::is_uninhabited(db.types_mut(), ty);
+
+        // This starts from the type before the intersection, which is only what it's intersected
+        // with if that's a type parameter
+        let mut left = from;
 
         for &not in &to.not {
             if impossible {
