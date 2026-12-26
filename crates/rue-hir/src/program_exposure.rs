@@ -34,14 +34,16 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    mem,
     rc::Rc,
 };
 
 use id_arena::Arena;
 use indexmap::IndexSet;
 use rue_types::{
-    BuiltinTypes, Check, Type, TypeId, TypePath, checks_opaque_value, contains_opaque_value,
-    extract_structs, function_types, is_function_at, may_contain_function, part_types, substitute,
+    BuiltinTypes, Check, Type, TypeId, TypePath, can_be_opaque, can_be_struct, checks_opaque_value,
+    contains_opaque_value, extract_structs, function_types, is_function_at, may_contain_function,
+    part_types, rules_out_function, substitute,
 };
 
 use crate::{
@@ -109,10 +111,12 @@ fn evaluate_roots(
         evaluator.evaluate_root(root, entrypoints.contains(&root));
     }
 
-    while let Some(call) = evaluator.queue.pop()
-        && !evaluator.has_given_up()
-    {
-        evaluator.run(call);
+    // Each call that's waiting is evaluated once before the ones that are added in the meantime, so
+    // that they've got more of what's changed by then
+    while !evaluator.queue.is_empty() && !evaluator.has_given_up() {
+        for call in mem::take(&mut evaluator.queue) {
+            evaluator.run(call);
+        }
     }
 
     (!evaluator.has_given_up()).then(|| evaluator.exposed_programs())
@@ -190,6 +194,9 @@ enum Code {
     Symbol(SymbolId),
     /// A const expression, which is evaluated as a program of its own.
     Const(HirId),
+    /// What functions that aren't known can do with something they're given as the type, which has
+    /// been substituted: inspect it, and call the functions in it.
+    Outside(TypeId),
 }
 
 /// What tells the calls of a function apart.
@@ -513,6 +520,10 @@ impl<'a> Evaluator<'a> {
     fn evaluate(&mut self, id: CallId) -> Contents {
         let symbol = match self.calls[id.0].key.code {
             Code::Const(value) => return self.visit(id, value),
+            Code::Outside(ty) => {
+                self.evaluate_outside(id, ty);
+                return Contents::default();
+            }
             Code::Symbol(symbol) => symbol,
         };
 
@@ -520,7 +531,13 @@ impl<'a> Evaluator<'a> {
             Symbol::Function(function) if function.kind == FunctionKind::External => {
                 let return_type = function.return_type;
 
-                for (index, argument) in self.calls[id.0].key.arguments.clone().iter().enumerate() {
+                for (index, argument) in self.calls[id.0]
+                    .key
+                    .arguments
+                    .clone()
+                    .into_iter()
+                    .enumerate()
+                {
                     if let Some(ty) = self.parameter_type(symbol, index) {
                         let ty = self.substituted(ty);
                         self.pass_outside(id, argument, ty);
@@ -602,6 +619,7 @@ impl<'a> Evaluator<'a> {
             let Some(found) = found else {
                 stack.extend(&call.key.parents);
                 self.depend(id, Dependency::Parents(current));
+                self.depend(id, Dependency::Local(current, symbol));
                 continue;
             };
 
@@ -624,9 +642,11 @@ impl<'a> Evaluator<'a> {
             return;
         };
         let value = binding.value.clone();
-        let mut contents = self.visit(id, value.hir);
+        let contents = self.visit(id, value.hir);
 
-        // The type of a field that's bound by a pattern is only recorded in its binding
+        // The type of a value or field that's bound by a pattern is only recorded in its binding
+        let mut contents = self.narrow(contents, self.type_of(value.hir), Some(value.ty));
+
         if is_part(self.db.hir(value.hir)) {
             self.apply_type(&mut contents, Some(value.ty));
         }
@@ -651,31 +671,10 @@ impl<'a> Evaluator<'a> {
 
     fn visit_inner(&mut self, id: CallId, hir: HirId) -> Contents {
         match self.db.hir(hir).clone() {
-            Hir::Reference(symbol) => match self.db.symbol(symbol) {
-                Symbol::Function(_) => self.function_value(id, symbol, hir, false),
-                // A constant that's declared can't depend on the program it's in, since it would
-                // depend on itself, which is reported where it's declared. The default value of a
-                // field is a constant without a name, which can.
-                Symbol::Constant(constant) => {
-                    let program = self.program_of(id).filter(|_| constant.name.is_none());
-                    self.returned_from(
-                        id,
-                        CallKey::without_arguments(program, Code::Symbol(symbol)),
-                    )
-                }
-                Symbol::Binding(_) => {
-                    // Not every binding has a statement, such as one that a pattern binds
-                    if self.calls[id.0].bindings.contains_key(&symbol)
-                        || self.local(id, symbol).is_none()
-                    {
-                        self.visit_binding(id, symbol);
-                    }
-
-                    self.local(id, symbol).unwrap_or_default()
-                }
-                Symbol::Parameter(_) => self.local(id, symbol).unwrap_or_default(),
-                Symbol::Unresolved | Symbol::Module(_) | Symbol::Builtin(_) => Contents::default(),
-            },
+            Hir::Reference(symbol) => {
+                let contents = self.visit_symbol(id, hir, symbol);
+                self.narrow(contents, self.declared_type(hir), self.db.hir_type(hir))
+            }
             Hir::Lambda(function) => {
                 let key = &self.calls[id.0].key;
                 self.makes_lambdas.insert((key.program, key.code));
@@ -783,6 +782,34 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    fn visit_symbol(&mut self, id: CallId, hir: HirId, symbol: SymbolId) -> Contents {
+        match self.db.symbol(symbol) {
+            Symbol::Function(_) => self.function_value(id, symbol, hir, false),
+            // A constant that's declared can't depend on the program it's in, since it would
+            // depend on itself, which is reported where it's declared. The default value of a
+            // field is a constant without a name, which can.
+            Symbol::Constant(constant) => {
+                let program = self.program_of(id).filter(|_| constant.name.is_none());
+                self.returned_from(
+                    id,
+                    CallKey::without_arguments(program, Code::Symbol(symbol)),
+                )
+            }
+            Symbol::Binding(_) => {
+                // Not every binding has a statement, such as one that a pattern binds
+                if self.calls[id.0].bindings.contains_key(&symbol)
+                    || self.local(id, symbol).is_none()
+                {
+                    self.visit_binding(id, symbol);
+                }
+
+                self.local(id, symbol).unwrap_or_default()
+            }
+            Symbol::Parameter(_) => self.local(id, symbol).unwrap_or_default(),
+            Symbol::Unresolved | Symbol::Module(_) | Symbol::Builtin(_) => Contents::default(),
+        }
+    }
+
     fn visit_at(&mut self, id: CallId, hir: HirId, path: &[TypePath], contents: &mut Contents) {
         contents.extend(&self.visit(id, hir).at(path));
     }
@@ -790,8 +817,9 @@ impl<'a> Evaluator<'a> {
     /// The contents of the part of the value that's at the path.
     fn visit_part(&mut self, id: CallId, hir: HirId, value: HirId, path: &[TypePath]) -> Contents {
         let value = self.visit(id, value);
-        let mut contents = self.part_of(&value, path);
+        let contents = self.part_of(&value, path);
         let ty = self.db.hir_type(hir);
+        let mut contents = self.narrow(contents, self.declared_type(hir), ty);
         self.apply_type(&mut contents, ty);
         contents
     }
@@ -832,29 +860,82 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// The type of the node, or if it isn't recorded, which it isn't for the guards of a `match`,
-    /// the type of what it's read from and the path to it in that.
-    fn type_of(&self, hir: HirId) -> Option<(TypeId, Vec<TypePath>)> {
-        if let Some(ty) = self.db.hir_type(hir) {
-            return Some((ty, Vec::new()));
+    /// Leaves out the functions that the type a value is narrowed to rules out, such as the ones in
+    /// the other variants of an enum, given its type before that and the path to it in that. A type
+    /// that already said that there isn't a function where there's one can only be from a cast that
+    /// isn't checked, so that isn't relied on.
+    fn narrow(
+        &mut self,
+        contents: Contents,
+        declared: Option<(TypeId, Vec<TypePath>)>,
+        narrowed: Option<TypeId>,
+    ) -> Contents {
+        let Some(((declared, path), narrowed)) = declared.zip(narrowed) else {
+            return contents;
+        };
+
+        if contents.is_empty() || (declared == narrowed && path.is_empty()) {
+            return contents;
         }
 
-        match self.db.hir(hir) {
-            Hir::Reference(symbol) => match self.db.symbol(*symbol) {
-                Symbol::Parameter(parameter) => Some((parameter.ty, Vec::new())),
-                Symbol::Binding(binding) => Some((binding.value.ty, Vec::new())),
-                _ => None,
-            },
+        let declared = self.substituted(declared);
+        let declared = types_at_path(self.db.types(), vec![declared], &path);
+        let narrowed = vec![self.substituted(narrowed)];
+
+        if declared == narrowed {
+            return contents;
+        }
+
+        let mut kept = Contents::default();
+
+        for (source, position) in contents.iter() {
+            let arena = self.db.types();
+
+            if let Source::Unknown(types) = source
+                && *position == Position::default()
+                && self.unknown_types[types] == declared
+            {
+                kept.extend(&self.unknown_of(narrowed.clone()));
+            } else if !position.is_ruled_out(arena, &declared, &narrowed) {
+                kept.insert(source, position);
+            }
+        }
+
+        kept
+    }
+
+    /// The type of the node, or if it isn't recorded, which it isn't for the guards of a `match` or
+    /// the values of patterns, the type that it was declared with.
+    fn type_of(&self, hir: HirId) -> Option<(TypeId, Vec<TypePath>)> {
+        match self.db.hir_type(hir) {
+            Some(ty) => Some((ty, Vec::new())),
+            None => self.declared_type(hir),
+        }
+    }
+
+    /// The type that the node has if it isn't narrowed, for one that reads a symbol or a part of a
+    /// value: the type of what it's read from, and the path to it in that.
+    fn declared_type(&self, hir: HirId) -> Option<(TypeId, Vec<TypePath>)> {
+        let (value, path) = match self.db.hir(hir) {
+            Hir::Reference(symbol) => {
+                return match self.db.symbol(*symbol) {
+                    Symbol::Parameter(parameter) => Some((parameter.ty, Vec::new())),
+                    Symbol::Binding(binding) => Some((binding.value.ty, Vec::new())),
+                    _ => None,
+                };
+            }
             Hir::FieldAccess(FieldAccess {
                 value,
                 kind: FieldKind::Path(path),
                 ..
-            }) => {
-                let (ty, outer) = self.type_of(*value)?;
-                Some((ty, [outer.as_slice(), path].concat()))
-            }
-            _ => None,
-        }
+            }) => (*value, path.clone()),
+            Hir::Unary(UnaryOp::First, value) => (*value, vec![TypePath::First]),
+            Hir::Unary(UnaryOp::Rest, value) => (*value, vec![TypePath::Rest]),
+            _ => return None,
+        };
+
+        let (ty, outer) = self.type_of(value)?;
+        Some((ty, [outer, path].concat()))
     }
 
     /// The enum variant that the type is, if it's one.
@@ -920,12 +1001,12 @@ impl<'a> Evaluator<'a> {
         let types = self.unknown_types[types].clone();
         let mut functions = function_types(self.db.types(), &types, is_within);
 
-        // It's only known what it's called as if it was declared as something else, such as `Any`
-        if functions.is_empty()
+        // It's only known what it's called as if it can be something else, such as `Any`
+        if (functions.is_empty() || can_be_opaque(self.db.types(), &types, is_within))
             && let Some(ty) = self.db.hir_type(call.function)
         {
             let ty = self.substituted(ty);
-            functions = function_types(self.db.types(), &[ty], false);
+            functions.extend(function_types(self.db.types(), &[ty], false));
         }
 
         let mut returned = Contents::default();
@@ -939,7 +1020,7 @@ impl<'a> Evaluator<'a> {
                 parameters.len(),
                 function.nil_terminated,
             ) {
-                self.pass_outside(id, &contents.at(&path), parameters[index]);
+                self.pass_outside(id, contents.at(&path), parameters[index]);
             }
 
             returned.extend(&self.unknown_of(vec![function.ret]));
@@ -948,47 +1029,52 @@ impl<'a> Evaluator<'a> {
         returned
     }
 
-    /// Passes something as the type, which has been substituted, to a function that isn't known. It
-    /// can inspect it, and call the functions in it.
-    fn pass_outside(&mut self, id: CallId, contents: &Contents, ty: TypeId) {
-        let mut stack = vec![(contents.clone(), ty)];
-        let mut visited = HashSet::new();
+    /// Passes something as the type, which has been substituted, to a function that isn't known.
+    fn pass_outside(&mut self, id: CallId, contents: Contents, ty: TypeId) {
+        if !contents.is_empty() {
+            let key = CallKey {
+                program: None,
+                code: Code::Outside(ty),
+                parents: Vec::new(),
+                arguments: vec![contents],
+            };
+            self.returned_from(id, key);
+        }
+    }
 
-        while let Some((contents, ty)) = stack.pop() {
-            self.inspect(&contents, Inspection::Parameter(ty));
+    fn evaluate_outside(&mut self, id: CallId, ty: TypeId) {
+        let contents = self.calls[id.0].key.arguments[0].clone();
+        self.inspect(&contents, Inspection::Parameter(ty));
 
-            for (source, position) in contents.iter() {
-                let Source::Function(value) = source else {
-                    continue;
-                };
+        for (source, position) in contents.iter() {
+            let Source::Function(value) = source else {
+                continue;
+            };
 
-                let key = CallKey {
-                    program: self.program_of_call(value),
-                    code: Code::Symbol(value.function),
-                    parents: value.parent.into_iter().collect(),
-                    arguments: self.unknown_arguments(value.function),
-                };
-                let returned = self.returned_from(id, key);
+            let key = CallKey {
+                program: self.program_of_call(value),
+                code: Code::Symbol(value.function),
+                parents: value.parent.into_iter().collect(),
+                arguments: self.unknown_arguments(value.function),
+            };
+            let returned = self.returned_from(id, key);
 
-                if returned.is_empty() {
-                    continue;
-                }
+            if returned.is_empty() {
+                continue;
+            }
 
-                // It can inspect what the function returns too, unless the type says that it's a
-                // function. It can be anything if the type doesn't say what's done with this one.
-                let is_any = self.is_inspected(position, Inspection::Parameter(ty));
-                let arena = self.db.types();
-                let types = types_at_path(arena, vec![ty], &position.path);
-                let return_types = function_types(arena, &types, position.within)
-                    .into_iter()
-                    .map(|function| function.ret)
-                    .chain(is_any.then_some(self.builtins.permissive_any));
+            // What the function returns can be inspected too, unless the type says that it's a
+            // function. It can be anything if the type doesn't say what's done with this one.
+            let is_any = self.is_inspected(position, Inspection::Parameter(ty));
+            let arena = self.db.types();
+            let types = types_at_path(arena, vec![ty], &position.path);
+            let return_types = function_types(arena, &types, position.within)
+                .into_iter()
+                .map(|function| function.ret)
+                .chain(is_any.then_some(self.builtins.permissive_any));
 
-                for return_type in return_types {
-                    if visited.insert((value, return_type)) {
-                        stack.push((returned.clone(), return_type));
-                    }
-                }
+            for return_type in return_types {
+                self.pass_outside(id, returned.clone(), return_type);
             }
         }
     }
@@ -1208,6 +1294,25 @@ impl Position {
             within: true,
             ..Self::default()
         }
+    }
+
+    /// Whether a value with a function there can't have the narrowed types, although it can have
+    /// the declared ones.
+    fn is_ruled_out(&self, arena: &Arena<Type>, declared: &[TypeId], narrowed: &[TypeId]) -> bool {
+        let at = |types: &[TypeId], depth: usize| {
+            types_at_path(arena, types.to_vec(), &self.path[..depth])
+        };
+        let depth = self.path.len();
+
+        rules_out_function(
+            arena,
+            &at(declared, depth),
+            &at(narrowed, depth),
+            self.within,
+        ) || self.variants.iter().any(|&(depth, variant)| {
+            can_be_struct(arena, &at(declared, depth), variant)
+                && !can_be_struct(arena, &at(narrowed, depth), variant)
+        })
     }
 
     /// Where the same thing is in a value that has this one at the path.

@@ -260,6 +260,60 @@ pub fn function_types(
     functions
 }
 
+/// Whether a value that's a function, or has one anywhere in it, can't have the narrowed types,
+/// which a guard has shown that it has, although it can have the declared ones. All of them have
+/// been substituted.
+pub fn rules_out_function(
+    arena: &Arena<Type>,
+    declared: &[TypeId],
+    narrowed: &[TypeId],
+    is_anywhere: bool,
+) -> bool {
+    let is_opaque = can_be_opaque(arena, declared, is_anywhere);
+    let is_function = |ty: &Type| matches!(ty, Type::Function(_) | Type::Unresolved);
+
+    (is_opaque || can_be(arena, declared, is_anywhere, is_function))
+        && !can_be(arena, narrowed, is_anywhere, |ty| {
+            // A function that's `Any` is still one if it's narrowed to a pair, which it's built as
+            is_function(ty) || is_opaque_leaf(ty) || is_opaque && matches!(ty, Type::Pair(_))
+        })
+}
+
+/// Whether a value can be something that the type doesn't say anything about, since it's `Any` or a
+/// generic, or have that anywhere in it, given the types that it can have, which have been
+/// substituted.
+pub fn can_be_opaque(arena: &Arena<Type>, types: &[TypeId], is_anywhere: bool) -> bool {
+    can_be(arena, types, is_anywhere, is_opaque_leaf)
+}
+
+fn can_be(
+    arena: &Arena<Type>,
+    types: &[TypeId],
+    is_anywhere: bool,
+    is_leaf: impl Fn(&Type) -> bool,
+) -> bool {
+    types.iter().any(|&ty| {
+        if is_anywhere {
+            walk_parts(arena, ty, |_, ty| is_leaf(ty))
+        } else {
+            has_leaf(arena, ty, &is_leaf)
+        }
+    })
+}
+
+/// Whether a value can be the struct with the semantic type, given the types that it can have,
+/// which have been substituted. Types that aren't structs don't say that it isn't.
+pub fn can_be_struct(arena: &Arena<Type>, types: &[TypeId], semantic: TypeId) -> bool {
+    types.iter().any(|&ty| {
+        walk_leaves(arena, ty, Walk::ToStructs, |_, ty| match ty {
+            Type::Never => ControlFlow::Continue(()),
+            Type::Struct(ty) if ty.semantic != semantic => ControlFlow::Continue(()),
+            _ => ControlFlow::Break(()),
+        })
+        .is_break()
+    })
+}
+
 fn is_opaque_leaf(ty: &Type) -> bool {
     matches!(ty, Type::Any | Type::Generic(_))
 }

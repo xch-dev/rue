@@ -559,6 +559,34 @@ fn function_that_exposes_its_own_program_is_an_error() {
             }",
         ),
         (
+            "a field of an enum variant in the solution that's cast to a function",
+            "type Puzzle = fn(action: Action) -> Any;
+            enum Action { Call { f: Any }, Run { f: fn(puzzle: Puzzle) -> Int } }
+            export fn puzzle(action: Action) -> Any {
+                match action {
+                    Action::Call { f } => unchecked_cast::<fn(value: Any) -> Int>(f)(puzzle),
+                    Action::Run { f } => f(puzzle),
+                }
+            }",
+        ),
+        (
+            "a cast to a type that doesn't have the function",
+            "type Puzzle = fn(x: Int) -> Bytes32;
+            export fn puzzle(x: Int) -> Bytes32 {
+                let value: (Int, Puzzle) | Int = if x > 0 { (x, puzzle) } else { x };
+                let pair = unchecked_cast::<(Int, Int)>(value);
+                hash(pair.rest)
+            }",
+        ),
+        (
+            "a field of the variant that's matched, next to others that aren't hashed",
+            "enum Action { Hash { value: Any }, Run { f: fn(x: Int) -> Int } }
+            fn run(action: Action, x: Int) -> Int {
+                match action { Action::Hash { value } => hash(value).length, Action::Run { f } => f(x) }
+            }
+            export fn puzzle(x: Int) -> Int { run(Action::Hash { value: puzzle }, x) }",
+        ),
+        (
             "a function that's somewhere in a value in the solution",
             "type Hash = fn(value: Any) -> Bytes32;
             type Run = fn(x: Int, run: Either) -> Bytes32;
@@ -977,6 +1005,49 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
             export fn puzzle(run: fn(puzzle: Puzzle) -> Int) -> Int { run(puzzle) }",
         ),
         (
+            "a variant of an enum with the function, where another one has a number",
+            "enum Step { Call { run: fn(x: Int) -> Int }, Add { amount: Int } }
+            fn exec(step: Step, x: Int) -> Int {
+                match step { Step::Call { run } => run(x), Step::Add { amount } => x + amount }
+            }
+            export fn main(x: Int) -> Int { exec(Step::Call { run: main }, x - 1) }",
+        ),
+        (
+            "a variant of an enum with the function, where another one has a value that's hashed",
+            "enum Step { Call { run: fn(x: Int) -> Int }, Hash { value: Any } }
+            fn exec(step: Step, x: Int) -> Int {
+                if step is Step::Call { step.run(x) } else { hash(step.value).length }
+            }
+            fn exec_matched(step: Step, x: Int) -> Int {
+                match step { Step::Call { run } => run(x), Step::Hash { value } => hash(value).length }
+            }
+            export fn main(x: Int) -> Int {
+                let step = Step::Call { run: main };
+                exec(step, x - 1) + exec_matched(step, x - 1)
+            }",
+        ),
+        (
+            "a union with the function in a part that a guard rules out",
+            "type Run = fn(x: Int) -> Int;
+            fn call(value: (Int, Run) | Int) -> Int {
+                if value is Int { return value * 2; }
+                let run = value.rest;
+                run(value.first)
+            }
+            export fn main(x: Int) -> Int {
+                let value: (Int, Run) | Int = if x > 5 { (x, main) } else { x };
+                call(value) + if value is Int { value + 1 } else { value.rest(1) }
+            }",
+        ),
+        (
+            "a variant in the solution that says it's given a function, next to one that doesn't",
+            "type Puzzle = fn(action: Action) -> Int;
+            enum Action { Run { f: fn(puzzle: Puzzle) -> Int }, Check { f: fn(value: Any) -> Int } }
+            export fn puzzle(action: Action) -> Int {
+                if action is Action::Run { action.f(puzzle) } else { action.f(1) }
+            }",
+        ),
+        (
             "a function in the solution that says it's given a list of functions",
             "type Puzzle = fn(x: Int, run: Run) -> Int;
             type Run = fn(puzzles: List<Puzzle>) -> Int;
@@ -1130,6 +1201,24 @@ export fn puzzle(x: Int) -> List<Bytes32> {
 }
 ";
     assert_eq!(program_value_errors(source), ["puzzle"]);
+
+    // Each time the lambda is made, it captures a part of a pair, which hasn't been bound yet when
+    // it's added to the merged call
+    let mut later = "fn later(p: (Any, Any)) -> Any {
+        let (a, b) = p;
+        let hash_later = fn(x: Any) => { let f = fn(y: Any) => y; [f, hash(a)] };
+        [a, b, hash_later(f0), hash_later(f1)]
+    }
+    export fn main(x: Int) -> List<Any> { ["
+        .to_string();
+    for index in 0..6 {
+        write!(later, "later((f{index}, x)), ").unwrap();
+    }
+    later += "later((main, x))] }";
+    for index in 0..6 {
+        writeln!(later, "fn f{index}(x: Int) -> Int {{ x + {index} }}").unwrap();
+    }
+    assert_eq!(program_value_errors(&later), ["main"]);
 
     // A list builder that's called with many functions in the same program, where only the list with
     // the last of them is hashed
