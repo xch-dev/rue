@@ -79,9 +79,9 @@ fn subtract_impl(
 
     // The pairs that were split before the limit would make the type much larger, but hardly any
     // narrower, so only the variants that are covered as a whole are removed
-    if cx.too_deep {
+    if cx.gave_up {
         cx = Subtraction {
-            too_deep: true,
+            gave_up: true,
             ..Subtraction::default()
         };
         left = remaining(arena, builtins, &mut cx, lhs_id, rhs_id);
@@ -134,9 +134,10 @@ struct Subtraction {
     merged_structs: Vec<MergedStruct>,
     /// Shared by every intersection, for the same reason.
     intersection: IntersectContext,
-    /// Whether the subtractions in progress were nested past `MAX_DEPTH`, so pairs aren't split
-    /// anymore.
-    too_deep: bool,
+    /// How many of the subtractions in progress are of each target.
+    targets: FxHashMap<TypeId, usize>,
+    /// Whether a target was repeated more than `MAX_REPEATS` times, so pairs aren't split anymore.
+    gave_up: bool,
 }
 
 /// Whether every value of `lhs_id` passes a check against `rhs_id`. The types have already been
@@ -190,11 +191,14 @@ enum Part {
 /// of the type. Past this, the remaining pairs are kept whole, which is only wider than it could be.
 pub(crate) const MAX_SPLIT_PAIRS: usize = 16;
 
-/// How deeply the subtractions of the parts of pairs can be nested. The pairs that a pair is split
-/// into have new types as their parts, so for types that are recursive through each other, a part
-/// can lead back to the same subtraction with a new, larger type each time, and never end. Past
+/// How many of the subtractions in progress can be of the same target. The pairs that a pair is
+/// split into have new types as their parts, so for types that are recursive through each other, a
+/// part can lead back to the same target with a new, larger type each time, and never end. Past
 /// this, pairs are kept whole, which is only wider than it could be.
-const MAX_DEPTH: usize = 64;
+///
+/// The targets are all parts of the original one, so a subtraction that never ends has to come back
+/// to one of them, while a type that isn't recursive never does, however deep it is.
+const MAX_REPEATS: usize = 16;
 
 /// Subtracts `rhs_id` from `lhs_id`, by removing or narrowing each of its variants, and rebuilding
 /// the aliases, structs and unions they're in around what's left of them (see `Rebuild`).
@@ -221,6 +225,7 @@ fn remaining_inner(
     step();
 
     cx.stack.insert((lhs_id, rhs_id));
+    *cx.targets.entry(rhs_id).or_default() += 1;
 
     let mut rhs_pairs = None;
     let mut changed = false;
@@ -236,7 +241,7 @@ fn remaining_inner(
         let outcome = if covered(arena, builtins, cx, variant, rhs_id) {
             Outcome::Removed
         } else if let Type::Pair(pair) = arena[variant]
-            && !cx.too_deep
+            && !cx.gave_up
         {
             let rhs_pairs =
                 rhs_pairs.get_or_insert_with(|| extract_pairs_substituted(arena, rhs_id));
@@ -250,6 +255,7 @@ fn remaining_inner(
     }
 
     cx.stack.remove(&(lhs_id, rhs_id));
+    *cx.targets.entry(rhs_id).or_default() -= 1;
 
     if !changed {
         return Part::Unchanged;
@@ -388,9 +394,12 @@ fn subtract_part(
     lhs_id: TypeId,
     rhs_id: TypeId,
 ) -> Part {
-    cx.too_deep |= cx.stack.len() >= MAX_DEPTH;
+    cx.gave_up |= cx
+        .targets
+        .get(&rhs_id)
+        .is_some_and(|&count| count >= MAX_REPEATS);
 
-    if cx.too_deep || cx.stack.contains(&(lhs_id, rhs_id)) {
+    if cx.gave_up || cx.stack.contains(&(lhs_id, rhs_id)) {
         return Part::Unchanged;
     }
 

@@ -4424,6 +4424,31 @@ mod subtraction {
     }
 
     #[test]
+    fn deep_types_that_are_not_recursive_are_split() {
+        let mut db = Db::new();
+        let (int, nil, bytes32) = (db.builtins.int, db.builtins.nil, db.builtins.bytes32);
+        let [one, two, _] = literals(&mut db);
+
+        // Two structs that are told apart by their first field, each with many others
+        let (mut a, mut b) = (nil, nil);
+        for _ in 0..200 {
+            a = db.pair(bytes32, a);
+            b = db.pair(int, b);
+        }
+        let a = db.pair(one, a);
+        let b = db.pair(two, b);
+
+        // The other struct is removed from inside a pair, however deep they are
+        let either = db.union(&[a, b]);
+        let value = db.pair(either, int);
+        let target = db.pair(a, int);
+        let left = subtract(&mut db.arena, &db.builtins, value, target);
+        let expected = db.pair(b, int);
+        assert_eq!(db.cmp(left, expected), Comparison::Assign);
+        assert_eq!(db.cmp(expected, left), Comparison::Assign);
+    }
+
+    #[test]
     fn splits_any() {
         let mut db = Db::new();
         let BuiltinTypes {
