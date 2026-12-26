@@ -69,3 +69,20 @@ fn main(fallback: Int) -> Int {
         present() + picked() + grow(3, fn() => fallback)
     }
 }
+
+// The other generic could be what the guard looks for, so it can get to the function
+fn weight<K, V>(entry: (K, V)) -> Int {
+    if entry is (nil, Int) {
+        entry.rest
+    } else {
+        100
+    }
+}
+
+fn through_pair<K, V>(kind: K, value: V) -> Int {
+    weight((kind, value))
+}
+
+export fn not_ruled_out(kind: Bytes) -> Int {
+    weight((kind, fn(x: Int) => x)) + through_pair(kind, fn(x: Int) => x)
+}

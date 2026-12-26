@@ -149,3 +149,29 @@ test fn types_with_the_same_name() -> Bool {
 test fn values_that_are_not_functions() -> Int {
     first_present([nil, 4], 5) + unwrap_or(nil, 6) + grow(2, 7)
 }
+
+// The other generic is a pair, so the guard never gets to the function
+fn weight<K, V>(entry: (K, V)) -> Int {
+    if entry is (nil, Int) {
+        entry.rest
+    } else {
+        100
+    }
+}
+
+test fn ruled_out_by_another_generic() {
+    assert weight((nil, 5)) + weight(((1, 2), fn(x: Int) => x)) == 105;
+}
+
+fn is_message<T>(message: T) -> Bool {
+    message is (nil, 3)
+}
+
+fn handle<K, V>(kind: K, value: V) -> Bool {
+    is_message((kind, value))
+}
+
+test fn ruled_out_through_another_function() {
+    assert !handle((1, 2), fn(x: Int) => x);
+    assert handle(nil, 3);
+}
