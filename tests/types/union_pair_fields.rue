@@ -1,37 +1,62 @@
 // The unions in these tests overlap on purpose
-#![allow(indistinguishable_union_member)]
+#![allow(indistinguishable_union_member, redundant_union_member)]
 
-// The `first` and `rest` of a union of pairs are the parts of the pair, which includes a struct that
-// doesn't have a field with that name, or whose field is that part of the pair
+// The `first` and `rest` of a union of pairs are the parts of the pair. A union of instances of the
+// same struct has that struct's fields. Any other union has to be narrowed to read a field.
 
-struct Point {
-    x: Int,
-    y: Int,
-}
+type Entry<T> = (nil, T) | (Bytes32, (T, T));
 
-struct Cell {
-    first: Int,
-    ...rest: List<Int>,
-}
-
-struct Tagged {
-    first: Int,
-    second: Int,
-}
-
-test fn different_structs() -> Int {
-    let value: Point | Tagged = Point { x: 1, y: 2 };
-    identity(value).first + identity(value).rest.first
-}
-
-test fn same_part() -> Int {
-    let cell: Cell | (Int, List<Int>) = Cell { first: 3, rest: [4] };
-    let list = identity(cell).rest;
-
-    if list is nil {
-        0
+fn entry_size<T>(entry: Entry<T>) -> Int {
+    if entry.first is Bytes32 {
+        2
     } else {
-        identity(cell).first + list.first
+        1
+    }
+}
+
+test fn pairs() -> Int {
+    let value: (Int, List<Int>) | (Int, (Int, nil)) = (3, [4]);
+    let value = identity(value);
+    let { first, rest } = value;
+
+    if rest is nil {
+        first
+    } else {
+        value.first + rest.first + entry_size::<Bytes32>(identity((nil, HASH)))
+    }
+}
+
+struct Cell<T> {
+    first: T,
+    second: Int,
+    ...rest: List<T>,
+}
+
+type Cells = Cell<Int> | Cell<(Int, Int)>;
+
+// Each of them is the same struct, so these are its own fields, not the parts of the pair
+test fn same_struct() -> Int {
+    let value: Cells = Cell::<Int> { first: 3, second: 10, rest: [4, 5] };
+    let value = identity(value);
+    let { first, rest } = value;
+
+    assert first is Int;
+    assert rest is List<Int>;
+    assert value.rest is List<Int>;
+    first + total(rest) + total(value.rest)
+}
+
+fn same_struct_in_generic<A, B>(value: Cell<A> | Cell<B>) -> A | B {
+    value.first
+}
+
+test fn generic_arguments() -> Int {
+    let value: Cells = Cell::<Int> { first: 3, second: 10, rest: [4, 5] };
+    let first = same_struct_in_generic::<Int, (Int, Int)>(identity(value));
+    if first is Int {
+        first
+    } else {
+        first.rest
     }
 }
 
@@ -74,4 +99,78 @@ fn total(values: List<Int>) -> Int {
 
 extern fn identity<T>(value: T) -> T {
     value
+}
+
+struct Payment {
+    kind: 0,
+    amount: Int | (Int, Int),
+    ...rest: List<Int>,
+}
+
+struct Refund {
+    kind: 1,
+    amount: Int | (Int, Int),
+    fee: Int,
+    ...rest: List<Int>,
+}
+
+struct Outer {
+    owner: Bytes32 | (Int, Int),
+    action: Payment | Refund,
+    ...rest: Bytes32 | (Int, Int),
+}
+
+const HASH: Bytes32 = 0x0101010101010101010101010101010101010101010101010101010101010101;
+
+// Every member of the nested union leaves the same struct, so it's that struct's field
+fn same_in_every_member(value: Outer) -> Int {
+    if value is (Bytes32, ((1, Any), Any)) | (Any, ((1, Any), Bytes32)) {
+        return total(value.action.rest);
+    }
+
+    0
+}
+
+// The field is read through the nested union again once it's narrowed to one struct
+fn narrowed_in_nested_union(value: Outer) -> Int {
+    if value is (Bytes32, Any) | (Any, (Any, Bytes32)) {
+        if value.action is Refund {
+            return total(value.action.rest);
+        }
+
+        return total(value.action.rest) * 10;
+    }
+
+    0
+}
+
+// A payment can't have both kinds of amounts, so only the refund is left
+fn only_one_possible(value: Outer) -> Int {
+    if value is (Any, ((0, (Int, Any)) | (1, Any), Any)) {
+        if value.action is (Any, ((Int, Int), Any)) {
+            return total(value.action.rest);
+        }
+    }
+
+    0
+}
+
+test fn nested_unions() {
+    let payment = Payment { kind: 0, amount: 100, rest: [5, 6] };
+    let refund = Refund { kind: 1, amount: (100, 200), fee: 50, rest: [7, 8] };
+
+    let paid = identity(Outer { owner: HASH, action: payment, rest: (1, 2) });
+    let refunded = identity(Outer { owner: (1, 2), action: refund, rest: HASH });
+    let neither = identity(Outer { owner: (1, 2), action: refund, rest: (1, 2) });
+
+    assert same_in_every_member(paid) == 0;
+    assert same_in_every_member(refunded) == 15;
+    assert same_in_every_member(neither) == 0;
+
+    assert narrowed_in_nested_union(paid) == 110;
+    assert narrowed_in_nested_union(refunded) == 15;
+    assert narrowed_in_nested_union(neither) == 0;
+
+    assert only_one_possible(paid) == 0;
+    assert only_one_possible(refunded) == 15;
 }

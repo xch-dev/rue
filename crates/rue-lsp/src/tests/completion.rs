@@ -202,8 +202,7 @@ fn main(pair: (Int, Bytes)) -> Int {
 
 #[test]
 fn test_complete_union_pair_fields() {
-    // Each struct has its own `rest`, which isn't the second value in the pair, so the compiler
-    // rejects `value.rest` and it isn't offered
+    // A union of different structs has no fields, and `first` and `rest` are only fields of pairs
     check(
         r#"
 struct Transfer {
@@ -223,7 +222,37 @@ fn main(value: Transfer | Mint) -> Int {
 }
 "#,
         expect![[r#"
-            first [Field] Int
+            <none>
+        "#]],
+    );
+
+    // The same goes for a struct and a pair
+    check(
+        r#"
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+fn main(value: Point | (Int, Int)) -> Int {
+    value.$0
+}
+"#,
+        expect![[r#"
+            <none>
+        "#]],
+    );
+
+    // But not if they're all pairs
+    check(
+        r#"
+fn main(value: (Int, Bytes) | (Bytes32, Int)) -> Int {
+    value.$0
+}
+"#,
+        expect![[r#"
+            first [Field] Int | Bytes32
+            rest [Field] Bytes | Int
         "#]],
     );
 }
@@ -247,6 +276,57 @@ fn main(value: Node<Int> | Node<Bytes32>) -> List<Int> {
             item [Field] Int | Bytes32
             other [Field] Int
             rest [Field] List<Int>
+        "#]],
+    );
+}
+
+#[test]
+fn test_complete_fields_after_nested_narrowing() {
+    // The guard leaves a union of narrowed copies of `Outer`, and of either struct in `action`
+    let source = |field: &str| {
+        format!(
+            r#"
+struct Transfer {{
+    kind: 0,
+    amount: Int,
+    ...rest: List<Int>,
+}}
+
+struct Burn {{
+    kind: 1,
+    ...rest: List<Int>,
+}}
+
+struct Outer {{
+    owner: Bytes32 | (Int, Int),
+    action: Transfer | Burn,
+    ...rest: Bytes32 | (Int, Int),
+}}
+
+fn main(value: Outer) -> Int {{
+    if value is (Bytes32, ((0, Any), Any)) | (Any, ((1, Any), Bytes32)) {{
+        return {field}.$0
+    }}
+    0
+}}
+"#
+        )
+    };
+
+    check(
+        &source("value"),
+        expect![[r#"
+            owner [Field] Bytes32 | (Int, Int)
+            action [Field] Transfer | Burn
+            rest [Field] Bytes32 | (Int, Int)
+        "#]],
+    );
+
+    // The part that's still a union of both structs has no fields
+    check(
+        &source("value.action"),
+        expect![[r#"
+            <none>
         "#]],
     );
 }

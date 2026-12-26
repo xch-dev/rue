@@ -1,9 +1,75 @@
 diagnostics:
-- Unknown field `rest` on type `Action` at union_pair_field_errors.rue:23:25
-- Unknown field `rest` on type `Action` at union_pair_field_errors.rue:25:11
-- Unknown field `rest` on type `Action` at union_pair_field_errors.rue:28:11
-- Unknown field `first` on type `Transfer | Last` at union_pair_field_errors.rue:31:17
-- Unknown field `first` on type `(Int, Int) | Last` at union_pair_field_errors.rue:32:20
-- Unused function `generic` at union_pair_field_errors.rue:40:4
-- Unknown field `rest` on type `Transfer | (Int, T)` at union_pair_field_errors.rue:41:12
-- Unknown field `rest` on type `Step::Pay | Step::Skip` at union_pair_field_errors.rue:62:34
+- |-
+  Unknown field `rest` on type `Action` at union_pair_field_errors.rue:24:25
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- |-
+  Unknown field `rest` on type `Action` at union_pair_field_errors.rue:26:11
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- |-
+  Unknown field `rest` on type `Action` at union_pair_field_errors.rue:29:11
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- |-
+  Unknown field `first` on type `Transfer | Last` at union_pair_field_errors.rue:32:17
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- |-
+  Unknown field `first` on type `(Int, Int) | Last` at union_pair_field_errors.rue:33:20
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- Unused function `generic` at union_pair_field_errors.rue:41:4
+- |-
+  Unknown field `rest` on type `Transfer | (Int, T)` at union_pair_field_errors.rue:42:12
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- |-
+  Unknown field `rest` on type `Step::Pay | Step::Skip` at union_pair_field_errors.rue:63:34
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- Unused struct `Outer` at union_pair_field_errors.rue:70:8
+- Unused function `nested_union` at union_pair_field_errors.rue:77:4
+- |-
+  Unknown field `rest` on type `Action` at union_pair_field_errors.rue:79:29
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- Unused function `different_in_each_member` at union_pair_field_errors.rue:86:4
+- |-
+  Unknown field `rest` on type `Transfer | Burn` at union_pair_field_errors.rue:88:15
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- Unused struct `Point` at union_pair_field_errors.rue:95:8
+- Unused struct `Tagged` at union_pair_field_errors.rue:100:8
+- Unused struct `Cell` at union_pair_field_errors.rue:105:8
+- Unused type alias `Mixed` at union_pair_field_errors.rue:110:6
+- |-
+  Union member `(T, List<T>)` can't be told apart from `Cell<T>`, since they're the same at runtime, so a type guard or `match` can't narrow the union to either of them at union_pair_field_errors.rue:110:27
+    note: `Cell<T>` is in the union here at union_pair_field_errors.rue:110:17
+- Unused function `no_field_with_that_name` at union_pair_field_errors.rue:114:4
+- |-
+  Unknown field `first` on type `Point | (Int, Int)` at union_pair_field_errors.rue:115:11
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- Unused function `field_in_one` at union_pair_field_errors.rue:118:4
+- |-
+  Union member `Tagged` can't be told apart from `Point`, since they're the same at runtime, so a type guard or `match` can't narrow the union to either of them at union_pair_field_errors.rue:118:32
+    note: `Point` is in the union here at union_pair_field_errors.rue:118:24
+- |-
+  Unknown field `first` on type `Point | Tagged` at union_pair_field_errors.rue:119:11
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- Unused function `same_part` at union_pair_field_errors.rue:123:4
+- |-
+  Unknown field `first` on type `Mixed<Int>` at union_pair_field_errors.rue:124:13
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- |-
+  Unknown field `rest` on type `Mixed<Int>` at union_pair_field_errors.rue:125:14
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- Unused function `same_part_in_generic` at union_pair_field_errors.rue:131:4
+- |-
+  Union member `(T, List<T>)` can't be told apart from `Cell<T>`, since they're the same at runtime, so a type guard or `match` can't narrow the union to either of them at union_pair_field_errors.rue:133:19
+    note: `Cell<T>` is in the union here at union_pair_field_errors.rue:133:9
+- |-
+  Unknown field `first` on type `Mixed<T>` at union_pair_field_errors.rue:133:34
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to
+- Unused function `optional` at union_pair_field_errors.rue:138:4
+- Unknown field `first` on type `Cell<Int> | nil` at union_pair_field_errors.rue:139:10
+- Unused function `no_such_field` at union_pair_field_errors.rue:142:4
+- |-
+  Union member `Cell<Bytes32>` overlaps with `Cell<Int>` at runtime, since every `Cell<Bytes32>` is also a valid `Cell<Int>`, so a type guard or `match` for `Cell<Bytes32>` also takes the `Cell<Int>` values that are the same as one at union_pair_field_errors.rue:142:37
+    note: `Cell<Int>` is in the union here at union_pair_field_errors.rue:142:25
+- |-
+  Union member `Point` overlaps with `Cell<Int>` at runtime, since every `Point` is also a valid `Cell<Int>`, so a type guard or `match` for `Point` also takes the `Cell<Int>` values that are the same as one at union_pair_field_errors.rue:142:59
+    note: `Cell<Int>` is in the union here at union_pair_field_errors.rue:142:67
+- Unknown field `second` on type `Cell<Int> | Cell<Bytes32>` at union_pair_field_errors.rue:143:11
+- Unknown field `x` on type `Point | Cell<Int>` at union_pair_field_errors.rue:143:26

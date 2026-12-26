@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
-use rue_diagnostic::{DiagnosticKind, SrcLoc};
+use rue_diagnostic::{DiagnosticKind, Note, SrcLoc};
 use rue_hir::{
     BindingSymbol, FieldAccess, FieldKind, Hir, HirId, Statement, Symbol, SymbolPath, TypePath,
     Value,
 };
 use rue_lint::FieldRead;
+use rue_parser::SyntaxToken;
 use rue_types::{Struct, Type, TypeId, Union};
 
 use crate::{Compiler, GetTextRange};
@@ -107,13 +108,12 @@ pub fn compile_field(ctx: &mut Compiler, expr: Value, name: &Field<'_>) -> Field
             }
         }
         Type::Pair(_) | Type::Union(_) => {
-            if let &Field::Named(name) = name
-                && is_field_of_member(ctx, ty, name)
-            {
-                return FieldResult::Unknown;
-            }
-
-            let pairs = rue_types::extract_pairs(ctx.types_mut(), ty, true);
+            let pairs = match name {
+                // A struct in the union has its own fields, so this only names a part of a pair if
+                // all of the types are pairs
+                Field::Named(_) => rue_types::extract_plain_pairs(ctx.types_mut(), ty),
+                Field::First | Field::Rest => rue_types::extract_pairs(ctx.types_mut(), ty, true),
+            };
 
             match name {
                 Field::Named("first") | Field::First if !pairs.is_empty() => {
@@ -187,24 +187,32 @@ pub fn compile_field(ctx: &mut Compiler, expr: Value, name: &Field<'_>) -> Field
     }
 }
 
-/// Whether a struct in the union declares a field called `first` or `rest` that isn't the same part
-/// of the value as the `first` or `rest` of the pair it's compiled to. The name could mean either
-/// one, such as `rest` in a union of two structs that each end with `...rest`, so it isn't a field
-/// of the union.
-pub fn is_field_of_member(ctx: &mut Compiler, ty: TypeId, name: &str) -> bool {
-    let step = match name {
-        "first" => TypePath::First,
-        "rest" => TypePath::Rest,
-        _ => return false,
-    };
+/// Reports a field that a value of the given type doesn't have.
+pub fn report_unknown_field(ctx: &mut Compiler, name: &SyntaxToken, ty: TypeId) {
+    let count = ctx.diagnostic_count();
+    let type_name = ctx.type_name(ty);
 
-    rue_types::extract_member_structs(ctx.types_mut(), ty)
-        .iter()
-        .any(|ty| {
-            ty.fields
-                .get_index_of(name)
-                .is_some_and(|index| ty.shape().path(index) != Some(vec![step]))
-        })
+    ctx.diagnostic(
+        name,
+        DiagnosticKind::UnknownField(name.text().to_string(), type_name),
+    );
+
+    // It would be a part of the pair, if there wasn't a struct in the union
+    let semantic = rue_types::unwrap_semantic(ctx.types_mut(), ty, true);
+
+    if matches!(name.text(), "first" | "rest")
+        && matches!(ctx.ty(semantic), Type::Union(_))
+        && !rue_types::extract_pairs(ctx.types_mut(), semantic, true).is_empty()
+        && rue_types::extract_structs(ctx.types_mut(), semantic).is_none()
+    {
+        let note = Note::new(
+            "This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to",
+        );
+
+        for diagnostic in ctx.diagnostics_since_mut(count) {
+            diagnostic.notes.push(note.clone());
+        }
+    }
 }
 
 fn compile_struct_field(
