@@ -1,0 +1,43 @@
+tests:
+- name: checks_the_first_value
+  program: ()
+  debug_program: (a (q 2 (i (a 2 (c (q . 1) ())) (q 2 (i (not (a 2 (c (q . 2) ()))) (q 2 (i (not (a 2 (q . 1))) () (q 8 (q . "assertion failed at recursive_subtraction.rue:17:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:16:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:15:5"))) 1) (c (q 2 (i (l 1) (q 2 (i (not (l (f 1))) (q 9 (f 1) (q . 1)) ()) 1) ()) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: matches_every_value
+  program: ()
+  debug_program: (a (q 2 (i (= (a 2 (q . 5)) (q . 1)) (q 2 (i (= (a 2 (c (q . 1) ())) (q . 1)) (q 2 (i (= (a 2 (c (q . 2) ())) (q . 2)) () (q 8 (q . "assertion failed at recursive_subtraction.rue:31:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:30:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:29:5"))) 1) (c (q 2 (i (a (i (not (l 1)) (q 1 . 1) (q 2 (i (not (l (f 1))) (q 9 (f 1) (q . 1)) ()) 1)) 1) (q 1 . 1) (q 1 . 2)) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: never_ends_after_a_never
+  program: ()
+  debug_program: (a (q 2 (i (a 2 ()) (q 2 (i (not (a 2 (q . 1))) () (q 8 (q . "assertion failed at recursive_subtraction.rue:46:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:45:5"))) 1) (c (q 2 (i (not (l 1)) (q 9 1 ()) ()) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: splits_the_other_pairs
+  program: ()
+  debug_program: (a (q 2 (i (= (a 4 (c 6 (c (q . 3) ()))) (q . 3)) (q 2 (i (= (a 4 (c 6 (c (c (q . 4) (q . 5)) ()))) (q . 4)) () (q 8 (q . "assertion failed at recursive_subtraction.rue:156:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:155:5"))) 1) (c (c (q 2 (i (not (l (f 3))) (q 5 3) (q 2 2 3)) 1) (q 5 (f 1))) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: never_ends_after_a_variant_with_a_never
+  program: ()
+  debug_program: (a (q 2 (i (a 2 ()) (q 2 (i (not (a 2 (c (q . 1) ()))) () (q 8 (q . "assertion failed at recursive_subtraction.rue:166:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:165:5"))) 1) (c (q 2 (i (not (l 1)) (q 9 1 ()) ()) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: removes_pairs_without_values
+  program: ()
+  debug_program: (a (q 2 (i (= (a 2 (q . 5)) (q . 1)) (q 2 (i (= (a 2 (q . 6)) (q . 6)) () (q 8 (q . "assertion failed at recursive_subtraction.rue:181:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:180:5"))) 1) (c (q 2 (i (a (i (not (l 1)) (q 9 1 (q . 5)) ()) 1) (q 1 . 1) (q . 1)) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044

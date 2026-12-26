@@ -1,0 +1,11 @@
+diagnostics:
+- Unused struct `Four` at nested_unions_errors.rue:1:8
+- Unused struct `Tree` at nested_unions_errors.rue:8:13
+- Unused function `only_one_member` at nested_unions_errors.rue:17:4
+- Cannot assign `Bytes32 | (Int, Int)` to `Bytes32` without a type guard, since the value isn't always a valid `Bytes32` at nested_unions_errors.rue:19:16
+- Unused function `different_in_each_member` at nested_unions_errors.rue:26:4
+- Cannot assign `Bytes32 | (Int, Int)` to `Bytes32` without a type guard, since the value isn't always a valid `Bytes32` at nested_unions_errors.rue:28:16
+- Unused function `tree` at nested_unions_errors.rue:34:4
+- Cannot assign `Bytes32 | (Int, Int)` to `Bytes32` without a type guard, since the value isn't always a valid `Bytes32` at nested_unions_errors.rue:36:16
+- Unused function `unknown_field` at nested_unions_errors.rue:43:4
+- "Unknown field `e` on type `Four { a: Bytes32 | (Int, Int), b: Bytes32, c: Bytes32 | (Int, Int), d: Int } | Four { a: Bytes32 | (Int, Int), b: Bytes32 | (Int, Int), c: Bytes32, d: Int }` at nested_unions_errors.rue:45:22"

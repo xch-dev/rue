@@ -142,6 +142,42 @@ pub fn reaches_non_contractive_cycle(arena: &Arena<Type>, id: TypeId) -> bool {
     has_non_contractive_cycle(arena, &reachable(arena, id))
 }
 
+/// Returns `true` if a value of the type can have another value of a type that it's in as a part, at
+/// any depth, so its values can be of any size. The type must already be substituted.
+pub(crate) fn reaches_cycle(arena: &Arena<Type>, id: TypeId) -> bool {
+    enum Step {
+        Enter(TypeId),
+        Leave(TypeId),
+    }
+
+    // Whether each of the types that has been entered was left again
+    let mut entered: HashMap<TypeId, bool> = HashMap::new();
+    let mut stack = vec![Step::Enter(id)];
+
+    while let Some(step) = stack.pop() {
+        match step {
+            Step::Enter(id) => match entered.get(&id) {
+                Some(true) => {}
+                Some(false) => return true,
+                None => {
+                    entered.insert(id, false);
+                    stack.push(Step::Leave(id));
+                    stack.extend(unguarded_edges(arena, id).into_iter().map(Step::Enter));
+
+                    if let Type::Pair(pair) = &arena[id] {
+                        stack.extend([pair.first, pair.rest].map(Step::Enter));
+                    }
+                }
+            },
+            Step::Leave(id) => {
+                entered.insert(id, true);
+            }
+        }
+    }
+
+    false
+}
+
 /// Returns the types reachable from the type (including through pairs and functions), which must
 /// already be substituted.
 pub(crate) fn reachable(arena: &Arena<Type>, id: TypeId) -> HashSet<TypeId> {

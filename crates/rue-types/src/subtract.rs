@@ -3,9 +3,10 @@ use log::{Level, log_enabled, trace};
 
 use crate::{
     Alias, BuiltinTypes, Comparison, ComparisonContext, FieldShape, FxHashMap, FxHashSet,
-    IntersectContext, Pair, Struct, Type, TypeId, Union, Walk, compare_impl,
-    extract_pairs_substituted, for_each_leaf, grow_stack, intersect_substituted, reachable,
-    reaches_non_contractive_cycle, step, stringify_substituted, substitute, union_of_parts,
+    IntersectContext, MAX_CHECK_DEPTH, OverlapMemo, Pair, Struct, Type, TypeId, Union, Walk,
+    compare_impl, extract_pairs_substituted, for_each_leaf, grow_stack, intersect_substituted,
+    reachable, reaches_cycle, reaches_non_contractive_cycle, step, stringify_substituted,
+    substitute, types_may_overlap, union_of_parts,
 };
 
 pub fn subtract(
@@ -74,9 +75,25 @@ fn subtract_impl(
     lhs_id: TypeId,
     rhs_id: TypeId,
 ) -> Subtracted {
-    let mut cx = Subtraction::default();
+    let first_new = arena.len();
+    let mut cx = Subtraction {
+        first_new,
+        ..Subtraction::default()
+    };
+    let mut left = remaining(arena, builtins, &mut cx, lhs_id, rhs_id);
 
-    let type_id = match remaining(arena, builtins, &mut cx, lhs_id, rhs_id) {
+    // The pairs that were split before the limit would make the type much larger, but hardly any
+    // narrower, so only the variants that are covered as a whole are removed
+    if cx.gave_up {
+        cx = Subtraction {
+            first_new,
+            gave_up: true,
+            ..Subtraction::default()
+        };
+        left = remaining(arena, builtins, &mut cx, lhs_id, rhs_id);
+    }
+
+    let type_id = match left {
         Part::Unchanged => lhs_id,
         Part::Removed => arena.alloc(Type::Never),
         Part::Narrowed(type_id) => type_id,
@@ -123,6 +140,15 @@ struct Subtraction {
     merged_structs: Vec<MergedStruct>,
     /// Shared by every intersection, for the same reason.
     intersection: IntersectContext,
+    /// Shared by every overlap check, for the same reason.
+    overlap: OverlapMemo,
+    /// The index of the first type that was made by this subtraction.
+    first_new: usize,
+    /// How many of the subtractions in progress are of each target, from a type that was made by
+    /// this subtraction.
+    targets: FxHashMap<TypeId, usize>,
+    /// Whether a target was repeated more than `MAX_REPEATS` times, so pairs aren't split anymore.
+    gave_up: bool,
 }
 
 /// Whether every value of `lhs_id` passes a check against `rhs_id`. The types have already been
@@ -176,6 +202,20 @@ enum Part {
 /// of the type. Past this, the remaining pairs are kept whole, which is only wider than it could be.
 pub(crate) const MAX_SPLIT_PAIRS: usize = 16;
 
+/// How many of the subtractions in progress can be of the same target, from new types that are
+/// recursive. The pairs that a pair is split into have new types as their parts, so for types that
+/// are recursive through each other, a part can lead back to the same target with a new, larger
+/// type each time, and never end. Past this, pairs are kept whole, which is only wider than it
+/// could be.
+///
+/// Only a subtraction that never ends needs this. The targets are all parts of the original one, so
+/// it comes back to one of them over and over, each time from another type. Those have to be new,
+/// since there are only so many parts of the original type, and recursive, since each step into a
+/// type that isn't gets closer to its end. Each step goes as deep into the type as a check does, so
+/// this is how deep a check can go. The compiler only subtracts types that it can check, and
+/// `split_pair` leaves out the parts that a check doesn't look at, so it's hardly ever reached.
+const MAX_REPEATS: usize = MAX_CHECK_DEPTH;
+
 /// Subtracts `rhs_id` from `lhs_id`, by removing or narrowing each of its variants, and rebuilding
 /// the aliases, structs and unions they're in around what's left of them (see `Rebuild`).
 ///
@@ -202,6 +242,12 @@ fn remaining_inner(
 
     cx.stack.insert((lhs_id, rhs_id));
 
+    let is_new = lhs_id.index() >= cx.first_new;
+
+    if is_new {
+        *cx.targets.entry(rhs_id).or_default() += 1;
+    }
+
     let mut rhs_pairs = None;
     let mut changed = false;
 
@@ -215,7 +261,9 @@ fn remaining_inner(
 
         let outcome = if covered(arena, builtins, cx, variant, rhs_id) {
             Outcome::Removed
-        } else if let Type::Pair(pair) = arena[variant] {
+        } else if let Type::Pair(pair) = arena[variant]
+            && !cx.gave_up
+        {
             let rhs_pairs =
                 rhs_pairs.get_or_insert_with(|| extract_pairs_substituted(arena, rhs_id));
             split_pair(arena, builtins, cx, pair, rhs_pairs)
@@ -228,6 +276,10 @@ fn remaining_inner(
     }
 
     cx.stack.remove(&(lhs_id, rhs_id));
+
+    if is_new {
+        *cx.targets.entry(rhs_id).or_default() -= 1;
+    }
 
     if !changed {
         return Part::Unchanged;
@@ -276,6 +328,12 @@ fn split_pair(
                 (false, true) | (true, false) => {
                     let narrowed = if rest_covered {
                         subtract_part(arena, builtins, cx, first, rhs.first)
+                    } else if !types_may_overlap(arena, builtins, first, rhs.first, &mut cx.overlap)
+                    {
+                        // Every first value would be a `P` but none can be, so there aren't any, and
+                        // the pair has no values either. A check doesn't look at the rest, so there
+                        // may be no end to subtracting from it.
+                        Part::Removed
                     } else {
                         subtract_part(arena, builtins, cx, rest, rhs.rest)
                     };
@@ -300,13 +358,33 @@ fn split_pair(
                         continue;
                     }
 
-                    let first_left = subtract_part(arena, builtins, cx, first, rhs.first);
-                    let rest_left = subtract_part(arena, builtins, cx, rest, rhs.rest);
-
                     // If either part is unchanged by its subtraction, the two pairs would cover
                     // the whole pair again
-                    if matches!(first_left, Part::Unchanged) || matches!(rest_left, Part::Unchanged)
-                    {
+                    let first_left = subtract_part(arena, builtins, cx, first, rhs.first);
+
+                    if matches!(first_left, Part::Unchanged) {
+                        next.push((first, rest));
+                        continue;
+                    }
+
+                    // If there's no `X & P`, there's only one pair left. It can still have changed, by
+                    // losing variants that have no values. The rest isn't subtracted from here or if
+                    // the first is unchanged, the same as a check doesn't look at it if the first
+                    // can't match. For types that are recursive through each other, that's what makes
+                    // a subtraction end if there's a check for it.
+                    if !types_may_overlap(arena, builtins, first, rhs.first, &mut cx.overlap) {
+                        changed = true;
+
+                        if let Part::Narrowed(first_left) = first_left {
+                            next.push((first_left, rest));
+                        }
+
+                        continue;
+                    }
+
+                    let rest_left = subtract_part(arena, builtins, cx, rest, rhs.rest);
+
+                    if matches!(rest_left, Part::Unchanged) {
                         next.push((first, rest));
                         continue;
                     }
@@ -366,7 +444,14 @@ fn subtract_part(
     lhs_id: TypeId,
     rhs_id: TypeId,
 ) -> Part {
-    if cx.stack.contains(&(lhs_id, rhs_id)) {
+    cx.gave_up |= lhs_id.index() >= cx.first_new
+        && cx
+            .targets
+            .get(&rhs_id)
+            .is_some_and(|&count| count >= MAX_REPEATS)
+        && reaches_cycle(arena, lhs_id);
+
+    if cx.gave_up || cx.stack.contains(&(lhs_id, rhs_id)) {
         return Part::Unchanged;
     }
 
@@ -489,11 +574,10 @@ impl Rebuild<'_> {
     /// Rebuilds a struct around what's left of its inner type.
     ///
     /// A struct's pair can be split into several pairs (see `split_pair`), at any of the levels
-    /// that its fields are read through. Its fields are read from a union of structs, but not
-    /// through a union in a struct's inner type, so each pair gets its own copy of the struct. Past
-    /// the limit, the pairs at each level are merged into one pair instead, which is only wider
-    /// than it could be. The last level read through can be a union, but it's split as well, so
-    /// that every copy is displayed the same way.
+    /// that its fields are read through. Each pair gets its own copy of the struct, so that the
+    /// type is displayed as a union of what the struct can be. Past the limit, the pairs at each
+    /// level are merged into one pair instead, which keeps the type small, but is wider than it
+    /// could be.
     fn rebuild_struct(
         &mut self,
         arena: &mut Arena<Type>,

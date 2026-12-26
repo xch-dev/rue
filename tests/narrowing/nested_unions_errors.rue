@@ -1,0 +1,49 @@
+struct Four {
+    a: Bytes32 | (Int, Int),
+    b: Bytes32 | (Int, Int),
+    c: Bytes32 | (Int, Int),
+    d: Int,
+}
+
+tree struct Tree {
+    a: Bytes32 | (Int, Int),
+    b: Bytes32 | (Int, Int),
+    c: Int,
+    d: Int,
+}
+
+// A field that's read through a nested union can be any of its types in the union's members, so
+// it's not as narrow as it is in only one of them
+fn only_one_member(value: Four) -> Bytes32 {
+    if value is (Any, (Bytes32, (Any, Any)) | ((Int, Int), (Bytes32, Any))) {
+        return value.c;
+    }
+
+    raise;
+}
+
+// The type that a field has in only one of the members isn't left out either
+fn different_in_each_member(value: Four) -> Bytes32 {
+    if value is (Any, (Bytes32, ((Int, Int), Any)) | ((Int, Int), (Bytes32, Any))) {
+        return value.b;
+    }
+
+    raise;
+}
+
+fn tree(value: Tree) -> Bytes32 {
+    if value is ((Bytes32, Any) | (Any, Bytes32), Any) {
+        return value.b;
+    }
+
+    raise;
+}
+
+// The fields that a struct has are the same ones
+fn unknown_field(value: Four) -> Int {
+    if value is (Any, (Bytes32, Any) | (Any, (Bytes32, Any))) {
+        return value.e;
+    }
+
+    0
+}

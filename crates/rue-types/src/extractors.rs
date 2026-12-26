@@ -4,8 +4,8 @@ use id_arena::Arena;
 use indexmap::{IndexSet, indexset};
 
 use crate::{
-    AtomRestriction, FieldShape, FunctionType, Pair, Struct, Type, TypeId, Union, Walk,
-    for_each_leaf, substitute, walk_leaves,
+    AtomRestriction, FieldShape, FunctionType, Pair, Struct, Type, TypeId, TypePath, Union, Walk,
+    for_each_leaf, is_uninhabited, substitute, walk_leaves,
 };
 
 #[derive(Debug, Clone)]
@@ -73,6 +73,32 @@ pub fn union_of_parts(arena: &mut Arena<Type>, parts: Vec<TypeId>) -> TypeId {
     } else {
         arena.alloc(Type::Union(Union::new(parts)))
     }
+}
+
+/// The type of the part of a value at the path, through its pairs, which is the union of the parts
+/// of each pair it can be. There isn't one if the value isn't always a pair on the way there. A
+/// type without any values, which narrowing can leave in one member of a union, has parts without
+/// any values.
+pub fn type_at_path(arena: &mut Arena<Type>, id: TypeId, path: &[TypePath]) -> Option<TypeId> {
+    if path.is_empty() {
+        return Some(id);
+    }
+
+    // The parts of a substituted type are substituted too, so this is only done once
+    let mut id = substitute(arena, id);
+
+    for &step in path {
+        let pairs = extract_pairs_impl(arena, id, true);
+
+        if pairs.is_empty() {
+            return is_uninhabited(arena, id).then_some(id);
+        }
+
+        let parts: IndexSet<TypeId> = pairs.into_iter().map(|pair| pair.part(step)).collect();
+        id = union_of_parts(arena, parts.into_iter().collect());
+    }
+
+    Some(id)
 }
 
 /// The type of each field of a struct, which is the part of its inner type where its shape puts

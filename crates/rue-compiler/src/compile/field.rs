@@ -34,35 +34,6 @@ pub fn field_container(ctx: &mut Compiler, ty: TypeId) -> TypeId {
         .unwrap_or(ty)
 }
 
-/// The type of the part of a value at the path, through its pairs, which is what the field
-/// accesses that read it evaluate to. There isn't one if the value isn't always a pair there.
-pub(crate) fn type_at_path(ctx: &mut Compiler, ty: TypeId, path: &[TypePath]) -> Option<TypeId> {
-    let mut ty = ty;
-
-    for step in path {
-        let semantic = rue_types::unwrap_semantic(ctx.types_mut(), ty, true);
-        let pairs = rue_types::extract_pairs(ctx.types_mut(), semantic, true);
-
-        let mut parts: Vec<TypeId> = Vec::new();
-
-        for pair in pairs {
-            let part = pair.part(*step);
-
-            if !parts.contains(&part) {
-                parts.push(part);
-            }
-        }
-
-        ty = match parts.len() {
-            0 => return None,
-            1 => parts[0],
-            _ => ctx.alloc_type(Type::Union(Union::new(parts))),
-        };
-    }
-
-    Some(ty)
-}
-
 pub fn compile_pair_fields(
     ctx: &mut Compiler,
     node: &impl GetTextRange,
@@ -268,27 +239,14 @@ fn compile_struct_field(
         .path(index)
         .expect("every field is in the struct's shape");
 
-    let mut field_type = ty.inner;
-    let mut reference = expr.reference;
+    let Some(field_type) = rue_types::type_at_path(ctx.types_mut(), ty.inner, &path) else {
+        return FieldResult::Error;
+    };
 
-    for (i, &step) in path.iter().enumerate() {
-        let pairs = rue_types::extract_pairs(ctx.types_mut(), field_type, true);
-
-        // The field can be read from a union of pairs, but only at the last step, since the steps
-        // before it can't be read through more than one pair
-        if pairs.is_empty() || (pairs.len() > 1 && i + 1 < path.len()) {
-            return FieldResult::Error;
-        }
-
-        field_type = rue_types::union_of_parts(
-            ctx.types_mut(),
-            pairs.into_iter().map(|pair| pair.part(step)).collect(),
-        );
-
-        if let Some(reference) = reference.as_mut() {
-            reference.path.push(step);
-        }
-    }
+    let reference = expr.reference.map(|mut reference| {
+        reference.path.extend(&path);
+        reference
+    });
 
     // The field's type in the struct's type as it was before it was substituted, if that's the
     // struct given, which the references are in

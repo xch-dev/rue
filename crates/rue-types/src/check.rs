@@ -339,6 +339,9 @@ fn check_each(
     result
 }
 
+/// How many pairs deep into a value a check can go.
+pub(crate) const MAX_CHECK_DEPTH: usize = 25;
+
 fn check_each_impl(
     arena: &Arena<Type>,
     builtins: &BuiltinTypes,
@@ -360,7 +363,7 @@ fn check_each_impl_inner(
 ) -> Result<Check, CheckError> {
     step();
 
-    if depth > 25 {
+    if depth > MAX_CHECK_DEPTH {
         return Err(CheckError::DepthExceeded);
     }
 
