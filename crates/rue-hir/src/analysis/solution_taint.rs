@@ -4503,7 +4503,14 @@ impl Walker<'_> {
         if let Hir::FunctionCall(call) = self.db.hir(hir) {
             let (symbol, function, mut callee_env) =
                 self.visible_callee(call.function, env, CALLEE_DEPTH)?;
-            if is_unchecked_cast(self.db, &function) || self.visiting.contains(&symbol) {
+            if is_unchecked_cast(self.db, &function) {
+                // An unchecked_cast doesn't change the value: look through to its argument.
+                let &[arg] = call.args.as_slice() else {
+                    return None;
+                };
+                return self.hashed_operand(arg, env, depth - 1);
+            }
+            if self.visiting.contains(&symbol) {
                 return None;
             }
             let frame = self.value_frame(hir, symbol, &function, &call.args, env);
@@ -4548,9 +4555,16 @@ impl Walker<'_> {
                 remaining -= 1;
                 let next = if let Hir::FunctionCall(call) = self.db.hir(cursor.0) {
                     match self.visible_callee(call.function, &cursor.1, CALLEE_DEPTH) {
+                        Some((_, function, _)) if is_unchecked_cast(self.db, &function) => {
+                            // An unchecked_cast doesn't change the value: look through to its
+                            // argument.
+                            match call.args.as_slice() {
+                                &[arg] => Some((arg, cursor.1.clone())),
+                                _ => None,
+                            }
+                        }
                         Some((symbol, function, mut callee_env))
-                            if !is_unchecked_cast(self.db, &function)
-                                && !self.visiting.contains(&symbol) =>
+                            if !self.visiting.contains(&symbol) =>
                         {
                             // A structural hash (the standard library's `tree_hash`) is not a
                             // concatenation of its arguments: looking inside it would split the
