@@ -1,0 +1,11 @@
+diagnostics:
+- |-
+  Field `x` of struct `Point` is never read at other_parts_errors.rue:5:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- |-
+  Field `y` of struct `Point` is never read at other_parts_errors.rue:6:5
+    note: If it's only needed for the layout of the struct, prefix its name with `_`
+- Cannot type guard from `(Int, Int)` to `Bytes32`, since they do not overlap at other_parts_errors.rue:11:19
+- |-
+  Unknown field `first` on type `(Int, Int) | Point` at other_parts_errors.rue:24:27
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to

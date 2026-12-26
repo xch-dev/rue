@@ -1,12 +1,16 @@
 use std::collections::HashMap;
 
-use rue_types::{Alias, BuiltinTypes, Pair, Type, TypeId, Union};
+use rue_types::{Alias, BuiltinTypes, Pair, Type, TypeId};
 
 use crate::{Database, TypePath};
 
 /// Narrows the type at the given path within `from`, given that the value at that path is known
 /// to be of type `to`. The type at the path becomes the intersection of its current type and `to`,
 /// so that narrowing which has already been applied isn't lost.
+///
+/// A member of a union that can't have a value of type `to` at the path is left out, which narrows
+/// the other parts of the value too. If none of them can, they're all kept, so that the other parts
+/// still have a type in code that's never reached.
 ///
 /// A type that's reached more than once by the same steps, such as in a union that repeats a type
 /// at each level, is only narrowed once. Otherwise the work, and the result, would double at each
@@ -18,11 +22,28 @@ pub fn replace_type(
     to: TypeId,
     path: &[TypePath],
 ) -> TypeId {
-    replace_type_impl(db, builtins, &mut HashMap::new(), from, to, path)
+    replace_type_impl(db, builtins, &mut HashMap::new(), from, to, path).ty
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Replaced {
+    ty: TypeId,
+    part: Part,
+}
+
+/// What's left of the type at the path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    /// It can have a value.
+    Possible,
+    /// It can't, so neither can the type that it's a part of.
+    Impossible,
+    /// There's an atom on the way there, which is left as it is.
+    Missing,
 }
 
 /// The narrowed types, keyed by the type and how much of the path was left when it was reached.
-type ReplaceMemo = HashMap<(TypeId, usize), TypeId>;
+type ReplaceMemo = HashMap<(TypeId, usize), Replaced>;
 
 fn replace_type_impl(
     db: &mut Database,
@@ -31,7 +52,7 @@ fn replace_type_impl(
     from: TypeId,
     to: TypeId,
     path: &[TypePath],
-) -> TypeId {
+) -> Replaced {
     let key = (from, path.len());
 
     if let Some(&result) = memo.get(&key) {
@@ -53,52 +74,82 @@ fn replace_type_inner(
     from: TypeId,
     to: TypeId,
     path: &[TypePath],
-) -> TypeId {
+) -> Replaced {
     let Some(next) = path.first().copied() else {
-        return rue_types::intersect(db.types_mut(), builtins, from, to);
+        let ty = rue_types::intersect(db.types_mut(), builtins, from, to);
+        let semantic = rue_types::unwrap_semantic(db.types_mut(), ty, true);
+        let part = match db.ty(semantic) {
+            Type::Never => Part::Impossible,
+            _ => Part::Possible,
+        };
+        return Replaced { ty, part };
     };
 
-    match db.ty(from).clone() {
-        Type::Unresolved
-        | Type::Generic(_)
-        | Type::Atom(..)
-        | Type::Function(_)
-        | Type::Never
-        | Type::Any => from,
-        Type::Ref(id) => replace_type_impl(db, builtins, memo, id, to, path),
+    let (ty, part) = match db.ty(from).clone() {
+        Type::Unresolved | Type::Generic(_) | Type::Function(_) | Type::Any => {
+            (from, Part::Possible)
+        }
+        Type::Atom(_) => (from, Part::Missing),
+        Type::Never => (from, Part::Impossible),
+        Type::Ref(id) => return replace_type_impl(db, builtins, memo, id, to, path),
         // The instantiated type is narrowed, rather than the generic definition
         Type::Apply(_) => {
             let from = rue_types::substitute(db.types_mut(), from);
-            replace_type_impl(db, builtins, memo, from, to, path)
+            return replace_type_impl(db, builtins, memo, from, to, path);
         }
         Type::Alias(alias) => {
             let inner = replace_type_impl(db, builtins, memo, alias.inner, to, path);
-            db.alloc_type(Type::Alias(Alias { inner, ..alias }))
+            let ty = Type::Alias(Alias {
+                inner: inner.ty,
+                ..alias
+            });
+            (db.alloc_type(ty), inner.part)
         }
         Type::Struct(ty) => {
             let inner = replace_type_impl(db, builtins, memo, ty.inner, to, path);
-            let ty = ty.narrow(db.types_mut(), builtins, inner);
-            db.alloc_type(Type::Struct(ty))
+            let ty = ty.narrow(db.types_mut(), builtins, inner.ty);
+            (db.alloc_type(Type::Struct(ty)), inner.part)
         }
         Type::Union(ty) => {
-            let mut new_variants = Vec::with_capacity(ty.types.len());
-            for variant in ty.types {
-                let variant = replace_type_impl(db, builtins, memo, variant, to, path);
-                new_variants.push(variant);
-            }
-            db.alloc_type(Type::Union(Union::new(new_variants)))
+            let variants: Vec<_> = ty
+                .types
+                .into_iter()
+                .map(|variant| replace_type_impl(db, builtins, memo, variant, to, path))
+                .collect();
+
+            let has = |part| variants.iter().any(|variant| variant.part == part);
+
+            let part = if has(Part::Possible) {
+                Part::Possible
+            } else if has(Part::Impossible) {
+                Part::Impossible
+            } else {
+                Part::Missing
+            };
+
+            let types = variants
+                .iter()
+                .filter(|variant| part != Part::Possible || variant.part != Part::Impossible)
+                .map(|variant| variant.ty)
+                .collect();
+
+            (rue_types::union_of_parts(db.types_mut(), types), part)
         }
         Type::Pair(pair) => match next {
             TypePath::First => {
                 let first = replace_type_impl(db, builtins, memo, pair.first, to, &path[1..]);
-                db.alloc_type(Type::Pair(Pair::new(first, pair.rest)))
+                let ty = Type::Pair(Pair::new(first.ty, pair.rest));
+                (db.alloc_type(ty), first.part)
             }
             TypePath::Rest => {
                 let rest = replace_type_impl(db, builtins, memo, pair.rest, to, &path[1..]);
-                db.alloc_type(Type::Pair(Pair::new(pair.first, rest)))
+                let ty = Type::Pair(Pair::new(pair.first, rest.ty));
+                (db.alloc_type(ty), rest.part)
             }
         },
-    }
+    };
+
+    Replaced { ty, part }
 }
 
 #[cfg(test)]
@@ -200,6 +251,41 @@ mod tests {
 
         let ty = ctx.replace(from, b.bytes32, &[TypePath::First]);
         assert_eq!(ctx.name(ty), "(Bytes32, Int) | (Bytes32, nil) | nil");
+    }
+
+    #[test]
+    fn test_replace_impossible_members() {
+        let mut ctx = Ctx::new();
+        let b = ctx.builtins;
+
+        // Only one of the pairs can have a pair in its first part, so the rest is narrowed too
+        let any_pair = ctx.pair(b.permissive_any, b.permissive_any);
+        let ints = ctx.pair(b.int, b.int);
+        let atom = ctx.pair(b.bytes32, b.int);
+        let pair = ctx.pair(ints, b.nil);
+        let from = ctx.union(vec![atom, pair]);
+        let ty = ctx.replace(from, any_pair, &[TypePath::First]);
+        assert_eq!(ctx.name(ty), "((Int, Int), nil)");
+
+        // It doesn't matter how deep the part or the union is
+        let outer = ctx.pair(from, b.bytes32);
+        let other = ctx.pair(atom, b.public_key);
+        let nested = ctx.union(vec![outer, other]);
+        let path = [TypePath::First, TypePath::First];
+        let ty = ctx.replace(nested, any_pair, &path);
+        assert_eq!(ctx.name(ty), "(((Int, Int), nil), Bytes32)");
+
+        // If none of them can, the code is never reached, and the other parts keep their types
+        let ty = ctx.replace(from, b.public_key, &[TypePath::First]);
+        assert_eq!(ctx.name(ty), "(Never, Int) | (Never, nil)");
+
+        // Even if there's an atom, which doesn't have the part
+        let optional = ctx.union(vec![from, b.nil, b.never]);
+        let ty = ctx.replace(optional, b.public_key, &[TypePath::First]);
+        assert_eq!(ctx.name(ty), "(Never, Int) | (Never, nil) | nil | Never");
+
+        let ty = ctx.replace(optional, any_pair, &[TypePath::First]);
+        assert_eq!(ctx.name(ty), "((Int, Int), nil) | nil");
     }
 
     #[test]

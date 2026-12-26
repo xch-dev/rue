@@ -1,0 +1,139 @@
+// A guard on one part of a pair or struct rules out the members of a union that can't have that part,
+// which narrows the other parts too
+
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+type Shape = (0, (Int, Int)) | (1, Point) | (2, Bytes32);
+
+const HASH: Bytes32 = 0x0101010101010101010101010101010101010101010101010101010101010101;
+
+fn size(shape: Shape) -> Int {
+    if shape.first is 0 {
+        // Only pairs are left, so `first` and `rest` can be read
+        return shape.rest.first * shape.rest.rest;
+    }
+
+    if shape.first is 1 {
+        shape.rest.x * shape.rest.y
+    } else {
+        shape.rest.length
+    }
+}
+
+test fn guards() {
+    assert size((0, (5, 6))) == 30;
+    assert size((1, Point { x: 7, y: 8 })) == 56;
+    assert size((2, HASH)) == 32;
+}
+
+fn size_in_match(shape: Shape) -> Int {
+    match shape.first {
+        0 => shape.rest.first,
+        1 => shape.rest.x,
+        2 => shape.rest.length,
+    }
+}
+
+test fn matches() {
+    assert size_in_match((0, (5, 6))) == 5;
+    assert size_in_match((1, Point { x: 7, y: 8 })) == 7;
+    assert size_in_match((2, HASH)) == 32;
+}
+
+// The part that's checked can be the last one
+fn by_rest(value: (Int, Bytes32) | (Point, nil)) -> Int {
+    if value.rest is nil && value.first.x > 0 {
+        return value.first.y;
+    }
+
+    if value.rest is Bytes32 {
+        value.first
+    } else {
+        0
+    }
+}
+
+test fn rests() {
+    assert by_rest((5, HASH)) == 5;
+    assert by_rest((Point { x: 7, y: 8 }, nil)) == 8;
+    assert by_rest((Point { x: 0, y: 8 }, nil)) == 0;
+}
+
+struct Transfer {
+    kind: 0,
+    amount: Int,
+    ...rest: List<Int>,
+}
+
+struct Burn {
+    kind: 1,
+    ...rest: List<Int>,
+}
+
+struct Outer {
+    owner: Bytes32 | (Int, Int),
+    action: Transfer | Burn,
+}
+
+// The guard leaves a copy of `Outer` for each kind of owner, and the second one rules one of them out
+fn nested(outer: Outer) -> Int {
+    if outer is (Bytes32, ((0, Any), Any)) | ((Int, Int), ((1, Any), Any)) {
+        if outer.owner is Bytes32 {
+            return outer.action.amount;
+        }
+
+        if outer.action.rest is nil {
+            0
+        } else {
+            outer.action.rest.first
+        }
+    } else {
+        100
+    }
+}
+
+test fn struct_copies() {
+    let transfer = Transfer { kind: 0, amount: 7, rest: [8] };
+    let burn = Burn { kind: 1, rest: [9] };
+    assert nested(Outer { owner: HASH, action: transfer }) == 7;
+    assert nested(Outer { owner: (1, 2), action: burn }) == 9;
+    assert nested(Outer { owner: (1, 2), action: transfer }) == 100;
+    assert nested(Outer { owner: HASH, action: burn }) == 100;
+}
+
+// These overlap, so a value of 32 bytes could be from either of them, and neither is ruled out
+#[allow(indistinguishable_union_member)]
+fn overlapping(value: (Int, Bytes32) | (Bytes32, nil)) -> Int {
+    if value.first is Bytes32 {
+        if value.rest is nil {
+            1
+        } else {
+            2
+        }
+    } else {
+        3
+    }
+}
+
+test fn overlapping_parts() {
+    assert overlapping((HASH as Int, HASH)) == 2;
+    assert overlapping((HASH, nil)) == 1;
+    assert overlapping((5, HASH)) == 3;
+}
+
+// The guard can't fail, so the last line is never reached, but the other part still has a type
+#[allow(indistinguishable_guard, indistinguishable_union_member)]
+fn never_reached(value: (Int, Point) | (nil, Point)) -> Int {
+    if value.first is Int {
+        return value.rest.x;
+    }
+
+    value.rest.y
+}
+
+test fn unreachable_code() {
+    assert never_reached((1, Point { x: 7, y: 8 })) == 7;
+}

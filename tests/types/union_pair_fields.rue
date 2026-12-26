@@ -106,7 +106,8 @@ struct Point {
     y: Int,
 }
 
-// A guard on the whole pair narrows the rest along with the first
+// A guard on the whole pair narrows the rest along with the first, and so does one on the first (see
+// `narrowing/other_parts.rue`)
 fn whole_pair(value: (0, (Int, Int)) | (1, Point)) -> Int {
     if value is (0, Any) {
         value.rest.first
