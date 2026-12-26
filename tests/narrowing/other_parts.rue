@@ -1,0 +1,496 @@
+// A guard on one part of a pair or struct rules out the members of a union that can't have that part,
+// which narrows the other parts too
+
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+type Shape = (0, (Int, Int)) | (1, Point) | (2, Bytes32);
+
+const HASH: Bytes32 = 0x0101010101010101010101010101010101010101010101010101010101010101;
+
+fn size(shape: Shape) -> Int {
+    if shape.first is 0 {
+        // Only pairs are left, so `first` and `rest` can be read
+        return shape.rest.first * shape.rest.rest;
+    }
+
+    if shape.first is 1 {
+        shape.rest.x * shape.rest.y
+    } else {
+        shape.rest.length
+    }
+}
+
+test fn guards() {
+    assert size((0, (5, 6))) == 30;
+    assert size((1, Point { x: 7, y: 8 })) == 56;
+    assert size((2, HASH)) == 32;
+}
+
+fn size_in_match(shape: Shape) -> Int {
+    match shape.first {
+        0 => shape.rest.first,
+        1 => shape.rest.x,
+        2 => shape.rest.length,
+    }
+}
+
+test fn matches() {
+    assert size_in_match((0, (5, 6))) == 5;
+    assert size_in_match((1, Point { x: 7, y: 8 })) == 7;
+    assert size_in_match((2, HASH)) == 32;
+}
+
+// The part that's checked can be the last one
+fn by_rest(value: (Int, Bytes32) | (Point, nil)) -> Int {
+    if value.rest is nil && value.first.x > 0 {
+        return value.first.y;
+    }
+
+    if value.rest is Bytes32 {
+        value.first
+    } else {
+        0
+    }
+}
+
+test fn rests() {
+    assert by_rest((5, HASH)) == 5;
+    assert by_rest((Point { x: 7, y: 8 }, nil)) == 8;
+    assert by_rest((Point { x: 0, y: 8 }, nil)) == 0;
+}
+
+struct Transfer {
+    kind: 0,
+    amount: Int,
+    ...rest: List<Int>,
+}
+
+struct Burn {
+    kind: 1,
+    ...rest: List<Int>,
+}
+
+struct Outer {
+    owner: Bytes32 | (Int, Int),
+    action: Transfer | Burn,
+}
+
+// The guard leaves a copy of `Outer` for each kind of owner, and the second one rules one of them out
+fn nested(outer: Outer) -> Int {
+    if outer is (Bytes32, ((0, Any), Any)) | ((Int, Int), ((1, Any), Any)) {
+        if outer.owner is Bytes32 {
+            return outer.action.amount;
+        }
+
+        if outer.action.rest is nil {
+            0
+        } else {
+            outer.action.rest.first
+        }
+    } else {
+        100
+    }
+}
+
+test fn struct_copies() {
+    let transfer = Transfer { kind: 0, amount: 7, rest: [8] };
+    let burn = Burn { kind: 1, rest: [9] };
+    assert nested(Outer { owner: HASH, action: transfer }) == 7;
+    assert nested(Outer { owner: (1, 2), action: burn }) == 9;
+    assert nested(Outer { owner: (1, 2), action: transfer }) == 100;
+    assert nested(Outer { owner: HASH, action: burn }) == 100;
+}
+
+// These overlap, so a value of 32 bytes could be from either of them, and neither is ruled out
+#[allow(indistinguishable_union_member)]
+fn overlapping(value: (Int, Bytes32) | (Bytes32, nil)) -> Int {
+    if value.first is Bytes32 {
+        if value.rest is nil {
+            1
+        } else {
+            2
+        }
+    } else {
+        3
+    }
+}
+
+test fn overlapping_parts() {
+    assert overlapping((HASH as Int, HASH)) == 2;
+    assert overlapping((HASH, nil)) == 1;
+    assert overlapping((5, HASH)) == 3;
+}
+
+// The guard can't fail, so the last line is never reached, but the other part still has a type
+#[allow(indistinguishable_guard, indistinguishable_union_member)]
+fn never_reached(value: (Int, Point) | (nil, Point)) -> Int {
+    if value.first is Int {
+        return value.rest.x;
+    }
+
+    value.rest.y
+}
+
+test fn unreachable_code() {
+    assert never_reached((1, Point { x: 7, y: 8 })) == 7;
+}
+
+// The types that are left are known wherever a guard's result is
+fn asserted(shape: Shape) -> Int {
+    assert !(shape.first is 0 || shape.first is 2);
+    shape.rest.x
+}
+
+fn combined(shape: Shape, only_pairs: Bool) -> Int {
+    if only_pairs && !(shape.first is 1 | 2) {
+        return shape.rest.first;
+    }
+
+    // It could still be any of them, since `only_pairs` could have been what was false
+    match shape {
+        (0, (Int, Int)) => 100,
+        (1, Point) => shape.rest.y,
+        (2, Bytes32) => 200,
+    }
+}
+
+test fn conditions() {
+    assert asserted((1, Point { x: 7, y: 8 })) == 7;
+    assert combined((0, (5, 6)), true) == 5;
+    assert combined((0, (5, 6)), false) == 100;
+    assert combined((1, Point { x: 7, y: 8 }), true) == 8;
+    assert combined((2, HASH), true) == 200;
+}
+
+// The right operand is only evaluated once the left one has narrowed the other part, so it isn't
+// read from an atom
+fn right_operand(value: (0, (Int, Int)) | (1, Int)) -> Bool {
+    value.first is 0 && value.rest.first > 5
+}
+
+fn right_operand_of_or(value: (0, (Int, Int)) | (1, Int)) -> Bool {
+    value.first is 1 || value.rest.first > 5
+}
+
+test fn operands() {
+    assert right_operand((0, (6, 0)));
+    assert !right_operand((0, (5, 0)));
+    assert !right_operand((1, 6));
+    assert right_operand_of_or((0, (6, 0)));
+    assert !right_operand_of_or((0, (5, 0)));
+    assert right_operand_of_or((1, 6));
+}
+
+// Both the part that's checked and the part that's narrowed can be deeper in the value
+fn deep(
+    value: ((0, Int), (Int, (Int, Int))) | ((1, Int), (Int, Point)) | ((1, nil), (nil, Bytes32)),
+) -> Int {
+    if value.first.first is 0 {
+        return value.rest.rest.first;
+    }
+
+    if value.rest.rest is Bytes32 {
+        value.rest.rest.length
+    } else {
+        value.rest.rest.y
+    }
+}
+
+test fn deep_parts() {
+    assert deep(((0, 1), (2, (3, 4)))) == 3;
+    assert deep(((1, 1), (2, Point { x: 7, y: 8 }))) == 8;
+    assert deep(((1, nil), (nil, HASH))) == 32;
+}
+
+// A type parameter could be anything, so a member with one in the part is never ruled out
+#[allow(indistinguishable_union_member)]
+fn generic<T>(value: (T, 1) | (nil, 2)) -> Int {
+    if value.first is nil {
+        if value.rest is 1 {
+            1
+        } else {
+            2
+        }
+    } else {
+        value.rest + 100
+    }
+}
+
+// But the other parts can have one
+fn generic_part<T>(value: (0, T) | (1, List<T>), default: T) -> T {
+    if value.first is 0 {
+        return value.rest;
+    }
+
+    if value.rest is nil {
+        default
+    } else {
+        value.rest.first
+    }
+}
+
+test fn generics() {
+    assert generic((nil as Int, 1)) == 1;
+    assert generic::<Int>((nil, 2)) == 2;
+    assert generic((5, 1)) == 101;
+    assert generic_part::<Int>((0, 5), 6) == 5;
+    assert generic_part::<Int>((1, [7, 8]), 6) == 7;
+    assert generic_part::<Int>((1, nil), 6) == 6;
+}
+
+type Tree = (0, Int) | (1, (Tree, Tree));
+
+fn tree_sum(tree: Tree) -> Int {
+    if tree.first is 0 {
+        tree.rest
+    } else {
+        tree_sum(tree.rest.first) + tree_sum(tree.rest.rest)
+    }
+}
+
+test fn recursive_types() {
+    assert tree_sum((1, ((0, 5), (1, ((0, 6), (0, 7)))))) == 18;
+}
+
+// Only the value that's checked is narrowed, not another one with the same name
+fn shadowed(value: (0, (Int, Int)) | (1, Point), other: (0, (Int, Int)) | (1, Point)) -> Int {
+    if value.first is 0 {
+        let first = value.rest.first;
+        let value = other;
+
+        return first
+            + if value.first is 0 {
+                value.rest.rest
+            } else {
+                value.rest.x
+            };
+    }
+
+    value.rest.y
+}
+
+test fn shadowed_values() {
+    assert shadowed((0, (5, 6)), (0, (10, 20))) == 25;
+    assert shadowed((0, (5, 6)), (1, Point { x: 30, y: 40 })) == 35;
+    assert shadowed((1, Point { x: 7, y: 8 }), (0, (10, 20))) == 8;
+}
+
+// What's left of the first part is an `Int`, which `nil` is too, but the pair with the `nil` would
+// have passed the guard
+#[allow(indistinguishable_union_member)]
+fn wider_part(value: (Int, (Int, Int)) | (nil, Bytes32)) -> Int {
+    if value.first is nil {
+        // It could be either pair, since an `Int` can be `nil`
+        return if value.rest is Bytes32 {
+            1
+        } else {
+            2
+        };
+    }
+
+    value.rest.first
+}
+
+#[allow(indistinguishable_union_member)]
+fn wider_part_in_match(value: (Int, Point) | (true, Bytes32) | (nil, Int)) -> Int {
+    match value.first {
+        true => 1,
+        nil => 2,
+        Int => value.rest.x,
+    }
+}
+
+#[allow(indistinguishable_union_member)]
+fn wider_part_in_or(value: (Int, Point) | (true, Bytes32) | (nil, Int)) -> Int {
+    if (value.first is true) | (value.first is nil) {
+        0
+    } else {
+        value.rest.x
+    }
+}
+
+test fn wider_parts() {
+    assert wider_part((nil, HASH)) == 1;
+    assert wider_part((0, (5, 6))) == 2;
+    assert wider_part((1, (5, 6))) == 5;
+    assert wider_part_in_match((true, HASH)) == 1;
+    assert wider_part_in_match((nil, 5)) == 2;
+    assert wider_part_in_match((5, Point { x: 7, y: 8 })) == 7;
+    assert wider_part_in_or((nil, 5)) == 0;
+    assert wider_part_in_or((5, Point { x: 7, y: 8 })) == 7;
+}
+
+type Pay = (0, (Int, Int));
+type Move = (1, Point);
+
+fn aliases(value: Pay | Move) -> Int {
+    if value.first is 0 {
+        value.rest.first
+    } else {
+        value.rest.x
+    }
+}
+
+type One<T> = (0, T);
+type Many<T> = (1, List<T>);
+
+fn generic_aliases(value: One<Int> | Many<Int>) -> Int {
+    if value.first is 0 {
+        return value.rest;
+    }
+
+    if value.rest is nil {
+        0
+    } else {
+        value.rest.first
+    }
+}
+
+test fn aliased_members() {
+    assert aliases((0, (5, 6))) == 5;
+    assert aliases((1, Point { x: 7, y: 8 })) == 7;
+    assert generic_aliases((0, 5)) == 5;
+    assert generic_aliases((1, [7])) == 7;
+}
+
+// A type parameter that's a member itself could be any pair, so it's never ruled out, and the other
+// part still has to be checked
+fn generic_member<T>(value: (0, Int) | (1, Int) | T) -> Int {
+    if value is (Any, Any) && value.first is 0 {
+        if value.rest is Int {
+            1
+        } else {
+            2
+        }
+    } else {
+        3
+    }
+}
+
+test fn generic_members() {
+    assert generic_member::<(0, (Int, Int))>((0, (5, 6))) == 2;
+    assert generic_member::<(0, (Int, Int))>((0, 5)) == 1;
+    assert generic_member::<(0, (Int, Int))>((1, 5)) == 3;
+}
+
+// Both operands are always evaluated, but the result narrows the same way
+fn eager_and(value: (0, (Int, Int)) | (1, Point), condition: Bool) -> Int {
+    if (value.first is 0) & condition {
+        value.rest.first
+    } else if value.first is 0 {
+        // Either of them could have been false
+        100
+    } else {
+        200
+    }
+}
+
+fn eager_or(value: (0, (Int, Int)) | (1, Point), condition: Bool) -> Int {
+    if (value.first is 0) | condition {
+        // Either of them could have been true
+        if value.first is 0 {
+            100
+        } else {
+            200
+        }
+    } else {
+        value.rest.x
+    }
+}
+
+test fn eager_conditions() {
+    assert eager_and((0, (5, 6)), true) == 5;
+    assert eager_and((0, (5, 6)), false) == 100;
+    assert eager_and((1, Point { x: 7, y: 8 }), true) == 200;
+    assert eager_or((0, (5, 6)), false) == 100;
+    assert eager_or((1, Point { x: 7, y: 8 }), true) == 200;
+    assert eager_or((1, Point { x: 7, y: 8 }), false) == 7;
+}
+
+// The parts of an untyped lambda parameter are narrowed the same way, so `last` is still inferred to
+// be a `5`
+#[allow(indistinguishable_union_member)]
+fn wide_map<A, B>(function: fn(value: nil | (Int, A) | (nil, Bytes32)) -> B, value: A) -> B {
+    function((1, value))
+}
+
+test fn lambda_parameters() {
+    let last: 5 = wide_map(
+        fn(value) => if value is nil {
+            5
+        } else if value.first is nil {
+            5
+        } else {
+            value.rest
+        },
+        5,
+    );
+    assert last == 5;
+}
+
+// A type parameter could be a `1` as well, so that pair is kept until the rest is checked
+#[allow(indistinguishable_union_member)]
+fn generic_part_survives<T>(value: (T, (Int, Int)) | (1, Point)) -> Int {
+    let is_struct = value.rest is (Any, (Any, Any));
+
+    if value.first is 1 {
+        if value.rest is (Any, (Any, Any)) {
+            return 1;
+        }
+        return 2;
+    }
+
+    if is_struct {
+        3
+    } else {
+        value.rest.first
+    }
+}
+
+test fn surviving_generic_parts() {
+    assert generic_part_survives::<Int>((1, (5, 6))) == 2;
+    assert generic_part_survives::<Int>((1, Point { x: 5, y: 6 })) == 1;
+    assert generic_part_survives::<Int>((2, (5, 6))) == 5;
+}
+
+fn map<A, B>(list: List<A>, function: fn(item: A) -> B) -> List<B> {
+    if list is nil {
+        return nil;
+    }
+
+    [function(list.first), ...map(list.rest, function)]
+}
+
+fn apply<A>(
+    value: (0, List<A>) | (1, (A, A)),
+    function: fn(value: (0, List<A>) | (1, (A, A))) -> Int,
+) -> Int {
+    function(value)
+}
+
+test fn inferred_lambda_parameters() {
+    let shapes: List<Shape> = [(0, (5, 6)), (1, Point { x: 7, y: 8 }), (2, HASH)];
+    let sizes = map(
+        shapes,
+        fn(shape) => if shape.first is 0 {
+            shape.rest.rest
+        } else if shape.first is 1 {
+            shape.rest.y
+        } else {
+            shape.rest.length
+        },
+    );
+    assert sizes is (6, (8, (32, nil)));
+
+    assert apply(
+        (1, (3, 4)),
+        fn(value) => if value.first is 1 {
+            value.rest.first
+        } else {
+            100
+        },
+    ) == 3;
+}

@@ -1,0 +1,134 @@
+tests:
+- name: guards
+  program: (a (i (= (a (q 2 (i 4 (q 2 (i (= 4 (q . 1)) (q 18 10 22) (q 13 6)) 1) (q 18 10 14)) 1) (c (q 2 . 0x0101010101010101010101010101010101010101010101010101010101010101) 1)) (q . 32)) () (q 8)) 1)
+  debug_program: (a (q 2 (i (= (a 4 (c () (c (q . 5) (q . 6)))) (q . 30)) (q 2 (i (= (a 4 (c (q . 1) (c (q . 7) (c (q . 8) ())))) (q . 56)) (q 2 (i (= (a 4 (c (q . 2) 6)) (q . 32)) () (q 8 (q . "assertion failed at other_parts.rue:29:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:28:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:27:5"))) 1) (c (c (q 2 (i (= (f 1) ()) (q 18 (f (r 1)) (r (r 1))) (q 2 (i (= (f 1) (q . 1)) (q 18 (f (r 1)) (f (r (r 1)))) (q 13 (r 1))) 1)) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)) ()))
+  output: ()
+  runtime_cost: 1573
+  byte_cost: 1644000
+  total_cost: 1645573
+- name: matches
+  program: (a (i (= (a (q 2 (i 4 (q 2 (i (= 4 (q . 1)) (q . 10) (q 13 6)) 1) (q . 10)) 1) (c (q 2 . 0x0101010101010101010101010101010101010101010101010101010101010101) 1)) (q . 32)) () (q 8)) 1)
+  debug_program: (a (q 2 (i (= (a 4 (c () (c (q . 5) (q . 6)))) (q . 5)) (q 2 (i (= (a 4 (c (q . 1) (c (q . 7) (c (q . 8) ())))) (q . 7)) (q 2 (i (= (a 4 (c (q . 2) 6)) (q . 32)) () (q 8 (q . "assertion failed at other_parts.rue:43:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:42:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:41:5"))) 1) (c (c (q 2 (i (= (f 1) ()) (q 5 (r 1)) (q 2 (i (= (f 1) (q . 1)) (q 5 (r 1)) (q 13 (r 1))) 1)) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)) ()))
+  output: ()
+  runtime_cost: 1573
+  byte_cost: 1500000
+  total_cost: 1501573
+- name: rests
+  program: (a (i (= (a (q 2 (i (a (i 6 () (q 21 8 ())) 1) (q . 20) (q 2 (i (= (strlen 6) (q . 32)) (q . 4) ()) 1)) 1) (c (q 5 . 0x0101010101010101010101010101010101010101010101010101010101010101) 1)) (q . 5)) () (q 8)) 1)
+  debug_program: (a (q 2 (i (= (a 4 (c (q . 5) 6)) (q . 5)) (q 2 (i (= (a 4 (c (c (q . 7) (c (q . 8) ())) ())) (q . 8)) (q 2 (i (= (a 4 (c (c () (c (q . 8) ())) ())) ()) () (q 8 (q . "assertion failed at other_parts.rue:62:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:61:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:60:5"))) 1) (c (c (q 2 (i (a (i (= (r 1) ()) (q 21 (f (f 1)) ()) ()) 1) (q 5 (r (f 1))) (q 2 (i (= (strlen (r 1)) (q . 32)) (q 5 1) ()) 1)) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)) ()))
+  output: ()
+  runtime_cost: 1874
+  byte_cost: 1740000
+  total_cost: 1741874
+- name: struct_copies
+  program: (a (q 2 (q 2 (i (= (a 9 (c 13 (c 4 ()))) (q . 7)) (q 2 (i (= (a 9 (c (q 1 . 2) (c 6 ()))) (q . 9)) (q 2 (i (= (a 9 (c (q 1 . 2) (c 4 ()))) (q . 100)) (q 2 (i (= (a 9 (c 13 (c 6 ()))) (q . 100)) () (q 8)) 1) (q 8)) 1) (q 8)) 1) (q 8)) 1) (c (q (() 7 8) 1 9) 1)) (c (c (q 2 (i (a (i (a (i (l 2) () (q 32 9)) 1) (q 1 . 1) (q 2 (i (l 2) (q 9 9 (q . 1)) ()) 1)) 1) (q 2 (i (l 2) (q 2 (i 13 (q . 21) ()) 1) (q . 21)) 1) (q 1 . 100)) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)) ()))
+  debug_program: (a (q 2 (q 2 (i (= (a 9 (c 13 (c 4 ()))) (q . 7)) (q 2 (i (= (a 9 (c (c (q . 1) (q . 2)) (c 6 ()))) (q . 9)) (q 2 (i (= (a 9 (c (c (q . 1) (q . 2)) (c 4 ()))) (q . 100)) (q 2 (i (= (a 9 (c 13 (c 6 ()))) (q . 100)) () (q 8 (q . "assertion failed at other_parts.rue:104:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:103:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:102:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:101:5"))) 1) (c (c (c () (c (q . 7) (c (q . 8) ()))) (c (q . 1) (c (q . 9) ()))) 1)) (c (c (q 2 (i (a (i (a (i (not (l (f 1))) (q 9 (f (f (r 1))) ()) ()) 1) (q 1 . 1) (q 2 (i (l (f 1)) (q 9 (f (f (r 1))) (q . 1)) ()) 1)) 1) (q 2 (i (not (l (f 1))) (q 5 (r (f (r 1)))) (q 2 (i (not (r (f (r 1)))) () (q 5 (r (f (r 1))))) 1)) 1) (q 1 . 100)) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)) ()))
+  output: ()
+  runtime_cost: 9358
+  byte_cost: 4860000
+  total_cost: 4869358
+- name: overlapping_parts
+  program: (a (q 2 (i (= (a 6 (c 4 4)) (q . 2)) (q 2 (i (= (a 6 (c 4 ())) (q . 1)) (q 2 (i (= (a 6 (c (q . 5) 4)) (q . 3)) () (q 8)) 1) (q 8)) 1) (q 8)) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (= (strlen 2) (q . 32)) (q 3 3 (q . 2) (q . 1)) (q 1 . 3)) 1)) ()))
+  debug_program: (a (q 2 (i (= (a 6 (c 4 4)) (q . 2)) (q 2 (i (= (a 6 (c 4 ())) (q . 1)) (q 2 (i (= (a 6 (c (q . 5) 4)) (q . 3)) () (q 8 (q . "assertion failed at other_parts.rue:124:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:123:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:122:5"))) 1) (c (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (= (strlen (f 1)) (q . 32)) (q 2 (i (= (r 1) ()) (q 1 . 1) (q 1 . 2)) 1) (q 1 . 3)) 1)) ()))
+  output: ()
+  runtime_cost: 4338
+  byte_cost: 2652000
+  total_cost: 2656338
+- name: unreachable_code
+  program: ()
+  debug_program: (a (q 2 (i (= (a 2 (c (q . 1) (c (q . 7) (c (q . 8) ())))) (q . 7)) () (q 8 (q . "assertion failed at other_parts.rue:138:5"))) 1) (c (q 2 (i (q . 1) (q 5 (r 1)) (q 5 (r (r 1)))) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: conditions
+  program: (a (i (= (a (q 2 (i (a (i (= 4 (q . 1)) (q 1 . 1) (q 9 4 (q . 2))) 1) (q 2 (i 4 (q 2 (i (= 4 (q . 1)) (q . 22) (q 1 . 200)) 1) (q 1 . 100)) 1) (q . 10)) 1) (c (q 2 . 0x0101010101010101010101010101010101010101010101010101010101010101) 1)) (q . 200)) () (q 8)) 1)
+  debug_program: (a (q 2 (i (= (a 14 (c (q . 1) (c (q . 7) (c (q . 8) ())))) (q . 7)) (q 2 (i (= (a 4 (c (c () (c (q . 5) (q . 6))) (q . 1))) (q . 5)) (q 2 (i (= (a 4 (c (c () (c (q . 5) (q . 6))) ())) (q . 100)) (q 2 (i (= (a 4 (c (c (q . 1) (c (q . 7) (c (q . 8) ()))) (q . 1))) (q . 8)) (q 2 (i (= (a 4 (c (c (q . 2) 10) (q . 1))) (q . 200)) () (q 8 (q . "assertion failed at other_parts.rue:165:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:164:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:163:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:162:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:161:5"))) 1) (c (c (q 2 (i (a (i 3 (q 32 (a (i (= (f 2) (q . 1)) (q 1 . 1) (q 9 (f 2) (q . 2))) 1)) ()) 1) (q 5 (r 2)) (q 2 (i (= (f 2) ()) (q 1 . 100) (q 2 (i (= (f 2) (q . 1)) (q 5 (r (r 2))) (q 1 . 200)) 1)) 1)) 1) (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (not (a (i (= (f 1) ()) (q 1 . 1) (q 9 (f 1) (q . 2))) 1)) (q 5 (r 1)) (q 8 (q . "assertion failed at other_parts.rue:143:5"))) 1))) ()))
+  output: ()
+  runtime_cost: 2129
+  byte_cost: 2196000
+  total_cost: 2198129
+- name: operands
+  program: ()
+  debug_program: (a (q 2 (i (a 6 (c () (c (q . 6) ()))) (q 2 (i (not (a 6 (c () (c (q . 5) ())))) (q 2 (i (not (a 6 (c (q . 1) (q . 6)))) (q 2 (i (a 4 (c () (c (q . 6) ()))) (q 2 (i (not (a 4 (c () (c (q . 5) ())))) (q 2 (i (a 4 (c (q . 1) (q . 6))) () (q 8 (q . "assertion failed at other_parts.rue:184:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:183:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:182:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:181:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:180:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:179:5"))) 1) (c (c (q 2 (i (= (f 1) (q . 1)) (q 1 . 1) (q 21 (f (r 1)) (q . 5))) 1) (q 2 (i (= (f 1) ()) (q 21 (f (r 1)) (q . 5)) ()) 1)) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: deep_parts
+  program: (a (q 2 (i (= (a 2 (q (() . 1) 2 3 . 4)) (q . 3)) (q 2 (i (= (a 2 (q (q . 1) 2 7 8)) (q . 8)) (q 2 (i (= (a 2 (q (q) () . 0x0101010101010101010101010101010101010101010101010101010101010101)) (q . 32)) () (q 8)) 1) (q 8)) 1) (q 8)) 1) (c (q 2 (i 4 (q 2 (i (l 7) (q . 23) (q 13 7)) 1) (q . 11)) 1) ()))
+  debug_program: (a (q 2 (i (= (a 4 (c (c () (q . 1)) (c (q . 2) (c (q . 3) (q . 4))))) (q . 3)) (q 2 (i (= (a 4 (c (c (q . 1) (q . 1)) (c (q . 2) (c (q . 7) (c (q . 8) ()))))) (q . 8)) (q 2 (i (= (a 4 (c (c (q . 1) ()) (c () 6))) (q . 32)) () (q 8 (q . "assertion failed at other_parts.rue:205:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:204:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:203:5"))) 1) (c (c (q 2 (i (= (f (f 1)) ()) (q 5 (r (r 1))) (q 2 (i (not (l (r (r 1)))) (q 13 (r (r 1))) (q 5 (r (r (r 1))))) 1)) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)) ()))
+  output: ()
+  runtime_cost: 3547
+  byte_cost: 2676000
+  total_cost: 2679547
+- name: generics
+  program: ()
+  debug_program: (a (q 2 (i (= (a 6 (c () (q . 1))) (q . 1)) (q 2 (i (= (a 6 (c () (q . 2))) (q . 2)) (q 2 (i (= (a 6 (c (q . 5) (q . 1))) (q . 101)) (q 2 (i (= (a 4 (c (c () (q . 5)) (q . 6))) (q . 5)) (q 2 (i (= (a 4 (c (c (q . 1) (c (q . 7) (c (q . 8) ()))) (q . 6))) (q . 7)) (q 2 (i (= (a 4 (c (c (q . 1) ()) (q . 6))) (q . 6)) () (q 8 (q . "assertion failed at other_parts.rue:241:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:240:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:239:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:238:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:237:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:236:5"))) 1) (c (c (q 2 (i (= (f 2) ()) (q 6 2) (q 2 (i (not (r 2)) (q . 3) (q 5 (r 2))) 1)) 1) (q 2 (i (a (i (not (l (f 1))) (q 9 (f 1) ()) ()) 1) (q 2 (i (= (r 1) (q . 1)) (q 1 . 1) (q 1 . 2)) 1) (q 16 (r 1) (q . 100))) 1)) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: recursive_types
+  program: (a (q 2 (i (= (a 2 (c 2 (q 1 (() . 5) 1 (() . 6) () . 7))) (q . 18)) () (q 8)) 1) (c (q 2 (i 5 (q 16 (a 2 (c 2 11)) (a 2 (c 2 15))) (q . 7)) 1) ()))
+  debug_program: (a (q 2 (i (= (a 2 (c 2 (c (q . 1) (c (c () (q . 5)) (c (q . 1) (c (c () (q . 6)) (c () (q . 7)))))))) (q . 18)) () (q 8 (q . "assertion failed at other_parts.rue:255:5"))) 1) (c (q 2 (i (= (f 3) ()) (q 6 3) (q 16 (a 2 (c 2 (f (r 3)))) (a 2 (c 2 (r (r 3)))))) 1) ()))
+  output: ()
+  runtime_cost: 5050
+  byte_cost: 1428000
+  total_cost: 1433050
+- name: shadowed_values
+  program: (a (i (= (a (q 16 (a (i 4 (q . 10) (q . 14)) 1) (q . 5)) (c (q () 10 . 20) 1)) (q . 25)) (q 2 (i (= (a (q 16 (a (i 4 (q . 10) (q . 14)) 1) (q . 5)) (c (q 1 30 40) 1)) (q . 35)) () (q 8)) 1) (q 8)) 1)
+  debug_program: (a (q 2 (i (= (a 2 (c (c () (c (q . 5) (q . 6))) (c () (c (q . 10) (q . 20))))) (q . 25)) (q 2 (i (= (a 2 (c (c () (c (q . 5) (q . 6))) (c (q . 1) (c (q . 30) (c (q . 40) ()))))) (q . 35)) (q 2 (i (= (a 2 (c (c (q . 1) (c (q . 7) (c (q . 8) ()))) (c () (c (q . 10) (q . 20))))) (q . 8)) () (q 8 (q . "assertion failed at other_parts.rue:278:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:277:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:276:5"))) 1) (c (q 2 (i (= (f 2) ()) (q 2 (q 16 6 (a (i (= (f 4) ()) (q 6 (r 4)) (q 5 (r 4))) 1)) (c (c 3 (f (r 2))) 1)) (q 5 (r (r 2)))) 1) ()))
+  output: ()
+  runtime_cost: 3404
+  byte_cost: 1788000
+  total_cost: 1791404
+- name: wider_parts
+  program: (a (q 2 (i (= (a (q 2 (i 4 (q . 10) (q 3 (l 6) (q . 2) (q . 1))) 1) (c (c () 2) 1)) (q . 1)) (q 2 (i (= (a (q 2 (i (= 4 (q . 1)) (q 1 . 1) (q 2 (i 4 (q . 10) (q 1 . 2)) 1)) 1) (c (c (q . 1) 2) 1)) (q . 1)) () (q 8)) 1) (q 8)) 1) (q 0x0101010101010101010101010101010101010101010101010101010101010101))
+  debug_program: (a (q 2 (i (= (a 12 (c () 14)) (q . 1)) (q 2 (i (= (a 12 (c () (c (q . 5) (q . 6)))) (q . 2)) (q 2 (i (= (a 12 (c (q . 1) (c (q . 5) (q . 6)))) (q . 5)) (q 2 (i (= (a 8 (c (q . 1) 14)) (q . 1)) (q 2 (i (= (a 8 (c () (q . 5))) (q . 2)) (q 2 (i (= (a 8 (c (q . 5) (c (q . 7) (c (q . 8) ())))) (q . 7)) (q 2 (i (= (a 10 (c () (q . 5))) ()) (q 2 (i (= (a 10 (c (q . 5) (c (q . 7) (c (q . 8) ())))) (q . 7)) () (q 8 (q . "assertion failed at other_parts.rue:323:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:322:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:321:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:320:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:319:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:318:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:317:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:316:5"))) 1) (c (c (c (q 2 (i (= (f 1) (q . 1)) (q 1 . 1) (q 2 (i (= (f 1) ()) (q 1 . 2) (q 5 (r 1))) 1)) 1) (q 2 (i (= (f 1) ()) (q 2 (i (not (l (r 1))) (q 1 . 1) (q 1 . 2)) 1) (q 5 (r 1))) 1)) (c (q 2 (i (any (= (f 1) (q . 1)) (= (f 1) ())) () (q 5 (r 1))) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101))) ()))
+  output: ()
+  runtime_cost: 2399
+  byte_cost: 2676000
+  total_cost: 2678399
+- name: aliased_members
+  program: ()
+  debug_program: (a (q 2 (i (= (a 6 (c () (c (q . 5) (q . 6)))) (q . 5)) (q 2 (i (= (a 6 (c (q . 1) (c (q . 7) (c (q . 8) ())))) (q . 7)) (q 2 (i (= (a 4 (c () (q . 5))) (q . 5)) (q 2 (i (= (a 4 (c (q . 1) (c (q . 7) ()))) (q . 7)) () (q 8 (q . "assertion failed at other_parts.rue:356:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:355:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:354:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:353:5"))) 1) (c (c (q 2 (i (= (f 1) ()) (q 6 1) (q 2 (i (not (r 1)) () (q 5 (r 1))) 1)) 1) (q 2 (i (= (f 1) ()) (q 5 (r 1)) (q 5 (r 1))) 1)) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: generic_members
+  program: ()
+  debug_program: (a (q 2 (i (= (a 2 (c () (c (q . 5) (q . 6)))) (q . 2)) (q 2 (i (= (a 2 (c () (q . 5))) (q . 1)) (q 2 (i (= (a 2 (c (q . 1) (q . 5))) (q . 3)) () (q 8 (q . "assertion failed at other_parts.rue:376:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:375:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:374:5"))) 1) (c (q 2 (i (a (i (l 1) (q 2 (i (not (l (f 1))) (q 9 (f 1) ()) ()) 1) ()) 1) (q 2 (i (not (l (r 1))) (q 1 . 1) (q 1 . 2)) 1) (q 1 . 3)) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: eager_conditions
+  program: ()
+  debug_program: (a (q 2 (i (= (a 6 (c (c () (c (q . 5) (q . 6))) (q . 1))) (q . 5)) (q 2 (i (= (a 6 (c (c () (c (q . 5) (q . 6))) ())) (q . 100)) (q 2 (i (= (a 6 (c (c (q . 1) (c (q . 7) (c (q . 8) ()))) (q . 1))) (q . 200)) (q 2 (i (= (a 4 (c (c () (c (q . 5) (q . 6))) ())) (q . 100)) (q 2 (i (= (a 4 (c (c (q . 1) (c (q . 7) (c (q . 8) ()))) (q . 1))) (q . 200)) (q 2 (i (= (a 4 (c (c (q . 1) (c (q . 7) (c (q . 8) ()))) ())) (q . 7)) () (q 8 (q . "assertion failed at other_parts.rue:410:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:409:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:408:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:407:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:406:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:405:5"))) 1) (c (c (q 2 (i (any (= (f 2) ()) 3) (q 2 (i (= (f 2) ()) (q 1 . 100) (q 1 . 200)) 1) (q 5 (r 2))) 1) (q 2 (i (all (= (f 2) ()) 3) (q 5 (r 2)) (q 2 (i (= (f 2) ()) (q 1 . 100) (q 1 . 200)) 1)) 1)) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: lambda_parameters
+  program: ()
+  debug_program: (a (q 2 (q 2 (i (= 2 (q . 5)) () (q 8 (q . "assertion failed at other_parts.rue:431:5"))) 1) (c (a 2 (c (c (q . 2) (c (c (q . 1) (q 2 (i (not 2) (q 1 . 5) (q 2 (i (= (f 2) ()) (q 1 . 5) (q 6 2)) 1)) 1)) (c (q . 1) ()))) (q . 5))) 1)) (c (q 2 2 (c (c (q . 1) 3) ())) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: surviving_generic_parts
+  program: ()
+  debug_program: (a (q 2 (i (= (a 2 (c (q . 1) (c (q . 5) (q . 6)))) (q . 2)) (q 2 (i (= (a 2 (c (q . 1) (c (q . 5) (c (q . 6) ())))) (q . 1)) (q 2 (i (= (a 2 (c (q . 2) (c (q . 5) (q . 6)))) (q . 5)) () (q 8 (q . "assertion failed at other_parts.rue:456:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:455:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:454:5"))) 1) (c (q 2 (q 2 (i (a (i (not (l (f 3))) (q 9 (f 3) (q . 1)) ()) 1) (q 2 (i (l (r (r 3))) (q 1 . 1) (q 1 . 2)) 1) (q 2 (i 2 (q 1 . 3) (q 5 (r 3))) 1)) 1) (c (l (r (r 1))) 1)) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: inferred_lambda_parameters
+  program: (a (q 2 (q 2 (i (a (i 2 (q 2 (i (= 4 (q . 6)) (q 2 (i 6 (q 2 (i (= 10 (q . 8)) (q 2 (i 14 (q 2 (i (= 22 (q . 32)) (q 32 30) ()) 1) ()) 1) ()) 1) ()) 1) ()) 1) ()) 1) () (q 8)) 1) (c (a 2 (c 2 (c (q (() 5 . 6) (q 7 8) (a . 0x0101010101010101010101010101010101010101010101010101010101010101)) (q 2 (i 4 (q 2 (i (= 4 (q . 1)) (q . 22) (q 13 6)) 1) (q . 14)) 1)))) 1)) (c (q 2 (i 5 (q 4 (a 7 (c 9 ())) (a 2 (c 2 (c 13 7)))) ()) 1) ()))
+  debug_program: (a (q 2 (q 2 (q 2 (i (a (i (not (not 2)) (q 2 (i (= (f 2) (q . 6)) (q 2 (i (not (not (r 2))) (q 2 (i (= (f (r 2)) (q . 8)) (q 2 (i (not (not (r (r 2)))) (q 2 (i (= (f (r (r 2))) (q . 32)) (q 32 (r (r (r 2)))) ()) 1) ()) 1) ()) 1) ()) 1) ()) 1) ()) 1) (q 2 (i (= (a 43 (c (c (q . 1) (c (q . 3) (q . 4))) (c (q . 2) (c (c (q . 1) (q 2 (i (= (f 2) (q . 1)) (q 5 (r 2)) (q 1 . 100)) 1)) (c (q . 1) ()))))) (q . 3)) () (q 8 (q . "assertion failed at other_parts.rue:488:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:486:5"))) 1) (c (a 9 (c 9 (c 2 (c (q . 2) (c (c (q . 1) (q 2 (i (= (f 2) ()) (q 6 (r 2)) (q 2 (i (= (f 2) (q . 1)) (q 5 (r (r 2))) (q 13 (r 2))) 1)) 1)) (c (q . 1) ())))))) 1)) (c (c (c () (c (q . 5) (q . 6))) (c (c (q . 1) (c (q . 7) (c (q . 8) ()))) (c (c (q . 2) 14) ()))) 1)) (c (c (q 2 (i (not 5) () (q 4 (a 7 (c (f 5) ())) (a 2 (c 2 (c (r 5) 7))))) 1) (c (q 2 3 (c 2 ())) (q . 0x0101010101010101010101010101010101010101010101010101010101010101))) ()))
+  output: ()
+  runtime_cost: 8820
+  byte_cost: 4140000
+  total_cost: 4148820

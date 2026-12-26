@@ -1,0 +1,63 @@
+// Once a guard on one part has ruled out a member of the union, a guard that only that member could
+// pass is an error, like it is after a guard on the whole value
+
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+fn ruled_out(value: (0, (Int, Int)) | (1, Bytes32)) -> Int {
+    if value.first is 0 {
+        return if value.rest is Bytes32 {
+            1
+        } else {
+            2
+        };
+    }
+
+    3
+}
+
+// Both of the types that are left can still be in the other part
+fn not_ruled_out(value: (0, (Int, Int)) | (0, Point) | (1, Bytes32)) -> Int {
+    if value.first is 0 {
+        return value.rest.first;
+    }
+
+    value.rest.length
+}
+
+// Only the struct is left, which can't be taken apart like a pair, the same as after a guard on the
+// whole value. Before the guard, it can be, since the other type is a pair
+fn pair_pattern(value: (0, (Int, Int)) | (1, Point)) -> Int {
+    let (first, rest) = value.rest;
+
+    if value.first is 0 {
+        return first;
+    }
+
+    let (x, _) = value.rest;
+    x
+}
+
+// The first guard on the rest can't fail, so nothing is left after it, which is an error to read a
+// field of even though it's never reached, the same as after a guard on the whole value
+fn nothing_left(value: (0, (Int, Int)) | (1, Point)) -> Int {
+    if value.first is 0 {
+        if value.rest is (Int, Int) {
+            return 1;
+        }
+
+        return value.rest.x;
+    }
+
+    2
+}
+
+export fn main(
+    a: (0, (Int, Int)) | (1, Bytes32),
+    b: (0, (Int, Int)) | (0, Point) | (1, Bytes32),
+    c: (0, (Int, Int)) | (1, Point),
+) -> Int {
+    ruled_out(a) + not_ruled_out(b) + pair_pattern(c) + nothing_left(c)
+}
