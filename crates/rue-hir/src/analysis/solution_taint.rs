@@ -188,6 +188,59 @@
 //! fields are joined but not its alternatives). Each of these can silence a finding that the
 //! merged-taint rule would report.
 //!
+//! ## Coins that are recreated
+//!
+//! A puzzle only learns what its coin holds from the solution, and the chain checks that claim
+//! only when an `AssertMy*` condition asserts it. A puzzle that continues its coin outputs a
+//! `CreateCoin` for the next one, with an amount that it computes from what it was told; if that
+//! isn't asserted, the new coin's amount isn't tied to the amount that this coin holds. A
+//! `CreateCoin` (opcode 51) **recreates the coin** when what's in the slot of its first argument,
+//! the puzzle hash, is one of:
+//!
+//! - **pinned**: exactly a solution value (an unmarked parameter or a part of one) that an
+//!   `AssertMyPuzzleHash` asserts as it is, or that the puzzle hash of the `coinid` that an
+//!   `AssertMyCoinId` asserts is built from, on every path (`must_of`, over these pins alone);
+//! - **computed**: derived from a `#[curried]` parameter (`Value::curried`) without being one or a
+//!   part of one as it is (`Value::bare`), and without being what a curried function returns
+//!   (`Value::vouched`). A puzzle can't hold its own hash, so it's given its mod hash when the
+//!   coin is created and hashes the next coin's state into it; a curried puzzle hash that's used
+//!   as it is, is a destination.
+//!
+//! It's reported by the `unchecked_recreate` lint when its amount (the slot of the second
+//! argument, or the struct that it's updated from if the amount isn't written) holds solution
+//! data, doesn't come out of a call whose callee can't be seen (`Value::opaque`: an inner puzzle
+//! chooses the amounts of the coins that a layer wraps), and on some path that outputs it no
+//! assertion of the coin's own amount covers it. Such an assertion is an `AssertMyAmount`, or an
+//! `AssertMyCoinId` whose id is a visible `coinid` on every path (`Walker::coin_parts`), in true
+//! output position (as for `binding_allowed`). It covers a recreation when the new amount holds a
+//! flow that the asserted amount holds (by path prefix, as in `bound_at`), or when the asserted
+//! amount holds no solution data at all, which says what the coin holds without the solution.
+//! Signatures don't count, unlike for the malleable findings: there the question is whether
+//! someone who relays the spend can change a value, here whoever signs is who makes the claim.
+//!
+//! Known limits, on top of the general ones below. Silent where there may be harm: one flow in
+//! common covers, so an amount that's built from the asserted one and from an unrelated claim
+//! isn't judged further, and neither is one that's built from a part of what's asserted
+//! (`AssertMyAmount { amount: a + b }` covers `a - w`); an amount with no solution data is never
+//! reported, though the coin may hold more than the puzzle gives the next one; an amount that
+//! comes out of a call that can't be seen into isn't judged, even when the puzzle has rules about
+//! it or computes with it; a puzzle hash is only recognized as the coin's own when it's pinned or
+//! computed from a `#[curried]` value, so a puzzle without markers is only recognized by a pin,
+//! and one whose curried values are captured by a fold's state isn't (`captured_by_loop` carries
+//! taint only); a curried function's result is a destination, even if it wraps the coin's own
+//! puzzle; only struct initializers of a condition variant are examined, so a `CreateCoin` that's
+//! built by a cast or as a raw pair, passed through from the solution or returned by an inner
+//! puzzle isn't; entrypoints whose return type lists no condition element are skipped; a
+//! recursive function's deeper iterations aren't examined; whether the coin itself is one that
+//! the puzzle made (its lineage), and whether the state in a computed puzzle hash matches the new
+//! amount, aren't checked. Extra warnings on safe code: a new amount that's only compared with the
+//! asserted one (`assert new_amount > my_amount`) is reported, since checks inside of the program
+//! aren't seen; a coin that's created for another puzzle whose hash is computed from a
+//! `#[curried]` value is taken for a recreation; a coin id that's computed with `sha256` instead
+//! of `coinid`, read back out of a struct or returned by a function that can't be seen into
+//! asserts nothing that's recognized; an assertion that a loop or a recursion reaches on another
+//! path doesn't cover; a helper that's reached by several calls is judged for each.
+//!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
 //!   branches of an `if` it controls) isn't tracked, only the data that flows into the fields
@@ -434,6 +487,20 @@ const ANNOUNCEMENT_ASSERTIONS: &[i64] = &[61, 63];
 /// puzzle hash.
 const CONCURRENT_ASSERTIONS: &[i64] = &[64, 65];
 
+/// The opcode of `CreateCoin`, whose first argument is the new coin's puzzle hash and whose
+/// second is its amount.
+const CREATE_COIN: i64 = 51;
+
+/// The opcode of `AssertMyCoinId`: an id that's built with `coinid` says what the coin's puzzle
+/// hash and amount are.
+const ASSERT_MY_COIN_ID: i64 = 70;
+
+/// The opcode of `AssertMyPuzzleHash`.
+const ASSERT_MY_PUZZLE_HASH: i64 = 72;
+
+/// The opcode of `AssertMyAmount`.
+const ASSERT_MY_AMOUNT: i64 = 73;
+
 /// The opcodes of the `AssertMy*` conditions, which pin a field to the coin's actual property:
 /// `AssertMyCoinId` through `AssertMyBirthHeight`.
 const PIN_OPCODES: &[i64] = &[70, 71, 72, 73, 74, 75];
@@ -538,11 +605,37 @@ pub struct UnboundAnnouncement {
     pub srcloc: SrcLoc,
 }
 
+/// How a `CreateCoin` is recognized as one that recreates the coin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RecreateKind {
+    /// Its puzzle hash is a value from the solution that's pinned to the coin's own puzzle hash,
+    /// by an `AssertMyPuzzleHash` or by the `coinid` of an `AssertMyCoinId`.
+    Pinned,
+    /// Its puzzle hash is computed from a `#[curried]` value: the puzzle's own hash, which it can
+    /// only know by being given it when the coin is created, with the state that the new coin has.
+    Computed,
+}
+
+/// A `CreateCoin` that recreates the coin with an amount that's built from the solution, none of
+/// which is asserted to be the amount that the coin holds on every path that outputs it.
+#[derive(Debug, Clone)]
+pub struct UncheckedRecreate {
+    /// The name of the condition variant, such as `CreateCoin`.
+    pub condition: String,
+    pub kind: RecreateKind,
+    /// The solution data the new coin's amount is built from: each entrypoint parameter and the
+    /// path from it to the value, sorted by parameter and path.
+    pub flows: Vec<(SymbolId, Vec<String>)>,
+    /// Where the condition is constructed.
+    pub srcloc: SrcLoc,
+}
+
 /// The findings of one walk over an entrypoint: the malleable conditions, the conditions
-/// passed through, and the unbound announcements, so the lints that report them share the
-/// analysis.
+/// passed through, the unbound announcements and the unchecked recreations, so the lints that
+/// report them share the analysis.
 #[derive(Debug, Clone, Default)]
 pub struct SolutionFlows {
+    pub recreate: Vec<UncheckedRecreate>,
     pub unbound: Vec<UnboundAnnouncement>,
     pub malleable: Vec<MalleableCondition>,
     pub passthrough: Vec<PassthroughCondition>,
@@ -2220,6 +2313,7 @@ pub fn malleable_conditions(db: &mut Database, function: SymbolId) -> Vec<Mallea
 /// function that's built as an entrypoint, such as a file's `main` or an export; anything else
 /// returns no findings.
 pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
+    let entrypoint = function;
     let Symbol::Function(symbol) = db.symbol(function) else {
         return SolutionFlows::default();
     };
@@ -2702,6 +2796,17 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         &coverage,
         function.body,
     );
+    let recreate = unchecked_recreates(
+        db,
+        &asserted,
+        &elements,
+        elements_overflow,
+        &mut cache,
+        &regions,
+        &children,
+        entrypoint,
+        function.body,
+    );
 
     // Classify each value recorded as passed through to the output whole (see `Passed`): drop
     // the ones in regions that always raise, the ones inside a struct that classifies as a
@@ -2953,6 +3058,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         })
         .collect();
     SolutionFlows {
+        recreate,
         unbound,
         malleable,
         passthrough,
@@ -3134,6 +3240,308 @@ fn unbound_announcements(
         )
     });
     unbound
+}
+
+/// The `CreateCoin` conditions that recreate the coin without the coin's own amount being
+/// asserted, from the fields recorded for every struct in output position (see `Asserted`).
+///
+/// A `CreateCoin` recreates the coin when its puzzle hash is a value from the solution that's
+/// pinned to the coin's own puzzle hash on every path (`RecreateKind::Pinned`), or is computed
+/// from a `#[curried]` value (`RecreateKind::Computed`). It's reported when its amount is built
+/// from the solution, doesn't come out of a call that can't be seen into, and isn't tied to the
+/// amount that the coin holds on every path that outputs it: no `AssertMyAmount`, and no
+/// `AssertMyCoinId` whose id is built with `coinid` on every path, asserts a value that the amount
+/// is built from, or an amount that the puzzle knows without the solution. A signature doesn't
+/// count: whoever signs can claim an amount that the coin doesn't hold.
+#[allow(clippy::too_many_arguments)]
+fn unchecked_recreates(
+    db: &mut Database,
+    asserted: &[Asserted],
+    elements: &[TypeId],
+    elements_overflow: bool,
+    cache: &mut HashMap<HirId, Option<Classified>>,
+    regions: &[Region],
+    children: &[Vec<usize>],
+    entrypoint: SymbolId,
+    body: HirId,
+) -> Vec<UncheckedRecreate> {
+    // Inside of another condition's fields, or of a struct that's an item of the list without
+    // being a condition, it's data
+    let mut classified_of: HashMap<HirId, Option<Classified>> = HashMap::new();
+    for record in asserted {
+        classified_of
+            .entry(record.hir)
+            .or_insert_with(|| classify_struct(db, record.hir, elements, elements_overflow, cache));
+    }
+    let data: Vec<bool> = asserted
+        .iter()
+        .map(|record| {
+            record.enclosing.iter().any(|&(enclosing, item)| {
+                classify_struct(db, enclosing, elements, elements_overflow, cache)
+                    .is_some_and(|classified| classified.is_condition || item)
+            })
+        })
+        .collect();
+
+    // What asserts the coin's own amount, and the values that are pinned to its own puzzle hash,
+    // in each region. An assertion that isn't about a value from the solution (`AssertMyAmount {
+    // amount: 1 }`) counts too, so it's a flow of its own: the entrypoint with a path that no
+    // parameter has.
+    let asserts_amount: Flow = (entrypoint, vec!["(own amount)".to_string()], Vec::new());
+    let flows_of = |part: &Part| -> Vec<Flow> {
+        part.taint
+            .iter()
+            .map(|entry| (entry.parameter, entry.path.clone(), entry.loop_root.clone()))
+            .collect()
+    };
+    let mut amount_entries: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    let mut amount_noarg: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    let mut puzzle_entries: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    let mut puzzle_noarg: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    for (index, record) in asserted.iter().enumerate() {
+        let Some(classified) = &classified_of[&record.hir] else {
+            continue;
+        };
+        let Some(opcode) = classified.opcode else {
+            continue;
+        };
+        // Only in true output position, as for the pins of the malleable findings (see
+        // `binding_allowed`), and only the field that's laid out where the opcode reads what's
+        // asserted
+        if !classified.is_condition
+            || classified.field_at(&FIRST_ARGUMENT) != Some(record.field.as_str())
+            || !record.structure
+            || record.from_cut
+            || data[index]
+            || region_raises(record.region, regions)
+        {
+            continue;
+        }
+        // An amount that comes from somewhere the analysis can't see, with no solution data that
+        // it could be told by, says nothing: it isn't one that the puzzle knows by itself
+        let (amount, puzzle) = match opcode {
+            ASSERT_MY_AMOUNT if record.unknown && record.whole.taint.is_empty() => continue,
+            ASSERT_MY_AMOUNT => (Some(flows_of(&record.whole)), Vec::new()),
+            ASSERT_MY_PUZZLE_HASH if record.pure && record.whole.taint.len() == 1 => {
+                (None, flows_of(&record.whole))
+            }
+            ASSERT_MY_COIN_ID => match &record.coin {
+                Some(([_, puzzle, amount], unknown)) => (
+                    (!(*unknown && amount.taint.is_empty())).then(|| flows_of(amount)),
+                    flows_of(puzzle),
+                ),
+                None => continue,
+            },
+            _ => continue,
+        };
+        if let Some(mut amount) = amount {
+            // An amount with no solution data in it is one that the puzzle knows by itself
+            if amount.is_empty() {
+                amount.push(asserts_amount.clone());
+            }
+            if !record.via_arg {
+                amount_noarg[record.region].extend(amount.iter().cloned());
+            }
+            amount_entries[record.region].extend(amount);
+        }
+        if !record.via_arg {
+            puzzle_noarg[record.region].extend(puzzle.iter().cloned());
+        }
+        puzzle_entries[record.region].extend(puzzle);
+    }
+    let must_for = |entries: &[Vec<Flow>], noarg: &[Vec<Flow>]| -> Vec<Option<Flows>> {
+        let mut must_noarg: Vec<Option<Flows>> = vec![None; regions.len()];
+        for region in 0..regions.len() {
+            must_of(region, regions, children, noarg, &mut must_noarg, None);
+        }
+        let mut must: Vec<Option<Flows>> = vec![None; regions.len()];
+        for region in 0..regions.len() {
+            must_of(
+                region,
+                regions,
+                children,
+                entries,
+                &mut must,
+                Some(&must_noarg),
+            );
+        }
+        must
+    };
+    let must_amount = must_for(&amount_entries, &amount_noarg);
+    let must_puzzle = must_for(&puzzle_entries, &puzzle_noarg);
+    // Whether exactly the flow is in the must-set of the region or of one around it
+    let holds = |must: &[Option<Flows>], mut region: usize, flow: &Flow| loop {
+        if must[region]
+            .as_ref()
+            .is_some_and(|flows| flows.contains(flow))
+        {
+            return true;
+        }
+        match regions[region].parent {
+            Some(parent) => region = parent,
+            None => return false,
+        }
+    };
+    let no_cut_bindings: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    let amount_coverage = Coverage {
+        regions,
+        must: &must_amount,
+        cut_bindings: &no_cut_bindings,
+    };
+
+    // The records of each walk of a struct
+    let mut instances: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut instance_index: HashMap<usize, usize> = HashMap::new();
+    for (index, record) in asserted.iter().enumerate() {
+        let slot = *instance_index.entry(record.instance).or_insert_with(|| {
+            instances.push((record.instance, Vec::new()));
+            instances.len() - 1
+        });
+        instances[slot].1.push(index);
+    }
+
+    let mut recreate: Vec<UncheckedRecreate> = Vec::new();
+    let mut seen = HashSet::new();
+    for (_, indices) in instances {
+        let first = &asserted[indices[0]];
+        let Some(classified) = &classified_of[&first.hir] else {
+            continue;
+        };
+        if !classified.is_condition
+            || classified.opcode != Some(CREATE_COIN)
+            || data[indices[0]]
+            || region_raises(first.region, regions)
+        {
+            continue;
+        }
+        let field = |slot: &[TypePath]| {
+            let name = classified.field_at(slot)?;
+            indices
+                .iter()
+                .map(|&index| &asserted[index])
+                .find(|record| record.field == name)
+        };
+        let spread = indices
+            .iter()
+            .map(|&index| &asserted[index])
+            .find(|record| record.field == "(spread)");
+        let Some(puzzle) = field(&FIRST_ARGUMENT) else {
+            continue;
+        };
+        // An amount that isn't written is in what the struct is updated from
+        let Some(amount) = field(&SECOND_ARGUMENT).or(spread) else {
+            continue;
+        };
+        let own = puzzle.pure
+            && puzzle.whole.taint.len() == 1
+            && puzzle.whole.taint.iter().all(|entry| {
+                holds(
+                    &must_puzzle,
+                    first.region,
+                    &(entry.parameter, entry.path.clone(), entry.loop_root.clone()),
+                )
+            });
+        // A curried puzzle hash as it is, or what a curried function returns for one, is a
+        // destination; what's computed from a curried value is the puzzle's own hash
+        let kind = if own {
+            RecreateKind::Pinned
+        } else if puzzle.whole.curried && !puzzle.bare && !puzzle.vouched {
+            RecreateKind::Computed
+        } else {
+            continue;
+        };
+        let fixed = amount.whole.taint.is_empty();
+        let known = holds(&must_amount, first.region, &asserts_amount);
+        // Path-separated alternatives, as for the assertions about other spends: an amount that's
+        // built from the asserted one on one path doesn't cover what it's built from on another.
+        // A path with no solution data is an amount that the puzzle fixes there.
+        let single;
+        let alternatives: &[Alternative] = if amount.whole.alternatives.is_empty() {
+            single = Alternative {
+                taint: amount.whole.taint.clone(),
+                curried: amount.whole.curried,
+            };
+            std::slice::from_ref(&single)
+        } else {
+            &amount.whole.alternatives
+        };
+        let mut untied: Taint = Taint::new();
+        for alternative in alternatives {
+            let tied = alternative.taint.iter().any(|entry| {
+                bound_at(
+                    first.region,
+                    entry.parameter,
+                    &entry.path,
+                    &entry.loop_root,
+                    &amount_coverage,
+                    false,
+                )
+            });
+            if !tied {
+                untied.extend(alternative.taint.iter().cloned());
+            }
+        }
+        let depends = untied.is_empty();
+        let mut flows: Vec<(SymbolId, Vec<String>)> = untied
+            .iter()
+            .map(|entry| {
+                // The tail of a struct that's updated isn't a field, so the struct is named
+                let path: Vec<String> = shown_path(&entry.path)
+                    .into_iter()
+                    .take_while(|name| !name.starts_with('{'))
+                    .collect();
+                (entry.parameter, path)
+            })
+            .collect();
+        flows.sort_by_key(|(parameter, path)| (parameter.index(), path.clone()));
+        flows.dedup();
+        let own_srcloc = db.hir_srcloc(first.hir).cloned();
+        let srcloc = match own_srcloc {
+            Some(srcloc) if matches!(srcloc.source.kind, SourceKind::File(_)) => Some(srcloc),
+            own_srcloc => first
+                .fallback_srcloc
+                .clone()
+                .or(own_srcloc)
+                .or_else(|| db.hir_srcloc(body).cloned()),
+        };
+        let Some(srcloc) = srcloc else {
+            continue;
+        };
+        // An amount that comes out of a call that can't be seen into, such as the amount of a
+        // coin that an inner puzzle creates, is the callee's to choose: a layer that wraps the
+        // coins of its inner puzzle has no say in it
+        if fixed || amount.opaque || known || depends {
+            continue;
+        }
+        if !seen.insert((
+            format!("{:?}", srcloc.source.kind),
+            srcloc.span.start,
+            kind,
+            flows.clone(),
+        )) {
+            continue;
+        }
+        recreate.push(UncheckedRecreate {
+            condition: classified.variant.clone(),
+            kind,
+            flows,
+            srcloc,
+        });
+    }
+    // Reported in source order, so the diagnostics don't depend on hash iteration order
+    recreate.sort_by_key(|finding| {
+        (
+            format!("{:?}", finding.srcloc.source.kind),
+            finding.srcloc.span.start,
+            finding.kind,
+            finding
+                .flows
+                .iter()
+                .map(|(parameter, path)| (parameter.index(), path.clone()))
+                .collect::<Vec<_>>(),
+        )
+    });
+    recreate
 }
 
 /// What a struct initializer constructs, once classified: its variant name without the enum's
@@ -4143,8 +4551,20 @@ struct Part {
 }
 
 /// A node that's a value on one path, the environment it's written in, and whether it's what's
-/// hashed into the value rather than the value itself.
+/// hashed into the value rather than the value itself (or, for `Find::CoinId`, whether the value
+/// is a `coinid`).
 type HashedPath = (HirId, Vec<Rc<Frame>>, bool);
+
+/// What `Walker::paths_of` looks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Find {
+    /// What a `sha256` hashes.
+    Hash,
+    /// A concatenation.
+    Concat,
+    /// A `coinid`.
+    CoinId,
+}
 
 impl Part {
     /// Adds what the part is on another path.
@@ -4197,6 +4617,7 @@ fn returned_values(db: &Database, hir: HirId, values: &mut Vec<HirId>) {
 /// A field of a struct initializer in output position, whatever its value: if the struct turns
 /// out to be an assertion about another spend, this is what it asserts. Classified once the walk
 /// is done, like the candidates.
+#[allow(clippy::struct_excessive_bools)] // each flag is a distinct walk property
 struct Asserted {
     /// The struct initializer node.
     hir: HirId,
@@ -4206,6 +4627,29 @@ struct Asserted {
     /// The announcer and the message, if the value is written as a hash of the two (see
     /// `Walker::preimage_parts`).
     parts: Option<[Part; 2]>,
+    /// The index of the first record of the struct that it's a field of: the records of one walk
+    /// of a struct share it, and another walk of the same struct, such as through a helper that's
+    /// called twice, has another.
+    instance: usize,
+    /// Whether the value is exactly a parameter of the entrypoint or a part of one (see
+    /// `Value::pure`).
+    pure: bool,
+    /// Whether the value comes from somewhere the analysis can't see (see `Value::unknown`).
+    unknown: bool,
+    /// Whether the value comes out of a call that can't be seen into (see `Value::opaque`).
+    opaque: bool,
+    /// Whether the value is exactly a `#[curried]` parameter or a part of one (see `Value::bare`),
+    /// and whether it's what a curried function returns (see `Value::vouched`).
+    bare: bool,
+    vouched: bool,
+    /// The parent, the puzzle hash and the amount, if the value is written as a `coinid` of the
+    /// three on every path, and whether the amount comes from somewhere the analysis can't see
+    /// (see `Walker::coin_parts`).
+    coin: Option<([Part; 3], bool)>,
+    /// See `Candidate::structure`, `Candidate::from_cut` and `Candidate::via_arg`.
+    structure: bool,
+    from_cut: bool,
+    via_arg: bool,
     region: usize,
     /// See `Candidate::enclosing`.
     enclosing: Vec<(HirId, bool)>,
@@ -4472,7 +4916,7 @@ impl Walker<'_> {
         // A deeper depth than CALLEE_DEPTH: the preimage may be built through several helpers.
         const PREIMAGE_DEPTH: usize = 32;
         let mut steps = PREIMAGE_STEPS;
-        let ids = self.paths_of(hir, env, PREIMAGE_DEPTH, true, &mut steps)?;
+        let ids = self.paths_of(hir, env, PREIMAGE_DEPTH, Find::Hash, &mut steps)?;
         if !ids.iter().any(|(_, _, hashed)| *hashed) {
             return None;
         }
@@ -4485,7 +4929,7 @@ impl Walker<'_> {
                 continue;
             }
             for (operand, operand_env, _) in
-                self.paths_of(id, &id_env, PREIMAGE_DEPTH, false, &mut steps)?
+                self.paths_of(id, &id_env, PREIMAGE_DEPTH, Find::Concat, &mut steps)?
             {
                 let mut leaves = Vec::new();
                 self.concat_leaves(operand, &operand_env, PREIMAGE_DEPTH, &mut leaves);
@@ -4511,6 +4955,34 @@ impl Walker<'_> {
         Some(parts)
     }
 
+    /// The parent, the puzzle hash and the amount of a coin id that's written as a `coinid` of
+    /// the three on every path, for `unchecked_recreate`. Looked for through what `paths_of` looks
+    /// through. `None` if a path isn't one, such as an id that's read from the solution or out of
+    /// a struct: the id then says nothing that the puzzle can use about the coin. Also whether the
+    /// amount comes from somewhere the analysis can't see.
+    fn coin_parts(&mut self, hir: HirId, env: &Env) -> Option<([Part; 3], bool)> {
+        const COIN_DEPTH: usize = 32;
+        let mut steps = PREIMAGE_STEPS;
+        let ids = self.paths_of(hir, env, COIN_DEPTH, Find::CoinId, &mut steps)?;
+        if ids.is_empty() {
+            return None;
+        }
+        let mut coin = [Part::default(), Part::default(), Part::default()];
+        let mut unknown_amount = false;
+        for (id, id_env, _) in &ids {
+            let Hir::CoinId(parent, puzzle, amount) = self.db.hir(*id).clone() else {
+                return None;
+            };
+            for (index, (part, child)) in coin.iter_mut().zip([parent, puzzle, amount]).enumerate()
+            {
+                let value = self.value_of(child, id_env, FIELDS_DEPTH);
+                unknown_amount |= index == 2 && value.unknown;
+                part.add_path(value.taint, value.curried, value.alternatives);
+            }
+        }
+        Some((coin, unknown_amount))
+    }
+
     /// The nodes that a node has the value of one of, depending on the path, and the environments
     /// they're written in: what's hashed if it's a `sha256` and `hash` is set, along with whether
     /// it is, and otherwise the concatenation, or what can't be looked through. `None` if there
@@ -4520,7 +4992,7 @@ impl Walker<'_> {
         hir: HirId,
         env: &Env,
         depth: usize,
-        hash: bool,
+        find: Find,
         steps: &mut usize,
     ) -> Option<Vec<HashedPath>> {
         let mut paths = Vec::new();
@@ -4533,11 +5005,17 @@ impl Walker<'_> {
             }
             *steps = steps.checked_sub(1)?;
             match self.db.hir(hir) {
-                Hir::Unary(UnaryOp::Sha256 | UnaryOp::Sha256Inline, child) if hash => {
+                Hir::Unary(UnaryOp::Sha256 | UnaryOp::Sha256Inline, child)
+                    if find == Find::Hash =>
+                {
                     paths.push((*child, env, true));
                     continue;
                 }
-                Hir::Binary(BinaryOp::Concat, ..) if !hash => {
+                Hir::CoinId(..) if find == Find::CoinId => {
+                    paths.push((hir, env, true));
+                    continue;
+                }
+                Hir::Binary(BinaryOp::Concat, ..) if find == Find::Concat => {
                     paths.push((hir, env, false));
                     continue;
                 }
@@ -4863,12 +5341,14 @@ impl Walker<'_> {
             });
         }
         value.unknown = base.unknown;
+        value.opaque = base.opaque;
         // A field only inherits the base's curried flag when the base carries no solution data
         // at all: a curried sibling must not vouch for an unrelated solution-chosen field.
         // A curried callee does vouch for its result (a curried function vouches for its result), through `vouched`.
         value.curried = base.curried && (base.taint.is_empty() || base.vouched);
         value.vouched = base.vouched;
         value.pure = precise;
+        value.bare = base.bare;
         value.view = base.view;
         value.split_projection();
     }
@@ -4910,6 +5390,7 @@ impl Walker<'_> {
                         value.pure = true;
                     } else if self.curried.contains(symbol) {
                         value.curried = true;
+                        value.bare = true;
                     }
                 }
                 Symbol::Binding(binding) => value = self.value_of(binding.value.hir, env, depth),
@@ -4966,12 +5447,14 @@ impl Walker<'_> {
                         });
                     }
                     value.unknown = base.unknown;
+                    value.opaque = base.opaque;
                     // A field only inherits the base's curried flag when the base carries no
                     // solution data at all, or the base is vouched for by a curried callee
                     // (see `project`).
                     value.curried = base.curried && (base.taint.is_empty() || base.vouched);
                     value.vouched = base.vouched;
                     value.pure = precise && structural;
+                    value.bare = base.bare && structural;
                     value.split_projection();
                 }
             }
@@ -4980,6 +5463,7 @@ impl Walker<'_> {
                     let field_value = self.value_of(field.value, env, depth.saturating_sub(1));
                     value.taint.extend(field_value.taint.iter().cloned());
                     value.unknown |= field_value.unknown;
+                    value.opaque |= field_value.opaque;
                     value.curried |= field_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
@@ -4993,6 +5477,7 @@ impl Walker<'_> {
                     let tail_value = self.value_of(tail.value, env, depth.saturating_sub(1));
                     value.taint.extend(tail_value.taint.iter().cloned());
                     value.unknown |= tail_value.unknown;
+                    value.opaque |= tail_value.opaque;
                     value.curried |= tail_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
@@ -5006,6 +5491,7 @@ impl Walker<'_> {
                 value.taint.extend(first_value.taint.iter().cloned());
                 value.taint.extend(rest_value.taint.iter().cloned());
                 value.unknown |= first_value.unknown || rest_value.unknown;
+                value.opaque |= first_value.opaque || rest_value.opaque;
                 value.curried |= first_value.curried || rest_value.curried;
                 value.alternatives = combine(
                     first_value.alternatives.clone(),
@@ -5032,6 +5518,7 @@ impl Walker<'_> {
                     let rest = std::mem::take(&mut value);
                     value.taint = first.taint.union(&rest.taint).cloned().collect();
                     value.unknown = first.unknown || rest.unknown;
+                    value.opaque = first.opaque || rest.opaque;
                     value.curried = first.curried || rest.curried;
                     value.alternatives =
                         combine(first.alternatives.clone(), rest.alternatives.clone());
@@ -5085,6 +5572,7 @@ impl Walker<'_> {
                             let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
                             value.taint.extend(arg_value.taint.iter().cloned());
                             value.unknown |= arg_value.unknown;
+                            value.opaque |= arg_value.opaque;
                             value.curried |= arg_value.curried;
                             value.alternatives = combine(
                                 std::mem::take(&mut value.alternatives),
@@ -5099,6 +5587,7 @@ impl Walker<'_> {
                         let body = self.value_of(function.body, &callee_env, depth);
                         value.taint = body.taint;
                         value.unknown = body.unknown;
+                        value.opaque = body.opaque;
                         value.curried = body.curried;
                         value.vouched = body.vouched;
                         value.alternatives = body.alternatives;
@@ -5121,6 +5610,7 @@ impl Walker<'_> {
                             value.curried |= arg_value.curried;
                             value.taint.extend(derived(arg_value.taint));
                             value.unknown = true;
+                            value.opaque |= arg_value.opaque;
                         }
                         if function.kind == FunctionKind::Loop {
                             value.repeats = true;
@@ -5141,6 +5631,7 @@ impl Walker<'_> {
                         let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
                         value.taint.extend(derived(arg_value.taint));
                         value.unknown |= arg_value.unknown;
+                        value.opaque |= arg_value.opaque;
                         value.curried |= arg_value.curried;
                         value.alternatives = combine(
                             std::mem::take(&mut value.alternatives),
@@ -5171,6 +5662,7 @@ impl Walker<'_> {
                     value.curried = value.vouched;
                     value.taint.extend(derived(callee_value.taint));
                     value.unknown = true;
+                    value.opaque = true;
                     if !value.vouched {
                         value.alternatives = split_entries(value.single_alternative());
                     }
@@ -5231,6 +5723,7 @@ impl Walker<'_> {
                     let child_value = self.value_of(child, env, FIELDS_DEPTH);
                     value.taint.extend(child_value.taint.iter().cloned());
                     value.unknown |= child_value.unknown;
+                    value.opaque |= child_value.opaque;
                     value.curried |= child_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
@@ -5255,6 +5748,7 @@ impl Walker<'_> {
                     let child_value = self.value_of(child, env, FIELDS_DEPTH);
                     value.taint.extend(derived(child_value.taint));
                     value.unknown |= child_value.unknown;
+                    value.opaque |= child_value.opaque;
                     value.curried |= child_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
@@ -5742,9 +6236,11 @@ impl Walker<'_> {
                 ) {
                     self.note_reshaped(hir, env, region, structure, &read_as);
                 }
+                let instance = self.asserted.len();
                 for field in &initializer.fields {
                     let field_value = self.value_of(field.value, env, FIELDS_DEPTH);
                     let parts = self.preimage_parts(field.value, env);
+                    let coin = self.coin_parts(field.value, env);
                     self.asserted.push(Asserted {
                         hir,
                         field: field.name.clone(),
@@ -5754,6 +6250,16 @@ impl Walker<'_> {
                             alternatives: field_value.alternatives.clone(),
                         },
                         parts,
+                        instance,
+                        pure: field_value.pure,
+                        unknown: field_value.unknown,
+                        opaque: field_value.opaque,
+                        bare: field_value.bare,
+                        vouched: field_value.vouched,
+                        coin,
+                        structure,
+                        from_cut: self.in_cut_args,
+                        via_arg: self.in_arg_walk,
                         region,
                         enclosing: self.enclosing.clone(),
                         fallback_srcloc: self.fallback_srcloc(hir),
@@ -5834,6 +6340,16 @@ impl Walker<'_> {
                             alternatives: tail_value.alternatives.clone(),
                         },
                         parts: None,
+                        instance,
+                        pure: false,
+                        unknown: tail_value.unknown,
+                        opaque: tail_value.opaque,
+                        bare: tail_value.bare,
+                        vouched: tail_value.vouched,
+                        coin: None,
+                        structure,
+                        from_cut: self.in_cut_args,
+                        via_arg: self.in_arg_walk,
                         region,
                         enclosing: self.enclosing.clone(),
                         fallback_srcloc: self.fallback_srcloc(hir),
@@ -7808,6 +8324,7 @@ impl Walker<'_> {
                 let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
                 value.taint.extend(arg_value.taint.iter().cloned());
                 value.unknown |= arg_value.unknown;
+                value.opaque |= arg_value.opaque;
                 value.curried |= arg_value.curried;
                 rest_args.push(arg);
             }
@@ -8211,6 +8728,17 @@ struct Value {
     taint: Taint,
     fields: HashMap<String, Value>,
     unknown: bool,
+    /// Whether the value comes out of a call whose callee's body can't be seen, such as an inner
+    /// puzzle: what it holds was chosen there. Unlike `unknown`, the result of a recursive call
+    /// that's cut isn't. Carried wherever `unknown` is.
+    opaque: bool,
+    /// Whether the value is exactly a `#[curried]` parameter of the entrypoint or a part of one,
+    /// rather than something that's computed from one: a curried puzzle hash is a destination
+    /// that's fixed when the coin is created, while one that's hashed from curried values is the
+    /// puzzle's own with the next coin's state (see `unchecked_recreates`). Kept by bindings,
+    /// arguments, casts, projections, and an `if` whose branches all are; anything else that
+    /// builds a value clears it.
+    bare: bool,
     /// Whether the value derives from a `#[curried]` parameter of the entrypoint: something that
     /// whoever provides the solution can't choose. Carried wherever `unknown` is.
     curried: bool,
@@ -8320,10 +8848,12 @@ impl Value {
             let (clean, other_clean) = (joined_value.clean_field(), value.clean_field());
             joined_value.curried = joined(&joined_value, &value);
             joined_value.vouched &= value.vouched;
+            joined_value.bare &= value.bare;
             // Only if every path that has solution data is what a loop repeats
             joined_value.repeats = (joined_value.repeats || clean.is_some())
                 && (value.repeats || other_clean.is_some());
             joined_value.unknown |= value.unknown;
+            joined_value.opaque |= value.opaque;
             joined_value.taint.extend(derived(value.taint));
             joined_value.alternatives.extend(value.alternatives);
             joined_value.cap_alternatives();
@@ -8363,6 +8893,7 @@ impl Value {
             let mut rest = Value {
                 taint: list.taint.clone(),
                 unknown: list.unknown,
+                opaque: list.opaque,
                 ..Value::default()
             };
             // What a loop builds from the later items is bound by what it builds each from
