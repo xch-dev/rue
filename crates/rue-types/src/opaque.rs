@@ -3,8 +3,8 @@ use std::ops::ControlFlow;
 use id_arena::Arena;
 
 use crate::{
-    Check, FxHashSet, Type, TypeId, TypePath, Walk, extract_pairs, extract_pairs_substituted,
-    resolve_refs, substitute, walk_leaves,
+    Check, FxHashSet, Type, TypeId, TypePath, Walk, extract_pairs_substituted, resolve_refs,
+    substitute, walk_leaves,
 };
 
 /// Whether a value of the type can have a function anywhere in it, including where the type
@@ -71,20 +71,23 @@ pub fn is_function_at(arena: &mut Arena<Type>, id: TypeId, path: &[TypePath]) ->
         // Any value can be a pair with a function in it
         is_opaque |= has_any_leaf(arena, &types, is_opaque_leaf);
 
-        types = types
-            .into_iter()
-            .flat_map(|ty| extract_pairs_substituted(arena, ty))
-            .map(|pair| match step {
-                TypePath::First => resolve_refs(arena, pair.first),
-                TypePath::Rest => resolve_refs(arena, pair.rest),
-            })
-            .collect();
+        types = parts(arena, &types, *step);
     }
 
     has_any_leaf(arena, &types, |ty| matches!(ty, Type::Unresolved))
         || (!is_opaque
             && !has_any_leaf(arena, &types, is_opaque_leaf)
             && has_any_leaf(arena, &types, |ty| matches!(ty, Type::Function(_))))
+}
+
+/// The types that a part of a value can have, given the types that the value can have. They've been
+/// substituted already.
+fn parts(arena: &Arena<Type>, types: &FxHashSet<TypeId>, step: TypePath) -> FxHashSet<TypeId> {
+    types
+        .iter()
+        .flat_map(|&ty| extract_pairs_substituted(arena, ty))
+        .map(|pair| resolve_refs(arena, pair.part(step)))
+        .collect()
 }
 
 fn is_opaque_leaf(ty: &Type) -> bool {
@@ -115,33 +118,37 @@ fn has_leaf(arena: &Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) -> bool) ->
 /// about, since it's `Any` or a generic there, so the part can be a function. Checking a part
 /// that's known to be a function is an error instead (see [`crate::CheckError::FunctionType`]).
 pub fn checks_opaque_value(arena: &mut Arena<Type>, id: TypeId, check: &Check) -> bool {
+    let types = FxHashSet::from_iter([substitute(arena, id)]);
+    checks_opaque_part(arena, &types, check)
+}
+
+/// Like [`checks_opaque_value`], for a part that can have any of the types. They're kept in a set,
+/// since a type that's recursive in several ways leads back to the same types at each level of the
+/// check, and going through each of them separately would double the work at each level.
+fn checks_opaque_part(arena: &Arena<Type>, types: &FxHashSet<TypeId>, check: &Check) -> bool {
     match check {
         Check::None | Check::Impossible => false,
         Check::And(checks) | Check::Or(checks) => checks
             .iter()
-            .any(|check| checks_opaque_value(arena, id, check)),
-        Check::IsAtom { .. } | Check::IsPair { .. } | Check::Atom(_) => is_opaque(arena, id),
+            .any(|check| checks_opaque_part(arena, types, check)),
+        Check::IsAtom { .. } | Check::IsPair { .. } | Check::Atom(_) => is_opaque(arena, types),
         Check::Pair(first, rest) => {
-            is_opaque(arena, id)
-                || extract_pairs(arena, id, false).into_iter().any(|pair| {
-                    checks_opaque_value(arena, pair.first, first)
-                        || checks_opaque_value(arena, pair.rest, rest)
-                })
+            is_opaque(arena, types)
+                || checks_opaque_part(arena, &parts(arena, types, TypePath::First), first)
+                || checks_opaque_part(arena, &parts(arena, types, TypePath::Rest), rest)
         }
     }
 }
 
-fn is_opaque(arena: &mut Arena<Type>, id: TypeId) -> bool {
-    let id = substitute(arena, id);
-
-    has_leaf(arena, id, |ty| {
+fn is_opaque(arena: &Arena<Type>, types: &FxHashSet<TypeId>) -> bool {
+    has_any_leaf(arena, types, |ty| {
         is_opaque_leaf(ty) || matches!(ty, Type::Unresolved)
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::test_types::Db;
+    use crate::{count_steps, test_types::Db};
 
     use super::*;
 
@@ -210,6 +217,48 @@ mod tests {
                 db.name(ty)
             );
         }
+    }
+
+    #[test]
+    fn checks_of_recursive_types_take_few_steps() {
+        let mut db = Db::new();
+        let (int, bytes, nil) = (db.builtins.int, db.builtins.bytes, db.builtins.nil);
+        let any = db.alloc(Type::Any);
+
+        // type Items = (Int, Items) | (Bytes, Items) | end;
+        let items_until = |db: &mut Db, end| {
+            let items = db.declare_alias("Items", &[]);
+            let pairs = [int, bytes].map(|item| db.pair(item, items));
+            let inner = db.union(&[pairs[0], pairs[1], end]);
+            db.define(items, inner);
+            items
+        };
+        let known = items_until(&mut db, nil);
+        let any_pair = db.pair(any, nil);
+        let opaque = items_until(&mut db, any_pair);
+
+        let nested = |levels: usize| {
+            let is_atom = Check::IsAtom {
+                can_be_truthy: true,
+            };
+            (0..levels).fold(is_atom.clone(), |rest, _| {
+                Check::Pair(Box::new(is_atom.clone()), Box::new(rest))
+            })
+        };
+
+        assert!(checks_opaque_value(&mut db.arena, opaque, &nested(3)));
+
+        let mut steps = |levels| {
+            let check = nested(levels);
+            let (is_opaque, steps) =
+                count_steps(|| checks_opaque_value(&mut db.arena, known, &check));
+            assert!(!is_opaque);
+            steps
+        };
+
+        // The number of ways to get to each level doesn't matter
+        let (few, many) = (steps(8), steps(16));
+        assert!(many < few * 3, "took {few} steps, then {many}");
     }
 
     #[test]
