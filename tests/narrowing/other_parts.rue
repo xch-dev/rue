@@ -137,3 +137,143 @@ fn never_reached(value: (Int, Point) | (nil, Point)) -> Int {
 test fn unreachable_code() {
     assert never_reached((1, Point { x: 7, y: 8 })) == 7;
 }
+
+// The types that are left are known wherever a guard's result is
+fn asserted(shape: Shape) -> Int {
+    assert !(shape.first is 0 || shape.first is 2);
+    shape.rest.x
+}
+
+fn combined(shape: Shape, only_pairs: Bool) -> Int {
+    if only_pairs && !(shape.first is 1 | 2) {
+        return shape.rest.first;
+    }
+
+    // It could still be any of them, since `only_pairs` could have been what was false
+    match shape {
+        (0, (Int, Int)) => 100,
+        (1, Point) => shape.rest.y,
+        (2, Bytes32) => 200,
+    }
+}
+
+test fn conditions() {
+    assert asserted((1, Point { x: 7, y: 8 })) == 7;
+    assert combined((0, (5, 6)), true) == 5;
+    assert combined((0, (5, 6)), false) == 100;
+    assert combined((1, Point { x: 7, y: 8 }), true) == 8;
+    assert combined((2, HASH), true) == 200;
+}
+
+// The right operand is only evaluated once the left one has narrowed the other part, so it isn't
+// read from an atom
+fn right_operand(value: (0, (Int, Int)) | (1, Int)) -> Bool {
+    value.first is 0 && value.rest.first > 5
+}
+
+fn right_operand_of_or(value: (0, (Int, Int)) | (1, Int)) -> Bool {
+    value.first is 1 || value.rest.first > 5
+}
+
+test fn operands() {
+    assert right_operand((0, (6, 0)));
+    assert !right_operand((0, (5, 0)));
+    assert !right_operand((1, 6));
+    assert right_operand_of_or((0, (6, 0)));
+    assert !right_operand_of_or((0, (5, 0)));
+    assert right_operand_of_or((1, 6));
+}
+
+// Both the part that's checked and the part that's narrowed can be deeper in the value
+fn deep(
+    value: ((0, Int), (Int, (Int, Int))) | ((1, Int), (Int, Point)) | ((1, nil), (nil, Bytes32)),
+) -> Int {
+    if value.first.first is 0 {
+        return value.rest.rest.first;
+    }
+
+    if value.rest.rest is Bytes32 {
+        value.rest.rest.length
+    } else {
+        value.rest.rest.y
+    }
+}
+
+test fn deep_parts() {
+    assert deep(((0, 1), (2, (3, 4)))) == 3;
+    assert deep(((1, 1), (2, Point { x: 7, y: 8 }))) == 8;
+    assert deep(((1, nil), (nil, HASH))) == 32;
+}
+
+// A type parameter could be anything, so a member with one in the part is never ruled out
+#[allow(indistinguishable_union_member)]
+fn generic<T>(value: (T, 1) | (nil, 2)) -> Int {
+    if value.first is nil {
+        if value.rest is 1 {
+            1
+        } else {
+            2
+        }
+    } else {
+        value.rest + 100
+    }
+}
+
+// But the other parts can have one
+fn generic_part<T>(value: (0, T) | (1, List<T>), default: T) -> T {
+    if value.first is 0 {
+        return value.rest;
+    }
+
+    if value.rest is nil {
+        default
+    } else {
+        value.rest.first
+    }
+}
+
+test fn generics() {
+    assert generic((nil as Int, 1)) == 1;
+    assert generic::<Int>((nil, 2)) == 2;
+    assert generic((5, 1)) == 101;
+    assert generic_part::<Int>((0, 5), 6) == 5;
+    assert generic_part::<Int>((1, [7, 8]), 6) == 7;
+    assert generic_part::<Int>((1, nil), 6) == 6;
+}
+
+type Tree = (0, Int) | (1, (Tree, Tree));
+
+fn tree_sum(tree: Tree) -> Int {
+    if tree.first is 0 {
+        tree.rest
+    } else {
+        tree_sum(tree.rest.first) + tree_sum(tree.rest.rest)
+    }
+}
+
+test fn recursive_types() {
+    assert tree_sum((1, ((0, 5), (1, ((0, 6), (0, 7)))))) == 18;
+}
+
+// Only the value that's checked is narrowed, not another one with the same name
+fn shadowed(value: (0, (Int, Int)) | (1, Point), other: (0, (Int, Int)) | (1, Point)) -> Int {
+    if value.first is 0 {
+        let first = value.rest.first;
+        let value = other;
+
+        return first
+            + if value.first is 0 {
+                value.rest.rest
+            } else {
+                value.rest.x
+            };
+    }
+
+    value.rest.y
+}
+
+test fn shadowed_values() {
+    assert shadowed((0, (5, 6)), (0, (10, 20))) == 25;
+    assert shadowed((0, (5, 6)), (1, Point { x: 30, y: 40 })) == 35;
+    assert shadowed((1, Point { x: 7, y: 8 }), (0, (10, 20))) == 8;
+}

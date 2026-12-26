@@ -106,8 +106,7 @@ struct Point {
     y: Int,
 }
 
-// A guard on the whole pair narrows the rest along with the first, and so does one on the first (see
-// `narrowing/other_parts.rue`)
+// A guard on the whole pair narrows the rest along with the first
 fn whole_pair(value: (0, (Int, Int)) | (1, Point)) -> Int {
     if value is (0, Any) {
         value.rest.first
@@ -119,6 +118,20 @@ fn whole_pair(value: (0, (Int, Int)) | (1, Point)) -> Int {
 test fn narrowed_by_whole_pair() {
     assert whole_pair(identity((0, (5, 6)))) == 5;
     assert whole_pair(identity((1, Point { x: 7, y: 8 }))) == 15;
+}
+
+// So does a guard on the first
+fn first_part(value: (0, (Int, Int)) | (1, Point)) -> Int {
+    if value.first is 0 {
+        return value.rest.first;
+    }
+
+    value.rest.x + value.rest.y
+}
+
+test fn narrowed_by_first_part() {
+    assert first_part(identity((0, (5, 6)))) == 5;
+    assert first_part(identity((1, Point { x: 7, y: 8 }))) == 15;
 }
 
 struct Payment {

@@ -1554,7 +1554,12 @@ impl Compiler {
             let mut ty = self.symbol_type(symbol);
 
             let mut paths = paths.into_iter().collect::<Vec<_>>();
-            paths.sort_by_key(|(path, _)| (Reverse(path.len()), path.last().copied()));
+            // The order is always the same, since the members of a union that one path rules out can
+            // depend on the ones that are left by the paths before it
+            paths.sort_by(|(a, _), (b, _)| {
+                let key = |path: &[TypePath]| (Reverse(path.len()), path.last().copied());
+                key(a).cmp(&key(b)).then_with(|| a.cmp(b))
+            });
 
             // The same narrowing of the parts that keep the references of untyped lambda
             // parameters' types, for a value that was narrowed before (see
