@@ -227,3 +227,21 @@ fn weigh_nested<U>(value: U) -> Bool {
 test fn not_known_in_nested_lambdas() {
     assert weigh_nested(fn() => 1);
 }
+
+// A lambda's guard can use the generics of the function that it's in, as well as its own
+fn weigh_captured<U, W>(kind: U, value: W) -> Bool {
+    let is_light = fn<T>(value: T) => (kind, value) is (nil, Int);
+    call_on_own((fn(value) => weight((kind, value)) == 100, value))
+        && call_on_own((fn(value) => !((kind, value) is (nil, Int)), value))
+        && !is_light(value)
+}
+
+fn weigh_with_own<U>(value: U) -> Bool {
+    let is_light = fn<T>(kind: T) => (kind, value) is (nil, Int);
+    is_light((1, 2))
+}
+
+test fn ruled_out_by_a_captured_generic() {
+    assert weigh_captured((1, 2), fn() => 1);
+    assert !weigh_with_own(fn() => 1);
+}

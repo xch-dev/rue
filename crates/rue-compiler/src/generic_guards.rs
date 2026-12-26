@@ -77,21 +77,35 @@ pub(crate) struct GenericGuards {
     /// The references that leave some of the generics out, by the type of the function that they
     /// result in.
     partial_references: IndexMap<TypeId, PartialReference>,
+    /// The generics that lambdas have of their own.
+    lambda_generics: IndexSet<TypeId>,
+}
+
+/// How much had been recorded (see [`GenericGuards::restore`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GenericGuardsCheckpoint {
+    guards: usize,
+    instantiations: usize,
+    partial_references: usize,
+    lambda_generics: usize,
 }
 
 impl GenericGuards {
-    pub fn checkpoint(&self) -> (usize, usize, usize) {
-        (
-            self.guards.len(),
-            self.instantiations.len(),
-            self.partial_references.len(),
-        )
+    pub fn checkpoint(&self) -> GenericGuardsCheckpoint {
+        GenericGuardsCheckpoint {
+            guards: self.guards.len(),
+            instantiations: self.instantiations.len(),
+            partial_references: self.partial_references.len(),
+            lambda_generics: self.lambda_generics.len(),
+        }
     }
 
-    pub fn restore(&mut self, (guards, instantiations, partial_references): (usize, usize, usize)) {
-        self.guards.truncate(guards);
-        self.instantiations.truncate(instantiations);
-        self.partial_references.truncate(partial_references);
+    pub fn restore(&mut self, checkpoint: GenericGuardsCheckpoint) {
+        self.guards.truncate(checkpoint.guards);
+        self.instantiations.truncate(checkpoint.instantiations);
+        self.partial_references
+            .truncate(checkpoint.partial_references);
+        self.lambda_generics.truncate(checkpoint.lambda_generics);
     }
 
     pub fn push_guard(&mut self, guard: GenericGuard) {
@@ -104,6 +118,10 @@ impl GenericGuards {
 
     pub fn add_partial_reference(&mut self, ty: TypeId, reference: PartialReference) {
         self.partial_references.insert(ty, reference);
+    }
+
+    pub fn add_lambda_generics(&mut self, generics: &[TypeId]) {
+        self.lambda_generics.extend(generics);
     }
 
     pub fn partial_reference(&self, ty: TypeId) -> Option<&PartialReference> {
@@ -164,6 +182,17 @@ struct Uses {
 struct Instantiated {
     call: usize,
     types: Vec<(TypeId, TypeId)>,
+    /// The generics of the functions that led to the call, which the code of a lambda that's passed
+    /// to the function that's called can use too.
+    captured: Vec<(TypeId, TypeId)>,
+}
+
+impl Instantiated {
+    fn get(&self, generic: TypeId) -> Option<TypeId> {
+        find_type(&self.types, generic, |&(generic, _)| generic)
+            .or_else(|| find_type(&self.captured, generic, |&(generic, _)| generic))
+            .map(|&(_, ty)| ty)
+    }
 }
 
 /// Reports the calls that instantiate a generic as a function, if a type guard checks the function
@@ -185,6 +214,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
     let GenericGuards {
         guards,
         instantiations,
+        lambda_generics,
         ..
     } = ctx.generic_guards().clone();
 
@@ -281,10 +311,16 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
         });
     }
 
+    let captured = captured_generics(&guard_uses, &call_uses, &calls_by_generic);
+    let mut pending: HashSet<TypeId> = lambda_generics.into_iter().collect();
+    pending.retain(|generic| calls_by_generic.contains_key(generic));
+
     let mut checker = Checker {
         guards: guard_uses,
         calls: call_uses,
         uses,
+        captured,
+        pending,
         bound: HashMap::new(),
         has_function: HashMap::new(),
         substituted: HashMap::new(),
@@ -300,6 +336,51 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
     }
 }
 
+/// The generics that can be used together with ones of another function, in a lambda that's in the
+/// function that they're declared by, so they're needed after that function calls another one.
+fn captured_generics(
+    guards: &[GuardUse<'_>],
+    calls: &[CallUse<'_>],
+    calls_by_generic: &HashMap<TypeId, Vec<(usize, bool)>>,
+) -> HashSet<TypeId> {
+    let mut captured = HashSet::new();
+    let guards = guards.iter().map(|guard| guard.generics.clone());
+    let uses = guards.chain(calls.iter().map(|call| {
+        let generics = call.generics.iter();
+        generics
+            .map(|(&generic, &binding)| (generic, binding))
+            .collect()
+    }));
+
+    for generics in uses {
+        // Every call of the function that declares one of them declares the rest as well
+        let is_declared_together = generics.first().is_none_or(|(first, _)| {
+            let call = calls_by_generic.get(first).and_then(|calls| calls.first());
+
+            generics.iter().all(|&(generic, binding)| {
+                let declares = |&(call, _): &(usize, bool)| {
+                    find_type(&calls[call].types, generic, |&(generic, ..)| generic).is_some()
+                };
+                binding == Binding::Any && call.is_none_or(declares)
+            })
+        });
+
+        if is_declared_together {
+            continue;
+        }
+
+        for (generic, binding) in generics {
+            captured.insert(generic);
+
+            if let Binding::Call(call) = binding {
+                captured.extend(calls[call].generics.keys());
+            }
+        }
+    }
+
+    captured
+}
+
 /// What some of the generics are, in the order of the generics.
 type Mappings = Vec<(TypeId, TypeId)>;
 
@@ -310,6 +391,10 @@ struct Checker<'a> {
     guards: Vec<GuardUse<'a>>,
     calls: Vec<CallUse<'a>>,
     uses: Uses,
+    /// See [`captured_generics`].
+    captured: HashSet<TypeId>,
+    /// The generics of lambdas that are called somewhere, which says what they are.
+    pending: HashSet<TypeId>,
     /// What the generics that are bound by the calls that something is in the arguments of are, for
     /// the call that's being followed.
     bound: HashMap<usize, BoundTypes>,
@@ -330,6 +415,7 @@ impl Checker<'_> {
         let start = Instantiated {
             call,
             types: types.map(|&(generic, ty, _)| (generic, ty)).collect(),
+            captured: Vec::new(),
         };
 
         let mut visited = HashSet::from([start.clone()]);
@@ -489,9 +575,23 @@ impl Checker<'_> {
             next_types.push((generic, ty));
         }
 
+        let mut captured: Vec<_> = instantiated
+            .types
+            .iter()
+            .chain(&instantiated.captured)
+            .filter(|&&(generic, _)| {
+                self.captured.contains(&generic)
+                    && find_type(&next_types, generic, |&(generic, _)| generic).is_none()
+            })
+            .copied()
+            .collect();
+        captured.sort_by_key(|&(generic, _)| generic);
+        captured.dedup_by_key(|&mut (generic, _)| generic);
+
         let next = Instantiated {
             call: index,
             types: next_types,
+            captured,
         };
 
         Some((next, new_types))
@@ -515,8 +615,14 @@ impl Checker<'_> {
                     Some(find_type(types, generic, |&(generic, _)| generic)?.1?)
                 }
                 Binding::Any | Binding::Call(_) => {
-                    find_type(&instantiated.types, generic, |&(generic, _)| generic)
-                        .map(|&(_, ty)| ty)
+                    let ty = instantiated.get(generic);
+
+                    // The lambda that it's a generic of hasn't been called yet
+                    if ty.is_none() && self.pending.contains(&generic) {
+                        return None;
+                    }
+
+                    ty
                 }
             };
 

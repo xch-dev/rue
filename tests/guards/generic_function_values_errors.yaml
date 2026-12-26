@@ -36,3 +36,7 @@ diagnostics:
 - |-
   Cannot use a function here, since checking if `fn() -> Int` is `2` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:107:32
     note: The value is checked here at generic_function_values_errors.rue:100:5
+- |-
+  Cannot use a function here, since checking if `(nil, fn() -> 1)` is `(nil, Int)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:121:5
+    note: The value is checked here at generic_function_values_errors.rue:116:39
+    note: The value is checked here at generic_function_values_errors.rue:75:8

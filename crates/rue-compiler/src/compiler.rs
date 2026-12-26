@@ -36,7 +36,9 @@ use rue_types::{
 use crate::{
     DeferredLambda, ElementLambda, FileTree, LambdaParameter, LiteralValue, SyntaxItem,
     SyntaxItemKind, SyntaxMap,
-    generic_guards::{GenericGuard, GenericGuards, Instantiation, PartialReference},
+    generic_guards::{
+        GenericGuard, GenericGuards, GenericGuardsCheckpoint, Instantiation, PartialReference,
+    },
     narrowed_with_references,
 };
 
@@ -64,7 +66,7 @@ pub(crate) struct Checkpoint {
     lint_sites: LintSitesCheckpoint,
     named_types: usize,
     unchecked_type_items: usize,
-    generic_guards: (usize, usize, usize),
+    generic_guards: GenericGuardsCheckpoint,
     unnarrowed_branches: Vec<UnnarrowedBranch>,
     pending_defaults: usize,
     scope_stack: Vec<(TextSize, ScopeId)>,
@@ -1081,6 +1083,10 @@ impl Compiler {
     /// which has the type.
     pub(crate) fn add_partial_reference(&mut self, ty: TypeId, reference: PartialReference) {
         self.generic_guards.add_partial_reference(ty, reference);
+    }
+
+    pub(crate) fn add_lambda_generics(&mut self, generics: &[TypeId]) {
+        self.generic_guards.add_lambda_generics(generics);
     }
 
     pub(crate) fn push_unchecked_type_item(&mut self, ty: TypeId) {

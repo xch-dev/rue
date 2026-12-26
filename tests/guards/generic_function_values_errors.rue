@@ -106,3 +106,17 @@ export fn omitted_generics(count: Int) -> Bool {
     let either_omitted = either::<_, Int>;
     swapped && either_given && either_omitted(fn() => count, count)
 }
+
+fn call_on_own<T>(check: (fn(value: T) -> Bool, T)) -> Bool {
+    check.first(check.rest)
+}
+
+// A lambda's guard can use the generics of the function that it's in, as well as its own
+fn weigh_captured<U, W>(kind: U, value: W) -> Bool {
+    let is_light = fn<T>(value: T) => (kind, value) is (nil, Int);
+    call_on_own((fn(value) => weight((kind, value)) == 100, value)) && is_light(value)
+}
+
+export fn captured_generics() -> Bool {
+    weigh_captured(nil, fn() => 1)
+}

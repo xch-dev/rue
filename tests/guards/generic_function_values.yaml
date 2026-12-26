@@ -125,3 +125,10 @@ tests:
   runtime_cost: 3847
   byte_cost: 3108000
   total_cost: 3111847
+- name: ruled_out_by_a_captured_generic
+  program: (a (q 2 (i (a (q 2 (i (a 9 (c (q 9 (a (q 2 (i (a (i 4 () (q 32 (l 6))) 1) (q . 6) (q 1 . 100)) 1) (c (c (q 1 . 2) 2) 1)) (q . 100)) 2)) (q 2 (i (a 9 (c (q 32 (a (i (f (c (q 1 . 2) 2)) () (q 32 (l 2))) 1)) 2)) (q 32 (a (i (f (c (q 1 . 2) 2)) () (q 32 (l 2))) 1)) ()) 1) ()) 1) (c (q 1 . 1) 1)) (q 2 (i (a 6 (q 1 . 1)) (q 8) ()) 1) (q 8)) 1) (c (c (q 2 2 (c 3 ())) (q 2 (i (f (c (q 1 . 2) 1)) () (q 32 (l 1))) 1)) ()))
+  debug_program: (a (q 2 (i (a 22 (c (c 4 30) (c (c (q . 1) (q . 2)) (c (q . 2) (c (c (q . 1) (q 1 . 1)) (c () ())))))) (q 2 (i (not (a 10 (c (q . 2) (c (c (q . 1) (q 1 . 1)) (c () ()))))) () (q 8 (q . "assertion failed at generic_function_values.rue:246:5"))) 1) (q 8 (q . "assertion failed at generic_function_values.rue:245:5"))) 1) (c (c (q 2 (f 1) (c (r 1) ())) (c (q 2 (q 2 2 (c (c (q . 1) (q . 2)) ())) (c (c (q . 2) (c (c (q . 1) (q 2 (i (a (i (not (l (f (c 5 2)))) (q 9 (f (c 5 2)) ()) ()) 1) (q 32 (l (r (c 5 2)))) ()) 1)) (c (c (q . 4) (c (c (q . 1) 1) (c (q . 1) ()))) ()))) 1)) (c (q 2 (q 2 (i (a (i (a 9 (c (c (q . 2) (c (c (q . 1) (q 9 (a 5 (c 2 11)) (q . 100))) (c (c (q . 4) (c (c (q . 1) 11) (c (c (q . 4) (c (c (q . 1) 13) (c (q . 1) ()))) ()))) ()))) 15)) (q 2 9 (c (c (q . 2) (c (c (q . 1) (q 32 (a (i (a (i (not (l (f (c 2 5)))) (q 9 (f (c 2 5)) ()) ()) 1) (q 32 (l (r (c 2 5)))) ()) 1))) (c (c (q . 4) (c (c (q . 1) 11) (c (q . 1) ()))) ()))) 15)) ()) 1) (q 32 (a 2 (c 15 ()))) ()) 1) (c (c (q . 2) (c (c (q . 1) (q 2 (i (a (i (not (l (f (c 2 5)))) (q 9 (f (c 2 5)) ()) ()) 1) (q 32 (l (r (c 2 5)))) ()) 1)) (c (c (q . 4) (c (c (q . 1) 5) (c (q . 1) ()))) ()))) 1)) (q 2 (i (a (i (a (i (not (l (f 1))) (q 9 (f 1) ()) ()) 1) (q 32 (l (r 1))) ()) 1) (q 6 1) (q 1 . 100)) 1)))) ()))
+  output: ()
+  runtime_cost: 5436
+  byte_cost: 4332000
+  total_cost: 4337436
