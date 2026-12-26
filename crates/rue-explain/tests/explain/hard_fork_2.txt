@@ -1,0 +1,20 @@
+===== release =====
+// The types of parameters are what the debug metadata says about their declared types, which the program doesn't check
+// The program is the body of `main`
+fn main(skip: Atom, public_key: Bytes(33), message: Bytes32, signature: Bytes(64), value) {  // hard_fork_2.rue:11:14-16:2
+    select(  // hard_fork_2.rue:11:14-16:2
+        nil,
+        if skip { nil } else { select(nil, secp256k1_verify(public_key, message, signature), nil) },
+        sha256tree(value),
+    )
+}
+===== debug =====
+// The types of parameters are what the debug metadata says about their declared types, which the program doesn't check
+// The program is the body of `main`
+fn main(skip: Atom, public_key: Bytes(33), message: Bytes32, signature: Bytes(64), value) {  // hard_fork_2.rue:11:14-16:2
+    select(  // hard_fork_2.rue:11:14-16:2
+        nil,
+        if !skip { select(1, nil, secp256k1_verify(public_key, message, signature)) } else { nil },
+        sha256tree(value),
+    )
+}
