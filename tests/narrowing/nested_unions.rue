@@ -1,0 +1,244 @@
+// A guard with a union nested inside a pair narrows a struct to a type with a union on the way to
+// some of its fields. Each field is still read, as the union of its types in the union's members.
+struct Four {
+    a: Bytes32 | (Int, Int),
+    b: Int,
+    c: Bytes32 | (Int, Int),
+    d: Int,
+}
+
+tree struct Tree {
+    a: Bytes32 | (Int, Int),
+    b: Int,
+    c: Bytes32 | (Int, Int),
+    d: Int,
+    e: Bytes32 | (Int, Int),
+    f: Int,
+    g: Int,
+    h: Int,
+}
+
+struct Spread {
+    a: Int,
+    b: Bytes32 | (Int, Int),
+    c: Int,
+    ...rest: (Bytes32, Int) | ((Int, Int), Int),
+}
+
+enum Action {
+    Send { to: Bytes32 | (Int, Int), memo: Bytes32 | (Int, Int), amount: Int },
+    Burn { amount: Int },
+}
+
+const HASH: Bytes32 = 0x0101010101010101010101010101010101010101010101010101010101010101;
+
+fn after_union(value: Four) -> Int {
+    if value is (Any, (1, (Any, Any)) | (Any, (Bytes32, Any))) {
+        return value.b * 100 + value.d;
+    }
+
+    0
+}
+
+test fn field_after_the_union() {
+    assert after_union(Four { a: HASH, b: 1, c: (3, 4), d: 5 }) == 105;
+    assert after_union(Four { a: HASH, b: 2, c: HASH, d: 6 }) == 206;
+    assert after_union(Four { a: HASH, b: 2, c: (3, 4), d: 6 }) == 0;
+}
+
+// The field is a pair in one member, and either in the other, so it's still checked
+fn in_union(value: Four) -> Int {
+    if value is (Any, (1, ((Int, Int), Any)) | (2, Any)) {
+        if value.c is (Int, Int) {
+            return value.c.first + value.d;
+        }
+
+        return value.d;
+    }
+
+    0
+}
+
+test fn field_in_the_union() {
+    assert in_union(Four { a: HASH, b: 1, c: (30, 4), d: 5 }) == 35;
+    assert in_union(Four { a: HASH, b: 2, c: (30, 4), d: 6 }) == 36;
+    assert in_union(Four { a: HASH, b: 2, c: HASH, d: 7 }) == 7;
+    assert in_union(Four { a: HASH, b: 1, c: HASH, d: 7 }) == 0;
+}
+
+// The field is a pair in every member, so it's read as one without another check
+fn same_in_every_member(value: Four) -> Int {
+    if value is (Bytes32, (1, ((Int, Int), Any)) | (2, ((Int, Int), Any))) {
+        return value.c.first + value.c.rest;
+    }
+
+    0
+}
+
+test fn field_with_the_same_type_in_every_member() {
+    assert same_in_every_member(Four { a: HASH, b: 2, c: (3, 4), d: 5 }) == 7;
+    assert same_in_every_member(Four { a: (1, 2), b: 2, c: (3, 4), d: 5 }) == 0;
+}
+
+// There's a union at more than one level on the way to the last field
+fn unions_at_two_levels(value: Four) -> Int {
+    if value is (Bytes32, (1, Any) | (Any, (Bytes32, Any) | (Any, (5, Any)))) | ((Int, Int), Any) {
+        return value.d;
+    }
+
+    0
+}
+
+test fn unions_at_more_than_one_level() {
+    assert unions_at_two_levels(Four { a: HASH, b: 1, c: (3, 4), d: 6 }) == 6;
+    assert unions_at_two_levels(Four { a: HASH, b: 2, c: HASH, d: 7 }) == 7;
+    assert unions_at_two_levels(Four { a: HASH, b: 2, c: (3, 4), d: 5 }) == 5;
+    assert unions_at_two_levels(Four { a: (1, 2), b: 2, c: (3, 4), d: 8 }) == 8;
+    assert unions_at_two_levels(Four { a: HASH, b: 2, c: (3, 4), d: 6 }) == 0;
+}
+
+// The unions are in both halves of the tree, before and after the fields that are read
+fn tree(value: Tree) -> Int {
+    if value is (
+        ((Bytes32, Any), Any) | (Any, (Bytes32, Any)),
+        ((Bytes32, Any), Any) | (Any, (7, Any)),
+    ) {
+        return value.b + value.d + value.f + value.h;
+    }
+
+    0
+}
+
+test fn tree_fields() {
+    let pairs = Tree { a: (1, 2), b: 1, c: (1, 2), d: 20, e: (1, 2), f: 300, g: 0, h: 4000 };
+    assert tree(Tree { ...pairs, a: HASH, e: HASH }) == 4321;
+    assert tree(Tree { ...pairs, c: HASH, g: 7 }) == 4321;
+    assert tree(Tree { ...pairs, a: HASH }) == 0;
+    assert tree(Tree { ...pairs, g: 7 }) == 0;
+}
+
+fn spread_field(value: Spread) -> Int {
+    if value is (Any, (Bytes32, Any) | ((Int, Int), (Any, (Bytes32, Any)))) {
+        return value.rest.rest;
+    }
+
+    0
+}
+
+test fn spread_field_after_the_union() {
+    assert spread_field(Spread { a: 1, b: HASH, c: 2, rest: ((1, 2), 3) }) == 3;
+    assert spread_field(Spread { a: 1, b: (1, 2), c: 2, rest: (HASH, 4) }) == 4;
+    assert spread_field(Spread { a: 1, b: (1, 2), c: 2, rest: ((1, 2), 4) }) == 0;
+}
+
+// Narrowing a field that's read through the union narrows it in every member
+fn narrowed_again(value: Four) -> Int {
+    if value is (Any, (1, Any) | (2, Any)) {
+        if value.c is Bytes32 {
+            return value.b;
+        }
+
+        return value.c.first + value.c.rest + value.d;
+    }
+
+    0
+}
+
+test fn field_narrowed_again() {
+    assert narrowed_again(Four { a: HASH, b: 1, c: HASH, d: 5 }) == 1;
+    assert narrowed_again(Four { a: HASH, b: 2, c: (30, 400), d: 5 }) == 435;
+    assert narrowed_again(Four { a: HASH, b: 3, c: (30, 400), d: 5 }) == 0;
+}
+
+// Destructuring and updating a struct read its fields too
+fn destructured(value: Four) -> Int {
+    if value is (Any, (1, Any) | (Any, (Bytes32, Any))) {
+        let { b, d } = value;
+        let updated = Four { ...value, b: 10 };
+        return b + d + updated.b + updated.d;
+    }
+
+    0
+}
+
+test fn destructure_and_update() {
+    assert destructured(Four { a: HASH, b: 1, c: (3, 4), d: 100 }) == 211;
+    assert destructured(Four { a: HASH, b: 2, c: HASH, d: 100 }) == 212;
+}
+
+fn amount(action: Action) -> Int {
+    match action {
+        Action::Send => if action is (Any, (Bytes32, Any) | (Any, (Bytes32, Any))) {
+            action.amount
+        } else {
+            0
+        }
+        Action::Burn => action.amount,
+    }
+}
+
+test fn enum_variant_field() {
+    assert amount(Action::Send { to: HASH, memo: (1, 2), amount: 5 }) == 5;
+    assert amount(Action::Send { to: (1, 2), memo: HASH, amount: 6 }) == 6;
+    assert amount(Action::Send { to: (1, 2), memo: (1, 2), amount: 7 }) == 0;
+    assert amount(Action::Burn { amount: 8 }) == 8;
+}
+
+// Narrowing `a` and then the whole value leaves a member of the union that can't have any values,
+// without a pair on the way to `b`, which adds nothing to the type of `b`
+fn impossible_member(value: Pairs) -> Int {
+    if value is ((Bytes32, Any), Any) | (Any, (1, Any)) {
+        if value.a is Bytes32 {
+            return 1;
+        }
+
+        if value is ((Any, (Any, Any)), (Any, Bytes32)) {
+            return 2;
+        }
+
+        if value.b is Bytes32 {
+            return 3;
+        }
+
+        return value.b.first;
+    }
+
+    0
+}
+
+tree struct Pairs {
+    a: Bytes32 | (Int, Int),
+    b: Bytes32 | (Int, Int),
+    c: Int,
+    d: Bytes32 | (Int, Int),
+}
+
+test fn member_without_values() {
+    assert impossible_member(Pairs { a: HASH, b: HASH, c: 1, d: HASH }) == 1;
+    assert impossible_member(Pairs { a: (1, 2), b: (5, 6), c: 1, d: HASH }) == 2;
+    assert impossible_member(Pairs { a: (1, 2), b: HASH, c: 1, d: HASH }) == 3;
+    assert impossible_member(Pairs { a: (1, 2), b: (5, 6), c: 1, d: (3, 4) }) == 5;
+    assert impossible_member(Pairs { a: (1, 2), b: (5, 6), c: 2, d: (3, 4) }) == 0;
+}
+
+// The example from the issue
+struct Optional {
+    a: Int | (Int, Int),
+    b: Int | (Int, Int),
+    c: Int | (Int, Int),
+    d: Int,
+}
+
+fn issue(v: Optional) -> Int {
+    if v is (Any, (nil, (Int, Any)) | (Int, (nil, Any))) {
+        v.d
+    } else {
+        0
+    }
+}
+
+test fn example_from_the_issue() {
+    assert issue(Optional { a: 1, b: 0, c: 3, d: 4 }) == 4;
+    assert issue(Optional { a: 1, b: 2, c: 0, d: 5 }) == 5;
+    assert issue(Optional { a: 1, b: 2, c: 3, d: 5 }) == 0;
+}
