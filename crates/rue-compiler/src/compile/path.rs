@@ -10,7 +10,8 @@ use rue_types::{Apply, FunctionType, Type, TypeId};
 
 use crate::{
     Compiler, CompletionContext, GetTextRange, SyntaxItemKind, compile_function_generic_arguments,
-    compile_generic_arguments, generic_guards::PartialReference,
+    compile_generic_arguments,
+    generic_guards::{Instantiation, PartialReference},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -514,7 +515,8 @@ where
                         let ty = ctx.alloc_type(Type::Apply(Apply::new(ty, map.clone())));
 
                         if omitted.is_empty() {
-                            ctx.instantiate_generics(&name, map, None, Vec::new());
+                            let srcloc = ctx.srcloc(&name);
+                            ctx.instantiate_generics(Instantiation::reference(srcloc, map));
                         } else {
                             let given = map;
                             ctx.add_partial_reference(ty, PartialReference { given, omitted });

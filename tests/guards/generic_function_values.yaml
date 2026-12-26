@@ -132,3 +132,17 @@ tests:
   runtime_cost: 5436
   byte_cost: 4332000
   total_cost: 4337436
+- name: ruled_out_in_a_recursive_call
+  program: (a (q 2 (i (a 2 (c 2 (c (c (q 1 . 2) (q 1 . 1)) (c (c (q 1 . 1) (q . 1)) (q 1 () . 5))))) (q 8) (q 2 (i (a 2 (c 2 (c (c (q 1 . 2) (q 1 . 1)) (c (c (q 1 . 1) (q . 1)) (q 2 () . 5))))) () (q 8)) 1)) 1) (c (q 2 (i (> 23 ()) (q 2 2 (c 2 (c 31 (c (c (c (q . 2) (c (q 1 2 (i (l (f (c 2 5))) (q 2 (i (f (f (c 2 5))) () (q 2 (i (l (r (c 2 5))) (q 32 (l (r (r (c 2 5))))) ()) 1)) 1) ()) 1) (c (c (q . 4) (c (c (q . 1) 5) (q 1))) ()))) 5) (c (- 23 (q . 1)) 5))))) (q 2 19 (c 27 ()))) 1) ()))
+  debug_program: (a (q 2 (i (not (a 2 (c 2 (c (c (c (q . 1) (q . 2)) (c (q . 2) (c (c (q . 1) (q 1 . 1)) (c () ())))) (c (q . 1) (c (c (c (q . 2) (c (c (q . 1) (q 1 . 1)) (c (q . 1) ()))) (q . 1)) (c () (q . 5)))))))) (q 2 (i (a 2 (c 2 (c (c (c (q . 1) (q . 2)) (c (q . 2) (c (c (q . 1) (q 1 . 1)) (c () ())))) (c (q . 2) (c (c (c (q . 2) (c (c (q . 1) (q 1 . 1)) (c (q . 1) ()))) (q . 1)) (c () (q . 5))))))) () (q 8 (q . "assertion failed at generic_function_values.rue:260:5"))) 1) (q 8 (q . "assertion failed at generic_function_values.rue:259:5"))) 1) (c (q 2 (i (> 11 ()) (q 2 2 (c 2 (c 31 (c (- 11 (q . 1)) (c (c (c (q . 2) (c (c (q . 1) (q 2 (i (a (i (l (f (c 2 5))) (q 2 (i (not (l (f (f (c 2 5))))) (q 9 (f (f (c 2 5))) ()) ()) 1) ()) 1) (q 2 (i (l (r (c 2 5))) (q 32 (l (r (r (c 2 5))))) ()) 1) ()) 1)) (c (c (q . 4) (c (c (q . 1) 5) (c (q . 1) ()))) ()))) 5) 5))))) (q 2 (f 23) (c (r 23) ()))) 1) ()))
+  output: ()
+  runtime_cost: 15413
+  byte_cost: 4908000
+  total_cost: 4923413
+- name: ruled_out_in_nested_lambdas
+  program: (a (q 2 (i (a 2 (c (q 1 . 2) (q 1 . 1))) (q 8) ()) 1) (c (q 2 (i (f (c () 1)) () (q 2 (i 2 () (q 32 (l 3))) 1)) 1) ()))
+  debug_program: (a (q 2 (i (not (a 4 (c 6 (c (c (q . 1) (q . 2)) (c (q . 2) (c (c (q . 1) (q 1 . 1)) (c () ()))))))) () (q 8 (q . "assertion failed at generic_function_values.rue:277:5"))) 1) (c (c (q 2 2 (c (q . 2) (c (c (q . 1) (q 2 (q 2 2 (c 5 ())) (c (c (q . 2) (c (c (q . 1) (q 2 (i (a (i (not (l (f (c 5 (c 2 11))))) (q 9 (f (c 5 (c 2 11))) ()) ()) 1) (q 2 (i (a (i (not (l (f (r (c 5 (c 2 11)))))) (q 9 (f (r (c 5 (c 2 11)))) ()) ()) 1) (q 32 (l (r (r (c 5 (c 2 11)))))) ()) 1) ()) 1)) (c (c (q . 4) (c (c (q . 1) 5) (c (c (q . 4) (c (c (q . 1) 11) (c (q . 1) ()))) ()))) ()))) 1))) (c (c (q . 4) (c (c (q . 1) 7) (c (c (q . 4) (c (c (q . 1) 5) (c (q . 1) ()))) ()))) ())))) (q 2 1 (c () ()))) ()))
+  output: ()
+  runtime_cost: 1461
+  byte_cost: 1260000
+  total_cost: 1261461

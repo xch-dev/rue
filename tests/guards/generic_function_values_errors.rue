@@ -120,3 +120,24 @@ fn weigh_captured<U, W>(kind: U, value: W) -> Bool {
 export fn captured_generics() -> Bool {
     weigh_captured(nil, fn() => 1)
 }
+
+// The function is in the generic of `weigh_with_own`, and the lambda is called with what the guard
+// looks for
+fn weigh_with_own<U>(value: U) -> Bool {
+    let is_light = fn<T>(kind: T) => (kind, value) is (nil, Int);
+    is_light(nil)
+}
+
+fn weigh_in_argument() -> Bool {
+    call_on_own((
+        fn(value) => {
+            let is_light = fn<T>(kind: T) => (kind, value) is (nil, Int);
+            is_light(nil)
+        },
+        fn() => 1,
+    ))
+}
+
+export fn lambda_generics() -> Bool {
+    weigh_with_own(fn() => 1) && weigh_in_argument()
+}

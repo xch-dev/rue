@@ -1061,21 +1061,9 @@ impl Compiler {
 
     /// Records what the generics of a function are where it's called or referenced (see
     /// [`check_generic_guards`](crate::generic_guards::check_generic_guards)).
-    pub(crate) fn instantiate_generics(
-        &mut self,
-        node: &impl GetTextRange,
-        generics: HashMap<TypeId, TypeId>,
-        args: Option<TextRange>,
-        inferred: Vec<TypeId>,
-    ) {
-        if !generics.is_empty() {
-            let srcloc = self.srcloc(node);
-            self.generic_guards.push_instantiation(Instantiation {
-                srcloc,
-                generics,
-                args: args.map(|range| range.start().into()..range.end().into()),
-                inferred,
-            });
+    pub(crate) fn instantiate_generics(&mut self, instantiation: Instantiation) {
+        if !instantiation.generics.is_empty() {
+            self.generic_guards.push_instantiation(instantiation);
         }
     }
 
@@ -1085,8 +1073,10 @@ impl Compiler {
         self.generic_guards.add_partial_reference(ty, reference);
     }
 
-    pub(crate) fn add_lambda_generics(&mut self, generics: &[TypeId]) {
-        self.generic_guards.add_lambda_generics(generics);
+    /// Records the generics that a lambda has of its own.
+    pub(crate) fn add_lambda_generics(&mut self, node: &impl GetTextRange, generics: &[TypeId]) {
+        let srcloc = self.srcloc(node);
+        self.generic_guards.add_lambda_generics(generics, &srcloc);
     }
 
     pub(crate) fn push_unchecked_type_item(&mut self, ty: TypeId) {

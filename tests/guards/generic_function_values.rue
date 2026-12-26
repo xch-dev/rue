@@ -245,3 +245,34 @@ test fn ruled_out_by_a_captured_generic() {
     assert weigh_captured((1, 2), fn() => 1);
     assert !weigh_with_own(fn() => 1);
 }
+
+// `x` could have the type of this call's `B` or of the one it's passed to, so the guard isn't checked
+fn swap_each<A, B, C>(count: Int, a: A, c: C, own: (fn(value: B) -> Bool, B)) -> Bool {
+    if count > 0 {
+        swap_each(count - 1, c, a, (fn(x) => (a, x) is ((nil, Any), (Any, Int)), a))
+    } else {
+        own.first(own.rest)
+    }
+}
+
+test fn ruled_out_in_a_recursive_call() {
+    assert !swap_each(1, ((1, 2), fn() => 1), (nil, 5), (fn(_value) => true, 1));
+    assert swap_each(2, ((1, 2), fn() => 1), (nil, 5), (fn(_value) => true, 1));
+}
+
+fn call_with_nil(check: fn<T>(value: T) -> Bool) -> Bool {
+    check(nil)
+}
+
+fn weigh_in_nested_lambdas<U, W>(kind: U, value: W) -> Bool {
+    call_with_nil(
+        fn<X>(x: X) => {
+            let is_light = fn<T>(value: T) => (x, (kind, value)) is (nil, (nil, Int));
+            is_light(value)
+        },
+    )
+}
+
+test fn ruled_out_in_nested_lambdas() {
+    assert !weigh_in_nested_lambdas((1, 2), fn() => 1);
+}
