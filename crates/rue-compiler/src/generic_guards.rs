@@ -438,6 +438,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
         bound: HashMap::new(),
         has_function: HashMap::new(),
         substituted: HashMap::new(),
+        left: HashMap::new(),
         checked: HashMap::new(),
         remaining,
         max_types: ctx.types_mut().len() + MAX_TOTAL_TYPES,
@@ -555,6 +556,9 @@ struct Checker<'a> {
     /// The types that have been substituted, so that the same ones aren't made again for each call
     /// that leads to them.
     substituted: HashMap<(TypeId, Mappings), TypeId>,
+    /// What the guards before really leave of the types that were substituted (see
+    /// [`Self::remaining`]).
+    left: HashMap<(TypeId, Mappings), TypeId>,
     /// The guards that have been checked, and the types they're between if they check a function.
     checked: HashMap<(usize, Mappings), Option<(TypeId, TypeId)>>,
     /// How each type that's left once a guard fails was worked out.
@@ -755,19 +759,22 @@ impl Checker<'_> {
         let mut from = ty;
 
         while let Some(&remaining) = self.remaining.get(&from)
-            && !self.substituted.contains_key(&(from, mappings.clone()))
+            && !self.left.contains_key(&(from, mappings.clone()))
         {
             steps.push((from, remaining.to));
             from = remaining.from;
         }
 
-        let mut left = self.substitute(ctx, from, mappings);
+        let mut left = match self.left.get(&(from, mappings.clone())) {
+            Some(&left) => left,
+            None => self.substitute(ctx, from, mappings),
+        };
 
         for (ty, to) in steps.into_iter().rev() {
             let to = self.substitute(ctx, to, mappings);
             let builtins = ctx.builtins().types;
             left = rue_types::subtract(ctx.types_mut(), &builtins, left, to);
-            self.substituted.insert((ty, mappings.clone()), left);
+            self.left.insert((ty, mappings.clone()), left);
         }
 
         left
