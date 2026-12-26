@@ -525,11 +525,6 @@ impl Database {
         self.enums.insert(ty, variants);
     }
 
-    /// The variants of each enum.
-    pub fn enums(&self) -> impl Iterator<Item = &[TypeId]> {
-        self.enums.values().map(Vec::as_slice)
-    }
-
     /// The variants of the type, if it's an enum.
     pub fn enum_variants(&self, ty: TypeId) -> Option<&[TypeId]> {
         self.enums.get(&ty).map(Vec::as_slice)
@@ -650,6 +645,11 @@ impl Database {
     /// part of that program.
     pub fn uses_itself(&self, function: SymbolId) -> bool {
         self.self_references.contains(&function)
+    }
+
+    /// Whether there are any functions that use themselves as values (see [`Self::uses_itself`]).
+    pub fn has_self_references(&self) -> bool {
+        !self.self_references.is_empty()
     }
 
     /// The program that the function was compiled to on its own for the target, as serialized

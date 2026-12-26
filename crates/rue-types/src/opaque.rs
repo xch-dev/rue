@@ -3,8 +3,8 @@ use std::ops::ControlFlow;
 use id_arena::Arena;
 
 use crate::{
-    BuiltinTypes, Check, Comparison, FxHashSet, Type, TypeId, TypePath, Walk, compare,
-    extract_pairs_substituted, for_each_leaf, resolve_refs, substitute, union_of_parts,
+    BuiltinTypes, Check, Comparison, FunctionType, FxHashSet, Type, TypeId, TypePath, Walk,
+    compare, extract_pairs_substituted, for_each_leaf, resolve_refs, substitute, union_of_parts,
     walk_leaves,
 };
 
@@ -210,6 +210,41 @@ fn parts(arena: &Arena<Type>, types: &FxHashSet<TypeId>, step: TypePath) -> FxHa
         .flat_map(|&ty| extract_pairs_substituted(arena, ty))
         .map(|pair| resolve_refs(arena, pair.part(step)))
         .collect()
+}
+
+/// The types that a part of a value can have, given the types that the value can have, which have
+/// been substituted. A part of a value that can be anything can be anything too.
+pub fn part_types(arena: &Arena<Type>, types: &[TypeId], step: TypePath) -> Vec<TypeId> {
+    let types = types.iter().copied().collect();
+    let mut parts = parts(arena, &types, step);
+
+    for &ty in &types {
+        for_each_leaf(arena, ty, Walk::Leaves, |id, ty| {
+            if is_opaque_leaf(ty) {
+                parts.insert(id);
+            }
+        });
+    }
+
+    let mut parts: Vec<TypeId> = parts.into_iter().collect();
+    parts.sort_unstable();
+    parts
+}
+
+/// The types of the functions that a value can be, given the types that it can have, which have
+/// been substituted.
+pub fn function_types(arena: &Arena<Type>, types: &[TypeId]) -> Vec<FunctionType> {
+    let mut functions = Vec::new();
+
+    for &ty in types {
+        for_each_leaf(arena, ty, Walk::Leaves, |_, ty| {
+            if let Type::Function(function) = ty {
+                functions.push(function.clone());
+            }
+        });
+    }
+
+    functions
 }
 
 fn is_opaque_leaf(ty: &Type) -> bool {
@@ -542,6 +577,7 @@ mod tests {
         assert!(contains_opaque(&mut db, pair));
         assert!(!contains_opaque(&mut db, items));
     }
+
     #[test]
     fn type_that_spells_out_every_value_is_opaque() {
         let mut db = Db::new();

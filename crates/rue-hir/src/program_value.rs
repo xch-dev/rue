@@ -39,7 +39,7 @@ pub(crate) fn decide_program_values(db: &Database, candidates: &[SymbolId]) -> V
     let mut references_of = |symbol: SymbolId| -> HashSet<SymbolId> {
         value_references
             .entry(symbol)
-            .or_insert_with(|| find_value_references(db, symbol))
+            .or_insert_with(|| find_value_references(db, [symbol]))
             .clone()
     };
 
@@ -81,8 +81,11 @@ pub(crate) fn is_candidate(db: &Database, symbol: SymbolId) -> bool {
 }
 
 /// The candidates that are referenced as values (rather than called by name) anywhere in what
-/// the symbol refers to, following both calls and values.
-pub(crate) fn find_value_references(db: &Database, root: SymbolId) -> HashSet<SymbolId> {
+/// the symbols refer to, following both calls and values.
+pub(crate) fn find_value_references(
+    db: &Database,
+    roots: impl IntoIterator<Item = SymbolId>,
+) -> HashSet<SymbolId> {
     let mut result = HashSet::new();
     let mut visited = HashSet::new();
     let mut stack = Vec::new();
@@ -100,7 +103,9 @@ pub(crate) fn find_value_references(db: &Database, root: SymbolId) -> HashSet<Sy
         }
     };
 
-    visit(root, &mut stack);
+    for root in roots {
+        visit(root, &mut stack);
+    }
 
     while let Some(hir) = stack.pop() {
         match db.hir(hir) {

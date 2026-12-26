@@ -498,6 +498,46 @@ fn function_that_exposes_its_own_program_is_an_error() {
             export fn puzzle(get_hash: fn() -> Hash) -> Bytes32 { get_hash()(puzzle) }",
         ),
         (
+            "a function in the solution that a helper calls",
+            "struct Solution { hash: fn(value: Any) -> Bytes32 }
+            type Puzzle = fn(solution: Solution) -> Bytes32;
+            fn apply(f: fn(value: Puzzle) -> Bytes32, value: Puzzle) -> Bytes32 { f(value) }
+            export fn puzzle(solution: Solution) -> Bytes32 { apply(solution.hash, puzzle) }",
+        ),
+        (
+            "a function that's given to a lambda by one in the solution",
+            "type Hash = fn(value: Any) -> Bytes32;
+            export fn puzzle(run: fn(callback: fn(hash: Hash) -> Bytes32) -> Bytes32) -> Bytes32 {
+                run(fn(hash: Hash) => hash(puzzle))
+            }",
+        ),
+        (
+            "what a lambda returns to a function in the solution",
+            "export fn puzzle(run: fn(callback: fn() -> Any) -> Bytes32) -> Bytes32 {
+                run(fn(): Any => puzzle)
+            }",
+        ),
+        (
+            "a value that a loop captures",
+            "fn each(values: List<Int>, f: Any) -> List<Bytes32> { for v in values { hash((v, f)) } }
+            export fn puzzle(x: Int) -> List<Bytes32> { each([x], puzzle) }",
+        ),
+        (
+            "a value that a loop in a loop captures",
+            "fn each(values: List<Int>, f: Any) -> List<List<Bytes32>> {
+                for v in values { for w in values { hash((v + w, f)) } }
+            }
+            export fn puzzle(x: Int) -> List<List<Bytes32>> { each([x], puzzle) }",
+        ),
+        (
+            "a value that a lambda in a loop captures",
+            "fn call(f: fn() -> Bytes32) -> Bytes32 { f() }
+            fn each(values: List<Int>, f: Any) -> List<Bytes32> {
+                for v in values { call(fn() => hash((v, f))) }
+            }
+            export fn puzzle(x: Int) -> List<Bytes32> { each([x], puzzle) }",
+        ),
+        (
             "a debug statement, if it's a part of its own program",
             "fn apply(f: fn(x: Int) -> Int, x: Int) -> Int { f(x) }
             export fn puzzle(x: Int) -> Int {
@@ -834,6 +874,13 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
             }",
         ),
         (
+            "a function in the solution that says so, and that a generic helper calls",
+            "struct Solution { run: fn(solution: Next) -> Int }
+            struct Next { puzzle: fn(solution: Solution) -> Int }
+            fn apply<T>(f: fn(value: T) -> Int, value: T) -> Int { f(value) }
+            export fn puzzle(solution: Solution) -> Int { apply(solution.run, Next { puzzle }) }",
+        ),
+        (
             "a field that's matched, for a function that could be anywhere in it",
             "enum Action { Run { value: Any, amount: Int }, Skip { amount: Int, value: Any } }
             fn repeat(count: Int, value: Any) -> List<Any> {
@@ -965,7 +1012,8 @@ export fn puzzle(x: Int) -> Int {{
 fn functions_with_many_calls_are_followed() {
     use std::fmt::Write;
 
-    // Each function calls the next one with its argument in either part of a pair
+    // Each function calls the next one with its argument in either part of a pair. Only the last of
+    // the calls has it where it's hashed, which is after far more than can be told apart
     let mut nested = String::new();
     for index in 0..16 {
         let next = index + 1;
@@ -980,11 +1028,37 @@ fn functions_with_many_calls_are_followed() {
 
     let puzzle = "export fn puzzle(x: Int) -> Any { wrap0(x, puzzle) }";
     let last = "fn wrap16(x: Int, value: Any) -> Any";
+    let (ty, rest) = (
+        "(Any, ".repeat(16) + "Any" + &")".repeat(16),
+        ".rest".repeat(16),
+    );
     assert_eq!(
-        program_value_errors(&format!("{nested}{last} {{ hash(value) }}{puzzle}")),
+        program_value_errors(&format!(
+            "{nested}{last} {{ hash(unchecked_cast::<{ty}>(value){rest}) }}{puzzle}"
+        )),
         ["puzzle"]
     );
     assert!(program_value_errors(&format!("{nested}{last} {{ [x, value] }}{puzzle}")).is_empty());
+
+    // Fewer of them are told apart for a function that makes lambdas, which still capture what the
+    // last one is given
+    let source = "
+fn hash_later(value: Any, x: Int) -> Bytes32 {
+    let hash_with = fn(other: Any) => {
+        let hash_value = fn(y: Int) => if y > 5 { hash((y, value)) } else { hash(value) };
+        if hash(other) == hash(nil) { hash_value(9) } else { hash_value(x) }
+    };
+    [hash_with(a), hash_with(b), hash_with(c), hash_with((a, b)), hash_with((b, a))];
+    hash_with((a, c))
+}
+fn a(x: Int) -> Int { x + 1 }
+fn b(x: Int) -> Int { x + 2 }
+fn c(x: Int) -> Int { x + 3 }
+export fn puzzle(x: Int) -> List<Bytes32> {
+    [hash_later(a, x), hash_later(b, x), hash_later(c, x), hash_later(puzzle, x)]
+}
+";
+    assert_eq!(program_value_errors(source), ["puzzle"]);
 
     // A list builder that's called with many functions, where the last of them is hashed
     let mut many = "fn repeat(count: Int, value: Any) -> List<Any> {

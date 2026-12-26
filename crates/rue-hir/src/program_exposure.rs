@@ -18,6 +18,7 @@
 //! An external function that's loaded from a file can inspect its arguments too, and so can one
 //! that the program is given in its solution, so passing one of the values to either is reported as
 //! well, unless the parameter's type says that it's a function, which it's expected to only call.
+//! That can call the functions it's given, with functions of its own, so they're evaluated too.
 //!
 //! The code is evaluated with the functions that each value can have in it, rather than the values
 //! themselves (see [`Contents`]). Each call of a function is evaluated with what that call is
@@ -31,19 +32,22 @@
 //! same function can be, and how deep. Past them, more functions are found in a value than can
 //! really be in it, rather than fewer. If it still takes too long, no calls are told apart at all.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    rc::Rc,
+};
 
+use id_arena::Arena;
 use indexmap::IndexSet;
 use rue_types::{
-    BuiltinTypes, Check, TypeId, TypePath, checks_opaque_value, contains_opaque_value,
-    extract_functions, extract_structs, is_function_at, may_contain_function,
+    BuiltinTypes, Check, Type, TypeId, TypePath, checks_opaque_value, contains_opaque_value,
+    extract_structs, function_types, is_function_at, may_contain_function, part_types, substitute,
 };
 
 use crate::{
-    Database, FieldAccess, FieldKind, FunctionCall, FunctionKind, FunctionSymbol, Hir, HirId,
-    ParameterSymbol, Statement, Symbol, SymbolId, UnaryOp,
+    Database, Declaration, FieldAccess, FieldKind, FunctionCall, FunctionKind, FunctionSymbol, Hir,
+    HirId, ParameterSymbol, Statement, Symbol, SymbolId, UnaryOp,
     program_value::{find_value_references, is_candidate},
-    reachable_body, reachable_statements,
 };
 
 /// A reference to a function as a value that isn't the program the function is built as, which
@@ -76,25 +80,42 @@ pub fn find_exposed_programs(
 ) -> Vec<ExposedProgram> {
     // Every function is its own program everywhere unless one of them uses itself as a value,
     // which is rare. That includes the ones that use each other.
-    let mut functions: IndexSet<SymbolId> = roots.iter().copied().collect();
-
-    for &root in roots {
-        functions.extend(find_value_references(db, root));
-    }
-
-    if !functions.iter().any(|&function| db.uses_itself(function)) {
+    if !db.has_self_references()
+        || !find_value_references(db, roots.iter().copied())
+            .into_iter()
+            .chain(roots.iter().copied())
+            .any(|function| db.uses_itself(function))
+    {
         return Vec::new();
     }
 
-    let mut evaluator = Evaluator::new(db, builtins, true);
-    evaluator.evaluate_roots(roots, entrypoints);
+    evaluate_roots(db, builtins, roots, entrypoints, true)
+        .or_else(|| evaluate_roots(db, builtins, roots, entrypoints, false))
+        .expect("there's only a limit if calls are told apart")
+}
 
-    if evaluator.has_given_up() {
-        evaluator = Evaluator::new(db, builtins, false);
-        evaluator.evaluate_roots(roots, entrypoints);
+/// Finds the exposed references by evaluating the roots, unless telling the calls of each function
+/// apart takes too long.
+fn evaluate_roots(
+    db: &mut Database,
+    builtins: &BuiltinTypes,
+    roots: &[SymbolId],
+    entrypoints: &HashSet<SymbolId>,
+    tells_calls_apart: bool,
+) -> Option<Vec<ExposedProgram>> {
+    let mut evaluator = Evaluator::new(db, builtins, tells_calls_apart);
+
+    for &root in roots {
+        evaluator.evaluate_root(root, entrypoints.contains(&root));
     }
 
-    evaluator.exposed_programs()
+    while let Some(call) = evaluator.queue.pop()
+        && !evaluator.has_given_up()
+    {
+        evaluator.run(call);
+    }
+
+    (!evaluator.has_given_up()).then(|| evaluator.exposed_programs())
 }
 
 /// The program that code is in: the function's own if there is one, for a function that uses itself
@@ -115,9 +136,16 @@ const MAX_CALLS: usize = 256;
 /// that each of them makes are different values.
 const MAX_CALLS_WITH_LAMBDAS: usize = 16;
 
-/// How much work is done to tell calls apart, which takes a second or two. Past that, every call of
-/// a function in the same program is evaluated together instead.
-const MAX_STEPS: usize = 5_000_000;
+/// How much work is done to tell calls apart, which takes less than a second. Past that, every call of
+/// a function in the same program is evaluated together instead, and so is each place that the same
+/// function is in what it's given or returns.
+const MAX_STEPS: usize = 20_000_000;
+
+/// How much work it is to look up a call, compared to a node.
+const STEPS_PER_CALL: usize = 32;
+
+/// Like [`MAX_DEPTH`], for what calls that aren't told apart are given and return.
+const MAX_SIMPLE_DEPTH: usize = 8;
 
 /// A function that's a value, along with the reference to it that is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -132,8 +160,9 @@ struct FunctionValue {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Source {
     Function(FunctionValue),
-    /// A function from outside of the program, such as one in the solution.
-    Unknown,
+    /// Something from outside of the program, such as the solution, which can have any functions in
+    /// it that its types allow (see [`Evaluator::unknown_types`]).
+    Unknown(usize),
 }
 
 /// Where something is in a value.
@@ -146,9 +175,10 @@ struct Position {
     variants: Vec<(usize, TypeId)>,
 }
 
-/// The functions that can be in a value, and where they are.
+/// The functions that can be in a value, and where they are. The same contents are shared by the
+/// values that have them.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
-struct Contents(BTreeMap<Source, BTreeSet<Position>>);
+struct Contents(Rc<BTreeMap<Source, BTreeSet<Position>>>);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct CallId(usize);
@@ -193,6 +223,8 @@ struct Call {
 enum Dependency {
     Return(CallId),
     Local(CallId, SymbolId),
+    /// The calls that it was made in.
+    Parents(CallId),
 }
 
 /// Something that depends on how a value is represented.
@@ -214,8 +246,10 @@ struct Evaluator<'a> {
     tells_calls_apart: bool,
     /// How many nodes have been evaluated, and how much was in their values.
     steps: usize,
-    /// The variants of the same enum as each variant.
-    variants: HashMap<TypeId, HashSet<TypeId>>,
+    substituted: HashMap<TypeId, TypeId>,
+    may_contain_function: HashMap<TypeId, bool>,
+    /// The types that each source from outside of the program can have, which have been substituted.
+    unknown_types: IndexSet<Vec<TypeId>>,
     calls: Vec<Call>,
     call_ids: HashMap<CallKey, CallId>,
     /// How many calls of the code are told apart, and the one that the rest are evaluated as.
@@ -233,21 +267,14 @@ struct Evaluator<'a> {
 
 impl<'a> Evaluator<'a> {
     fn new(db: &'a mut Database, builtins: &'a BuiltinTypes, tells_calls_apart: bool) -> Self {
-        let variants = db
-            .enums()
-            .flat_map(|variants| {
-                variants
-                    .iter()
-                    .map(|&variant| (variant, variants.iter().copied().collect()))
-            })
-            .collect();
-
         Self {
             db,
             builtins,
             tells_calls_apart,
             steps: 0,
-            variants,
+            substituted: HashMap::new(),
+            may_contain_function: HashMap::new(),
+            unknown_types: IndexSet::new(),
             calls: Vec::new(),
             call_ids: HashMap::new(),
             call_counts: HashMap::new(),
@@ -260,39 +287,30 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn evaluate_root(&mut self, program: Program, symbol: SymbolId, is_entrypoint: bool) {
-        let mut arguments = self.no_arguments(symbol);
+    fn evaluate_root(&mut self, symbol: SymbolId, is_entrypoint: bool) {
+        let arguments = if is_entrypoint {
+            self.unknown_arguments(symbol)
+        } else {
+            self.no_arguments(symbol)
+        };
 
-        if is_entrypoint {
-            for (index, argument) in arguments.iter_mut().enumerate() {
-                if let Some(ty) = self.parameter_type(symbol, index) {
-                    *argument = self.unknown(ty);
-                }
-            }
-        }
+        let mut programs = vec![None];
 
-        self.call(CallKey {
-            program,
-            code: Code::Symbol(symbol),
-            parents: Vec::new(),
-            arguments,
-        });
-    }
-
-    fn evaluate_roots(&mut self, roots: &[SymbolId], entrypoints: &HashSet<SymbolId>) {
-        for &root in roots {
-            let is_entrypoint = entrypoints.contains(&root);
-            self.evaluate_root(None, root, is_entrypoint);
-
-            if self.db.uses_itself(root) {
-                self.evaluate_root(Some(root), root, is_entrypoint);
-            }
-        }
-
-        while let Some(call) = self.queue.pop()
-            && !self.has_given_up()
+        // What a function without a program that's a value does in its own program is the same as
+        // what it does in others, and only which error it is depends on it
+        if self.db.uses_itself(symbol)
+            && (self.tells_calls_apart || self.db.program_constant(symbol).is_some())
         {
-            self.run(call);
+            programs.push(Some(symbol));
+        }
+
+        for program in programs {
+            self.call(CallKey {
+                program,
+                code: Code::Symbol(symbol),
+                parents: Vec::new(),
+                arguments: arguments.clone(),
+            });
         }
     }
 
@@ -319,18 +337,57 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// The arguments of a call from outside of the program.
+    fn unknown_arguments(&mut self, symbol: SymbolId) -> Vec<Contents> {
+        let mut arguments = self.no_arguments(symbol);
+
+        for (index, argument) in arguments.iter_mut().enumerate() {
+            if let Some(ty) = self.parameter_type(symbol, index) {
+                *argument = self.unknown(ty);
+            }
+        }
+
+        arguments
+    }
+
     /// Something of the type that's from outside of the program, which could have any functions in
     /// it that the type allows.
     fn unknown(&mut self, ty: TypeId) -> Contents {
-        if may_contain_function(self.db.types_mut(), ty) {
-            Contents::new(Source::Unknown, Position::anywhere())
+        let ty = self.substituted(ty);
+        self.unknown_of(vec![ty])
+    }
+
+    /// The same type without any generics to replace, which is only made once, so that the types it
+    /// leads to are the same each time.
+    fn substituted(&mut self, ty: TypeId) -> TypeId {
+        *self
+            .substituted
+            .entry(ty)
+            .or_insert_with(|| substitute(self.db.types_mut(), ty))
+    }
+
+    /// Like [`Self::unknown`], for types that have been substituted.
+    fn unknown_of(&mut self, types: Vec<TypeId>) -> Contents {
+        if types.iter().any(|&ty| self.may_contain_function(ty)) {
+            let (id, _) = self.unknown_types.insert_full(types);
+            Contents::new(Source::Unknown(id), Position::default())
         } else {
             Contents::default()
         }
     }
 
-    /// The call with the key, or the one that it's evaluated as, after evaluating it.
+    fn may_contain_function(&mut self, ty: TypeId) -> bool {
+        *self
+            .may_contain_function
+            .entry(ty)
+            .or_insert_with(|| may_contain_function(self.db.types_mut(), ty))
+    }
+
+    /// The call with the key, or the merged one that it's a part of. It's been evaluated, unless it's
+    /// running already or every call is merged. What it returns can change until the queue is empty.
     fn call(&mut self, key: CallKey) -> CallId {
+        self.steps += STEPS_PER_CALL;
+
         if let Some(&id) = self.call_ids.get(&key) {
             return id;
         }
@@ -363,22 +420,34 @@ impl<'a> Evaluator<'a> {
         let Some(&id) = self.merged_calls.get(&code) else {
             let id = self.add_call(key);
             self.merged_calls.insert(code, id);
-            self.run(id);
+            self.run_merged(id);
             return id;
         };
 
         let merged = &mut self.calls[id.0].key;
-        let mut has_changed = false;
+        let mut has_new_parent = false;
 
         for parent in key.parents {
             if !merged.parents.contains(&parent) {
                 merged.parents.push(parent);
-                has_changed = true;
+                has_new_parent = true;
             }
         }
 
+        let mut has_changed = has_new_parent;
+
         for (merged, argument) in merged.arguments.iter_mut().zip(&key.arguments) {
-            has_changed |= merged.extend(argument);
+            if merged.extend(argument) {
+                has_changed = true;
+
+                if !self.tells_calls_apart {
+                    merged.simplify();
+                }
+            }
+        }
+
+        if has_new_parent {
+            self.notify(Dependency::Parents(id));
         }
 
         if has_changed {
@@ -388,10 +457,20 @@ impl<'a> Evaluator<'a> {
                 }
             }
 
-            self.run(id);
+            self.run_merged(id);
         }
 
         id
+    }
+
+    /// Evaluates a merged call. If every call is merged, that's left for later, since there are
+    /// usually more arguments to come.
+    fn run_merged(&mut self, id: CallId) {
+        if self.tells_calls_apart {
+            self.run(id);
+        } else {
+            self.queue.insert(id);
+        }
     }
 
     fn add_call(&mut self, key: CallKey) -> CallId {
@@ -442,7 +521,8 @@ impl<'a> Evaluator<'a> {
 
                 for (index, argument) in self.calls[id.0].key.arguments.clone().iter().enumerate() {
                     if let Some(ty) = self.parameter_type(symbol, index) {
-                        self.inspect(argument, Inspection::Parameter(ty));
+                        let ty = self.substituted(ty);
+                        self.pass_outside(id, argument, ty);
                     }
                 }
 
@@ -462,7 +542,13 @@ impl<'a> Evaluator<'a> {
     }
 
     fn add_returned(&mut self, id: CallId, contents: &Contents) {
-        if self.calls[id.0].returned.extend(contents) {
+        let returned = &mut self.calls[id.0].returned;
+
+        if returned.extend(contents) {
+            if !self.tells_calls_apart {
+                returned.simplify();
+            }
+
             self.notify(Dependency::Return(id));
         }
     }
@@ -514,6 +600,7 @@ impl<'a> Evaluator<'a> {
 
             let Some(found) = found else {
                 stack.extend(&call.key.parents);
+                self.depend(id, Dependency::Parents(current));
                 continue;
             };
 
@@ -570,7 +657,10 @@ impl<'a> Evaluator<'a> {
                 // field is a constant without a name, which can.
                 Symbol::Constant(constant) => {
                     let program = self.program_of(id).filter(|_| constant.name.is_none());
-                    self.returned_from(id, CallKey::without_arguments(program, symbol))
+                    self.returned_from(
+                        id,
+                        CallKey::without_arguments(program, Code::Symbol(symbol)),
+                    )
                 }
                 Symbol::Binding(_) => {
                     // Not every binding has a statement, such as one that a pattern binds
@@ -600,7 +690,7 @@ impl<'a> Evaluator<'a> {
             }
             // What's only in a debug build is a part of the function's own program there too
             Hir::Block(block) => {
-                for statement in reachable_statements(&block.statements) {
+                for statement in block.reachable_statements() {
                     if let Statement::Let(symbol, _) = statement {
                         self.visit_binding(id, *symbol);
                     }
@@ -614,19 +704,15 @@ impl<'a> Evaluator<'a> {
                     }
                 }
 
-                reachable_body(&block.statements, block.body)
+                block
+                    .reachable_body()
                     .map(|body| self.visit(id, body))
                     .unwrap_or_default()
             }
             Hir::FunctionCall(call) => self.visit_call(id, &call),
             Hir::Const(expr) => self.returned_from(
                 id,
-                CallKey {
-                    program: None,
-                    code: Code::Const(expr.value),
-                    parents: Vec::new(),
-                    arguments: Vec::new(),
-                },
+                CallKey::without_arguments(None, Code::Const(expr.value)),
             ),
             Hir::Guard(guard) => {
                 let contents = self.visit(id, guard.value);
@@ -702,9 +788,35 @@ impl<'a> Evaluator<'a> {
 
     /// The contents of the part of the value that's at the path.
     fn visit_part(&mut self, id: CallId, hir: HirId, value: HirId, path: &[TypePath]) -> Contents {
-        let mut contents = self.visit(id, value).part(path);
+        let value = self.visit(id, value);
+        let mut contents = self.part_of(&value, path);
         let ty = self.db.hir_type(hir);
         self.apply_type(&mut contents, ty);
+        contents
+    }
+
+    /// The contents of the part of a value that's at the path. What's known of something from
+    /// outside of the program is the type of that part of it.
+    fn part_of(&mut self, value: &Contents, path: &[TypePath]) -> Contents {
+        if path.is_empty() {
+            return value.clone();
+        }
+
+        let mut contents = Contents::default();
+
+        for (source, position) in value.iter() {
+            if let Source::Unknown(types) = source
+                && !position.within
+                && let Some(inner) = path.strip_prefix(position.path.as_slice())
+            {
+                let types = self.unknown_types[types].clone();
+                let types = types_at_path(self.db.types(), types, inner);
+                contents.extend(&self.unknown_of(types));
+            } else if let Some(position) = position.part(path) {
+                contents.insert(source, &position);
+            }
+        }
+
         contents
     }
 
@@ -712,8 +824,8 @@ impl<'a> Evaluator<'a> {
     /// it. That's only relied on if it isn't known where the function is, since a cast that isn't
     /// checked can be wrong.
     fn apply_type(&mut self, contents: &mut Contents, ty: Option<TypeId>) {
-        if !contents.is_empty()
-            && ty.is_some_and(|ty| !may_contain_function(self.db.types_mut(), ty))
+        if contents.iter().any(|(_, position)| position.within)
+            && ty.is_some_and(|ty| !self.may_contain_function(ty))
         {
             contents.retain(|position| !position.within);
         }
@@ -746,12 +858,11 @@ impl<'a> Evaluator<'a> {
 
     /// The enum variant that the type is, if it's one.
     fn variant_of(&mut self, ty: TypeId) -> Option<TypeId> {
-        if self.variants.is_empty() {
-            return None;
-        }
-
         let semantic = extract_structs(self.db.types_mut(), ty)?.first()?.semantic;
-        self.variants.contains_key(&semantic).then_some(semantic)
+
+        self.db
+            .enum_of(Declaration::Type(semantic))
+            .map(|_| semantic)
     }
 
     fn visit_call(&mut self, id: CallId, call: &FunctionCall) -> Contents {
@@ -786,8 +897,8 @@ impl<'a> Evaluator<'a> {
                     );
                     returned.extend(&self.returned_from(id, key));
                 }
-                Source::Unknown => {
-                    returned.extend(&self.call_unknown(call, &arguments));
+                Source::Unknown(types) => {
+                    returned.extend(&self.call_unknown(id, types, call, &arguments));
                 }
             }
         }
@@ -795,15 +906,28 @@ impl<'a> Evaluator<'a> {
         returned
     }
 
-    /// Calls a function from outside of the program, which only its type is known of.
-    fn call_unknown(&mut self, call: &FunctionCall, arguments: &[Contents]) -> Contents {
+    /// Calls a function from outside of the program, which only its types are known of.
+    fn call_unknown(
+        &mut self,
+        id: CallId,
+        types: usize,
+        call: &FunctionCall,
+        arguments: &[Contents],
+    ) -> Contents {
+        let types = self.unknown_types[types].clone();
+        let mut functions = function_types(self.db.types(), &types);
+
+        // It's only known what it's called as if it was declared as something else, such as `Any`
+        if functions.is_empty()
+            && let Some(ty) = self.db.hir_type(call.function)
+        {
+            let ty = self.substituted(ty);
+            functions = function_types(self.db.types(), &[ty]);
+        }
+
         let mut returned = Contents::default();
 
-        let Some(ty) = self.db.hir_type(call.function) else {
-            return returned;
-        };
-
-        for function in extract_functions(self.db.types_mut(), ty, false) {
+        for function in functions {
             let parameters: Vec<TypeId> = function.param_types().collect();
 
             for (index, path, contents) in passed_as(
@@ -812,35 +936,66 @@ impl<'a> Evaluator<'a> {
                 parameters.len(),
                 function.nil_terminated,
             ) {
-                self.inspect(
-                    &contents.at(&path),
-                    Inspection::Parameter(parameters[index]),
-                );
+                self.pass_outside(id, &contents.at(&path), parameters[index]);
             }
 
-            returned.extend(&self.unknown(function.ret));
+            returned.extend(&self.unknown_of(vec![function.ret]));
         }
 
         returned
     }
 
+    /// Passes something as the type, which has been substituted, to a function that isn't known. It
+    /// can inspect it, and call the functions in it.
+    fn pass_outside(&mut self, id: CallId, contents: &Contents, ty: TypeId) {
+        let mut stack = vec![(contents.clone(), ty)];
+        let mut visited = HashSet::new();
+
+        while let Some((contents, ty)) = stack.pop() {
+            self.inspect(&contents, Inspection::Parameter(ty));
+
+            for (source, position) in contents.iter() {
+                let Source::Function(value) = source else {
+                    continue;
+                };
+
+                if !visited.insert((value, ty)) {
+                    continue;
+                }
+
+                let key = CallKey {
+                    program: self.program_of_call(value),
+                    code: Code::Symbol(value.function),
+                    parents: value.parent.into_iter().collect(),
+                    arguments: self.unknown_arguments(value.function),
+                };
+                let returned = self.returned_from(id, key);
+
+                if returned.is_empty() || position.within {
+                    continue;
+                }
+
+                // It can inspect what the function returns too, unless the type says that it's a
+                // function
+                let arena = self.db.types();
+                let types = types_at_path(arena, vec![ty], &position.path);
+
+                for function in function_types(arena, &types) {
+                    stack.push((returned.clone(), function.ret));
+                }
+            }
+        }
+    }
+
     /// The calls that the loop is made in: the call that starts it, or if it's the loop calling
     /// itself, the ones that it was already made in.
     fn loop_parents(&self, id: CallId, symbol: SymbolId) -> Vec<CallId> {
-        let mut current = id;
+        let key = &self.calls[id.0].key;
 
-        loop {
-            let key = &self.calls[current.0].key;
-
-            if key.code == Code::Symbol(symbol) {
-                return key.parents.clone();
-            }
-
-            // The loop is in the body of a lambda in it if there's one, whichever call made it
-            match key.parents.first() {
-                Some(&parent) => current = parent,
-                None => return vec![id],
-            }
+        if key.code == Code::Symbol(symbol) {
+            key.parents.clone()
+        } else {
+            vec![id]
         }
     }
 
@@ -925,8 +1080,8 @@ impl<'a> Evaluator<'a> {
     /// Records the functions in the value that aren't the program they're built as, if the
     /// inspection can tell.
     fn inspect(&mut self, contents: &Contents, inspection: Inspection<'_>) {
-        for (source, positions) in &contents.0 {
-            let &Source::Function(value) = source else {
+        for (&source, positions) in contents.0.iter() {
+            let Source::Function(value) = source else {
                 continue;
             };
 
@@ -952,24 +1107,31 @@ impl<'a> Evaluator<'a> {
     }
 
     fn is_inspected(&mut self, position: &Position, inspection: Inspection<'_>) -> bool {
-        let types = self.db.types_mut();
-
         // A value that's one variant of an enum isn't any of the others
-        let variants = &self.variants;
-        let is_other_variant = |depth: usize, ty: TypeId| {
-            position.variants.iter().any(|&(at, variant)| {
-                at == depth && variant != ty && variants[&variant].contains(&ty)
+        let variants: Vec<(usize, TypeId, Vec<TypeId>)> = position
+            .variants
+            .iter()
+            .filter_map(|&(depth, variant)| {
+                let ty = self.db.enum_of(Declaration::Type(variant))?;
+                Some((depth, variant, self.db.enum_variants(ty)?.to_vec()))
             })
+            .collect();
+        let is_other_variant = |depth: usize, ty: TypeId| {
+            variants
+                .iter()
+                .any(|(at, variant, all)| *at == depth && *variant != ty && all.contains(&ty))
         };
+
+        let types = self.db.types_mut();
 
         // A function that could be anywhere in what's at the path is only looked at where the type
         // doesn't say that it's a function, since that would be an error for a guard
         match inspection {
             Inspection::All => true,
-            Inspection::Guard(ty, check) if position.within => {
+            Inspection::Guard(ty, check) => {
+                let ty = ty.filter(|_| position.within);
                 checks_opaque_value(types, ty, &position.path, check)
             }
-            Inspection::Guard(_, check) => is_checked(check, &position.path),
             Inspection::Parameter(ty) if position.within => {
                 contains_opaque_value(types, self.builtins, ty, &position.path, &is_other_variant)
             }
@@ -1013,10 +1175,10 @@ impl<'a> Evaluator<'a> {
     /// Another function that the function uses as a value, and that uses it as a value, which is
     /// why it doesn't have a program constant.
     fn mutual_value(&self, function: SymbolId) -> SymbolId {
-        find_value_references(self.db, function)
+        find_value_references(self.db, [function])
             .into_iter()
             .filter(|&other| {
-                other != function && find_value_references(self.db, other).contains(&function)
+                other != function && find_value_references(self.db, [other]).contains(&function)
             })
             .min()
             .expect("a function without a program constant is in a cycle")
@@ -1024,10 +1186,10 @@ impl<'a> Evaluator<'a> {
 }
 
 impl CallKey {
-    fn without_arguments(program: Program, symbol: SymbolId) -> Self {
+    fn without_arguments(program: Program, code: Code) -> Self {
         Self {
             program,
-            code: Code::Symbol(symbol),
+            code,
             parents: Vec::new(),
             arguments: Vec::new(),
         }
@@ -1079,52 +1241,93 @@ impl Position {
 
 impl Contents {
     fn new(source: Source, position: Position) -> Self {
-        Self(BTreeMap::from([(source, BTreeSet::from([position]))]))
+        Self(Rc::new(BTreeMap::from([(
+            source,
+            BTreeSet::from([position]),
+        )])))
     }
 
     fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    fn iter(&self) -> impl Iterator<Item = (Source, &Position)> {
+        self.0.iter().flat_map(|(&source, positions)| {
+            positions.iter().map(move |position| (source, position))
+        })
+    }
+
+    /// How much there is to go through.
     fn size(&self) -> usize {
-        self.0.values().map(BTreeSet::len).sum()
+        self.iter()
+            .map(|(_, position)| 1 + position.path.len())
+            .sum()
     }
 
     /// Adds everything in the others, and returns whether there was anything new.
     fn extend(&mut self, others: &Self) -> bool {
+        if others.is_empty() || Rc::ptr_eq(&self.0, &others.0) {
+            return false;
+        }
+
+        if self.is_empty() {
+            *self = others.clone();
+            return true;
+        }
+
         let mut has_changed = false;
 
-        for (&source, positions) in &others.0 {
-            for position in positions {
-                has_changed |= self.insert(source, position.clone());
-            }
+        for (source, position) in others.iter() {
+            has_changed |= self.insert(source, position);
         }
 
         has_changed
     }
 
-    fn insert(&mut self, source: Source, position: Position) -> bool {
-        let positions = self.0.entry(source).or_default();
+    fn insert(&mut self, source: Source, position: &Position) -> bool {
         let anywhere = Position::anywhere();
 
-        if positions.contains(&anywhere) || positions.contains(&position) {
-            return false;
-        }
+        let count = match self.0.get(&source) {
+            Some(positions) if positions.contains(&anywhere) || positions.contains(position) => {
+                return false;
+            }
+            Some(positions) => positions.len(),
+            None => 0,
+        };
 
-        if position == anywhere
-            || position.path.len() > MAX_DEPTH
-            || positions.len() >= MAX_POSITIONS
-        {
+        let positions = Rc::make_mut(&mut self.0).entry(source).or_default();
+
+        if *position == anywhere || position.path.len() > MAX_DEPTH || count >= MAX_POSITIONS {
             *positions = BTreeSet::from([anywhere]);
         } else {
-            positions.insert(position);
+            positions.insert(position.clone());
         }
 
         true
     }
 
+    /// Stops telling apart where something is if it's in more than one place, or deep in the value.
+    fn simplify(&mut self) {
+        let is_simple = |positions: &BTreeSet<Position>| {
+            positions.len() == 1
+                && positions
+                    .iter()
+                    .all(|position| position.path.len() <= MAX_SIMPLE_DEPTH)
+        };
+
+        if self.0.values().all(is_simple) {
+            return;
+        }
+
+        for positions in Rc::make_mut(&mut self.0).values_mut() {
+            if !is_simple(positions) {
+                *positions = BTreeSet::from([Position::anywhere()]);
+            }
+        }
+    }
+
     fn retain(&mut self, mut keep: impl FnMut(&Position) -> bool) {
-        self.0.retain(|_, positions| {
+        Rc::make_mut(&mut self.0).retain(|_, positions| {
             positions.retain(&mut keep);
             !positions.is_empty()
         });
@@ -1133,9 +1336,9 @@ impl Contents {
     fn map(&self, mut f: impl FnMut(&Position) -> Option<Position>) -> Self {
         let mut contents = Self::default();
 
-        for (&source, positions) in &self.0 {
-            for position in positions.iter().filter_map(&mut f) {
-                contents.insert(source, position);
+        for (source, position) in self.iter() {
+            if let Some(position) = f(position) {
+                contents.insert(source, &position);
             }
         }
 
@@ -1144,11 +1347,19 @@ impl Contents {
 
     /// The contents of a value that has this one at the path.
     fn at(&self, path: &[TypePath]) -> Self {
+        if path.is_empty() {
+            return self.clone();
+        }
+
         self.map(|position| Some(position.at(path)))
     }
 
     /// The contents of the part of the value that's at the path.
     fn part(&self, path: &[TypePath]) -> Self {
+        if path.is_empty() {
+            return self.clone();
+        }
+
         self.map(|position| position.part(path))
     }
 
@@ -1161,7 +1372,7 @@ impl Contents {
         })
     }
 
-    /// The functions that the value can be, rather than have in it.
+    /// What the value can be, rather than have in it.
     fn called(&self) -> Vec<Source> {
         self.0
             .iter()
@@ -1169,6 +1380,13 @@ impl Contents {
             .map(|(&source, _)| source)
             .collect()
     }
+}
+
+/// The types that what's at the path in a value can have, given the types that the value can have,
+/// which have been substituted.
+fn types_at_path(arena: &Arena<Type>, types: Vec<TypeId>, path: &[TypePath]) -> Vec<TypeId> {
+    path.iter()
+        .fold(types, |types, &step| part_types(arena, &types, step))
 }
 
 /// The index of the parameter that each argument of a call is passed as, and the path to it in the
@@ -1233,20 +1451,4 @@ fn check_at(check: Check, path: &[TypePath]) -> Check {
         TypePath::First => Check::Pair(Box::new(check), Box::new(Check::None)),
         TypePath::Rest => Check::Pair(Box::new(Check::None), Box::new(check)),
     })
-}
-
-/// Whether the check looks at what's at the path in the value.
-fn is_checked(check: &Check, path: &[TypePath]) -> bool {
-    match check {
-        Check::None | Check::Impossible => false,
-        Check::And(checks) | Check::Or(checks) => {
-            checks.iter().any(|check| is_checked(check, path))
-        }
-        Check::IsAtom { .. } | Check::IsPair { .. } | Check::Atom(_) => path.is_empty(),
-        Check::Pair(first, rest) => match path.split_first() {
-            None => true,
-            Some((TypePath::First, path)) => is_checked(first, path),
-            Some((TypePath::Rest, path)) => is_checked(rest, path),
-        },
-    }
 }

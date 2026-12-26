@@ -15,6 +15,7 @@ extern fn hash_unknown(value: Unknown) -> Bytes32 from "./tree_hash.hex";
 // A tree can be any value, so this doesn't say that a function is only called either
 type Tree = Bytes | (Tree, Tree);
 
+#[allow(indistinguishable_union_member)]
 extern fn hash_tree(value: (fn(amount: Int) -> Bytes32) | Tree) -> Bytes32 from "./tree_hash.hex";
 
 // Only one of the variants says that it has a function
