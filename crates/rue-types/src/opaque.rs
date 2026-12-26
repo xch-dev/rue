@@ -4,8 +4,8 @@ use id_arena::Arena;
 
 use crate::{
     BuiltinTypes, Check, Comparison, FunctionType, FxHashSet, Type, TypeId, TypePath, Walk,
-    compare, extract_pairs_substituted, for_each_leaf, resolve_refs, substitute, union_of_parts,
-    walk_leaves,
+    compare, extract_functions_substituted, extract_pairs_substituted, for_each_leaf, resolve_refs,
+    substitute, union_of_parts, walk_leaves,
 };
 
 /// Whether a value of the type can have a function anywhere in it, including where the type
@@ -231,16 +231,29 @@ pub fn part_types(arena: &Arena<Type>, types: &[TypeId], step: TypePath) -> Vec<
     parts
 }
 
-/// The types of the functions that a value can be, given the types that it can have, which have
-/// been substituted.
-pub fn function_types(arena: &Arena<Type>, types: &[TypeId]) -> Vec<FunctionType> {
+/// The types of the functions that a value can be, or have anywhere in it, given the types that the
+/// value can have, which have been substituted.
+pub fn function_types(
+    arena: &Arena<Type>,
+    types: &[TypeId],
+    is_anywhere: bool,
+) -> Vec<FunctionType> {
+    if !is_anywhere {
+        return types
+            .iter()
+            .flat_map(|&ty| extract_functions_substituted(arena, ty))
+            .collect();
+    }
+
     let mut functions = Vec::new();
 
     for &ty in types {
-        for_each_leaf(arena, ty, Walk::Leaves, |_, ty| {
+        walk_parts(arena, ty, |_, ty| {
             if let Type::Function(function) = ty {
                 functions.push(function.clone());
             }
+
+            false
         });
     }
 

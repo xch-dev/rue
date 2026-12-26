@@ -136,9 +136,9 @@ const MAX_CALLS: usize = 256;
 /// that each of them makes are different values.
 const MAX_CALLS_WITH_LAMBDAS: usize = 16;
 
-/// How much work is done to tell calls apart, which takes less than a second. Past that, every call of
-/// a function in the same program is evaluated together instead, and so is each place that the same
-/// function is in what it's given or returns.
+/// How much work is done to tell calls apart, which takes less than a second. Past that, every call
+/// of a function in the same program is evaluated together instead, and so is each place that the
+/// same function is in what it's given or returns.
 const MAX_STEPS: usize = 20_000_000;
 
 /// How much work it is to look up a call, compared to a node.
@@ -248,7 +248,7 @@ struct Evaluator<'a> {
     steps: usize,
     substituted: HashMap<TypeId, TypeId>,
     may_contain_function: HashMap<TypeId, bool>,
-    /// The types that each source from outside of the program can have, which have been substituted.
+    /// The types that each source from outside of the program can have. They've been substituted.
     unknown_types: IndexSet<Vec<TypeId>>,
     calls: Vec<Call>,
     call_ids: HashMap<CallKey, CallId>,
@@ -383,8 +383,9 @@ impl<'a> Evaluator<'a> {
             .or_insert_with(|| may_contain_function(self.db.types_mut(), ty))
     }
 
-    /// The call with the key, or the merged one that it's a part of. It's been evaluated, unless it's
-    /// running already or every call is merged. What it returns can change until the queue is empty.
+    /// The call with the key, or the merged one that it's a part of. It's been evaluated, unless
+    /// it's running already or every call is merged. What it returns can change until the queue is
+    /// empty.
     fn call(&mut self, key: CallKey) -> CallId {
         self.steps += STEPS_PER_CALL;
 
@@ -884,7 +885,7 @@ impl<'a> Evaluator<'a> {
 
         let mut returned = Contents::default();
 
-        for source in self.visit(id, call.function).called() {
+        for (source, is_within) in self.visit(id, call.function).called() {
             match source {
                 Source::Function(value) => {
                     let program = self.program_of_call(value);
@@ -898,7 +899,7 @@ impl<'a> Evaluator<'a> {
                     returned.extend(&self.returned_from(id, key));
                 }
                 Source::Unknown(types) => {
-                    returned.extend(&self.call_unknown(id, types, call, &arguments));
+                    returned.extend(&self.call_unknown(id, types, is_within, call, &arguments));
                 }
             }
         }
@@ -906,23 +907,25 @@ impl<'a> Evaluator<'a> {
         returned
     }
 
-    /// Calls a function from outside of the program, which only its types are known of.
+    /// Calls a function from outside of the program, or one that's somewhere in a value from there,
+    /// which only the types are known of.
     fn call_unknown(
         &mut self,
         id: CallId,
         types: usize,
+        is_within: bool,
         call: &FunctionCall,
         arguments: &[Contents],
     ) -> Contents {
         let types = self.unknown_types[types].clone();
-        let mut functions = function_types(self.db.types(), &types);
+        let mut functions = function_types(self.db.types(), &types, is_within);
 
         // It's only known what it's called as if it was declared as something else, such as `Any`
         if functions.is_empty()
             && let Some(ty) = self.db.hir_type(call.function)
         {
             let ty = self.substituted(ty);
-            functions = function_types(self.db.types(), &[ty]);
+            functions = function_types(self.db.types(), &[ty], false);
         }
 
         let mut returned = Contents::default();
@@ -959,10 +962,6 @@ impl<'a> Evaluator<'a> {
                     continue;
                 };
 
-                if !visited.insert((value, ty)) {
-                    continue;
-                }
-
                 let key = CallKey {
                     program: self.program_of_call(value),
                     code: Code::Symbol(value.function),
@@ -971,17 +970,24 @@ impl<'a> Evaluator<'a> {
                 };
                 let returned = self.returned_from(id, key);
 
-                if returned.is_empty() || position.within {
+                if returned.is_empty() {
                     continue;
                 }
 
                 // It can inspect what the function returns too, unless the type says that it's a
-                // function
+                // function. It can be anything if the type doesn't say what's done with this one.
+                let is_any = self.is_inspected(position, Inspection::Parameter(ty));
                 let arena = self.db.types();
                 let types = types_at_path(arena, vec![ty], &position.path);
+                let return_types = function_types(arena, &types, position.within)
+                    .into_iter()
+                    .map(|function| function.ret)
+                    .chain(is_any.then_some(self.builtins.permissive_any));
 
-                for function in function_types(arena, &types) {
-                    stack.push((returned.clone(), function.ret));
+                for return_type in return_types {
+                    if visited.insert((value, return_type)) {
+                        stack.push((returned.clone(), return_type));
+                    }
                 }
             }
         }
@@ -1372,12 +1378,19 @@ impl Contents {
         })
     }
 
-    /// What the value can be, rather than have in it.
-    fn called(&self) -> Vec<Source> {
+    /// What the value can be, rather than have in it, and whether that's only because it isn't
+    /// known where it is.
+    fn called(&self) -> Vec<(Source, bool)> {
         self.0
             .iter()
-            .filter(|(_, positions)| positions.iter().any(|position| position.path.is_empty()))
-            .map(|(&source, _)| source)
+            .filter_map(|(&source, positions)| {
+                let mut called = positions
+                    .iter()
+                    .filter(|position| position.path.is_empty())
+                    .peekable();
+                called.peek()?;
+                Some((source, called.all(|position| position.within)))
+            })
             .collect()
     }
 }

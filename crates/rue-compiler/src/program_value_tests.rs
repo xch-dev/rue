@@ -518,6 +518,62 @@ fn function_that_exposes_its_own_program_is_an_error() {
             }",
         ),
         (
+            "what a lambda returns to a function in the solution that takes any value",
+            "export fn puzzle(run: fn(value: Any) -> Bytes32) -> Bytes32 { run(fn() => puzzle) }",
+        ),
+        (
+            "what a lambda somewhere in a list returns to a function in the solution",
+            "type Get = fn() -> Any;
+            fn repeat(count: Int, value: Get) -> List<Get> {
+                if count > 0 { [value, ...repeat(count - 1, value)] } else { [] }
+            }
+            export fn puzzle(x: Int, run: fn(callbacks: List<Get>) -> Bytes32) -> Bytes32 {
+                run(repeat(x, fn(): Any => puzzle))
+            }",
+        ),
+        (
+            "what a lambda returns to a function in the solution, for the second place it's in",
+            "type Puzzle = fn(run: Run) -> Bytes32;
+            type Run = fn(callbacks: (fn() -> Puzzle, fn() -> Any)) -> Bytes32;
+            export fn puzzle(run: Run) -> Bytes32 { let f = fn(): Puzzle => puzzle; run((f, f)) }",
+        ),
+        (
+            "what a lambda returns to a function in the solution, for the first place it's in",
+            "type Puzzle = fn(run: Run) -> Bytes32;
+            type Run = fn(callbacks: (fn() -> Any, fn() -> Puzzle)) -> Bytes32;
+            export fn puzzle(run: Run) -> Bytes32 { let f = fn(): Puzzle => puzzle; run((f, f)) }",
+        ),
+        (
+            "a list from a helper that's given to a function in the solution",
+            "fn repeat(count: Int, value: Any) -> List<Any> {
+                if count > 0 { [value, ...repeat(count - 1, value)] } else { [] }
+            }
+            export fn puzzle(x: Int, run: fn(values: Any) -> Bytes32) -> Bytes32 {
+                run(repeat(x, puzzle))
+            }",
+        ),
+        (
+            "a value in the solution that's cast to a function",
+            "export fn puzzle(run: Any) -> Bytes32 {
+                unchecked_cast::<fn(value: Any) -> Bytes32>(run)(puzzle)
+            }",
+        ),
+        (
+            "a function that's somewhere in a value in the solution",
+            "type Hash = fn(value: Any) -> Bytes32;
+            type Run = fn(x: Int, run: Either) -> Bytes32;
+            type Either = (fn(run: Run) -> Bytes32) | (Int, Hash);
+            fn repeat(count: Int, value: Any) -> List<Any> {
+                if count > 0 { [value, ...repeat(count - 1, value)] } else { [] }
+            }
+            export fn puzzle(x: Int, run: Either) -> Bytes32 {
+                let values = repeat(x, run);
+                if values is nil { return hash(nil); }
+                let (_, hash_value) = unchecked_cast::<(Int, Hash)>(values.first);
+                hash_value(puzzle)
+            }",
+        ),
+        (
             "a value that a loop captures",
             "fn each(values: List<Int>, f: Any) -> List<Bytes32> { for v in values { hash((v, f)) } }
             export fn puzzle(x: Int) -> List<Bytes32> { each([x], puzzle) }",
@@ -921,6 +977,21 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
             export fn puzzle(run: fn(puzzle: Puzzle) -> Int) -> Int { run(puzzle) }",
         ),
         (
+            "a function in the solution that says it's given a list of functions",
+            "type Puzzle = fn(x: Int, run: Run) -> Int;
+            type Run = fn(puzzles: List<Puzzle>) -> Int;
+            fn repeat(count: Int, value: Puzzle) -> List<Puzzle> {
+                if count > 0 { [value, ...repeat(count - 1, value)] } else { [] }
+            }
+            export fn puzzle(x: Int, run: Run) -> Int { run(repeat(x, puzzle)) }",
+        ),
+        (
+            "a function in the solution that says what it's given returns a function",
+            "type Puzzle = fn(run: Run) -> Int;
+            type Run = fn(callbacks: (fn() -> Puzzle, fn() -> Puzzle)) -> Int;
+            export fn puzzle(run: Run) -> Int { let f = fn(): Puzzle => puzzle; run((f, f)) }",
+        ),
+        (
             "code that isn't built",
             "export fn puzzle(x: Int) -> Int { debug hash(puzzle); assert x > 0, hash(puzzle); x }",
         ),
@@ -1060,20 +1131,19 @@ export fn puzzle(x: Int) -> List<Bytes32> {
 ";
     assert_eq!(program_value_errors(source), ["puzzle"]);
 
-    // A list builder that's called with many functions, where the last of them is hashed
+    // A list builder that's called with many functions in the same program, where only the list with
+    // the last of them is hashed
     let mut many = "fn repeat(count: Int, value: Any) -> List<Any> {
         if count > 0 { [value, ...repeat(count - 1, value)] } else { [] }
     }
-    fn hash_last(x: Int) -> Bytes32 { hash(repeat(x, last)) }
-    export fn last(x: Int) -> Bytes32 { hash_last(x) }"
+    export fn last(x: Int) -> (List<List<Any>>, Bytes32) { (all(x), hash(repeat(x, last))) }"
         .to_string();
+    let mut calls = String::new();
     for index in 0..300 {
-        writeln!(
-            many,
-            "export fn puzzle{index}(x: Int) -> List<Any> {{ repeat(x, puzzle{index}) }}"
-        )
-        .unwrap();
+        writeln!(many, "fn f{index}(x: Int) -> Int {{ x + {index} }}").unwrap();
+        write!(calls, "repeat(x, f{index}), ").unwrap();
     }
+    writeln!(many, "fn all(x: Int) -> List<List<Any>> {{ [{calls}] }}").unwrap();
     assert_eq!(program_value_errors(&many), ["last"]);
 
     // Lambdas that capture each other in so many ways that none of the calls are told apart
