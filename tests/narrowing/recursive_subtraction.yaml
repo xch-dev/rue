@@ -13,3 +13,17 @@ tests:
   runtime_cost: 44
   byte_cost: 12000
   total_cost: 12044
+- name: never_ends_after_a_never
+  program: ()
+  debug_program: (a (q 2 (i (a 2 ()) (q 2 (i (not (a 2 (q . 1))) () (q 8 (q . "assertion failed at recursive_subtraction.rue:45:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:44:5"))) 1) (c (q 2 (i (not (l 1)) (q 9 1 ()) ()) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: splits_the_other_pairs
+  program: ()
+  debug_program: (a (q 2 (i (= (a 4 (c 6 (c (q . 3) ()))) (q . 3)) (q 2 (i (= (a 4 (c 6 (c (c (q . 4) (q . 5)) ()))) (q . 4)) () (q 8 (q . "assertion failed at recursive_subtraction.rue:155:5"))) 1) (q 8 (q . "assertion failed at recursive_subtraction.rue:154:5"))) 1) (c (c (q 2 (i (not (l (f 3))) (q 5 3) (q 2 2 3)) 1) (q 5 (f 1))) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044

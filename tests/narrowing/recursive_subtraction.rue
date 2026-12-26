@@ -30,3 +30,127 @@ test fn matches_every_value() {
     assert kind((1, nil)) == 1;
     assert kind((2, nil)) == 2;
 }
+
+// There are no values with a `Never` in them, so what's after it isn't split, which would never end
+type R = nil | (1, Int) | (R, S);
+
+type S = 1 | (1, Any) | (S, Int);
+
+fn is_nil(value: nil | 1 | (Never, R)) -> Bool {
+    value is nil | (Int, (R, R))
+}
+
+test fn never_ends_after_a_never() {
+    assert is_nil(nil);
+    assert !is_nil(1);
+}
+
+// It doesn't stop the other pairs from being split either, however long it is
+type A = nil | (Int, A);
+
+type B = 1 | (Int, B);
+
+type Node = (
+    Int,
+    (
+        Int,
+        (
+            Int,
+            (
+                Int,
+                (
+                    Int,
+                    (
+                        Int,
+                        (
+                            Int,
+                            (
+                                Int,
+                                (
+                                    Int,
+                                    (
+                                        Int,
+                                        (
+                                            Int,
+                                            (
+                                                Int,
+                                                (
+                                                    Int,
+                                                    (
+                                                        Int,
+                                                        (
+                                                            Int,
+                                                            (
+                                                                Int,
+                                                                (
+                                                                    Int,
+                                                                    (
+                                                                        Int,
+                                                                        (
+                                                                            Int,
+                                                                            (
+                                                                                Int,
+                                                                                (
+                                                                                    Int,
+                                                                                    (
+                                                                                        Int,
+                                                                                        (
+                                                                                            Int,
+                                                                                            (
+                                                                                                Int,
+                                                                                                (
+                                                                                                    Int,
+                                                                                                    (
+                                                                                                        Int,
+                                                                                                        (
+                                                                                                            Int
+                                                                                                                | (
+                                                                                                                    Node,
+                                                                                                                    Int,
+                                                                                                                ),
+                                                                                                            nil
+                                                                                                                | 1,
+                                                                                                        ),
+                                                                                                    ),
+                                                                                                ),
+                                                                                            ),
+                                                                                        ),
+                                                                                    ),
+                                                                                ),
+                                                                            ),
+                                                                        ),
+                                                                    ),
+                                                                ),
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ),
+);
+
+fn first_value(value: (Never, Node) | (Int | (Int, Int), nil)) -> Int {
+    if value is (Int, A | B) {
+        value.first
+    } else {
+        first_of_pair(value)
+    }
+}
+
+fn first_of_pair(value: (Never, Node) | ((Int, Int), nil)) -> Int {
+    value.first.first
+}
+
+test fn splits_the_other_pairs() {
+    assert first_value((3, nil)) == 3;
+    assert first_value(((4, 5), nil)) == 4;
+}

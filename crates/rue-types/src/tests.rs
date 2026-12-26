@@ -4462,31 +4462,6 @@ mod subtraction {
     }
 
     #[test]
-    fn deep_types_that_are_not_recursive_are_split() {
-        let mut db = Db::new();
-        let (int, nil, bytes32) = (db.builtins.int, db.builtins.nil, db.builtins.bytes32);
-        let [one, two, _] = literals(&mut db);
-
-        // Two structs that are told apart by their first field, each with many others
-        let (mut a, mut b) = (nil, nil);
-        for _ in 0..200 {
-            a = db.pair(bytes32, a);
-            b = db.pair(int, b);
-        }
-        let a = db.pair(one, a);
-        let b = db.pair(two, b);
-
-        // The other struct is removed from inside a pair, however deep they are
-        let either = db.union(&[a, b]);
-        let value = db.pair(either, int);
-        let target = db.pair(a, int);
-        let left = subtract(&mut db.arena, &db.builtins, value, target);
-        let expected = db.pair(b, int);
-        assert_eq!(db.cmp(left, expected), Comparison::Assign);
-        assert_eq!(db.cmp(expected, left), Comparison::Assign);
-    }
-
-    #[test]
     fn long_types_are_split_by_a_recursive_target() {
         let mut db = Db::new();
         let (int, nil) = (db.builtins.int, db.builtins.nil);
@@ -4514,7 +4489,7 @@ mod subtraction {
         db.define(node, inner);
 
         // It's a list of integers unless the last value is the pair. Every level goes back to the
-        // same target, but the types end or repeat on their own.
+        // same target, but from a part of the original type, so it ends or repeats on its own.
         for (ty, pair) in [(row, int_pair), (node, node_pair)] {
             let left = subtract(&mut db.arena, &db.builtins, ty, ints);
             let expected = of(&mut db, pair);
@@ -4526,36 +4501,41 @@ mod subtraction {
     #[test]
     fn long_types_are_split_by_several_recursive_targets() {
         let mut db = Db::new();
-        let (int, nil, bytes32) = (db.builtins.int, db.builtins.nil, db.builtins.bytes32);
+        let (int, nil) = (db.builtins.int, db.builtins.nil);
         let [one, ..] = literals(&mut db);
 
-        // type List<Item> = nil | (Item, List<Item>);
-        let [ints, ones, hashes] = [int, one, bytes32].map(|item| {
+        // type A = nil | (Int, A);
+        // type B = 1 | (Int, B);
+        let [a, b] = [nil, one].map(|end| {
             let list = db.declare_alias("List", &[]);
-            let rest = db.pair(item, list);
-            let inner = db.union(&[nil, rest]);
+            let rest = db.pair(int, list);
+            let inner = db.union(&[end, rest]);
             db.define(list, inner);
             list
         });
+        let target = db.union(&[a, b]);
 
-        // type Node = (Int, (Int, .. (Int | (Node, Int), nil)));
+        let of = |db: &mut Db, depth, last| (0..depth).fold(last, |rest, _| db.pair(int, rest));
+
+        // type Node = (Int, (Int, .. nil | 1 | (Node, Int)));
         let node = db.declare_alias("Node", &[]);
         let node_pair = db.pair(node, int);
-
-        let of = |db: &mut Db, last| {
-            let end = db.pair(last, nil);
-            (0..22).fold(end, |rest, _| db.pair(int, rest))
-        };
-        let last = db.union(&[int, node_pair]);
-        let inner = of(&mut db, last);
+        let last = db.union(&[nil, one, node_pair]);
+        let inner = of(&mut db, 24, last);
         db.define(node, inner);
 
-        // Subtracting the first list makes each level a new type, and the second one goes through
-        // all of those
-        for targets in [[ints, hashes], [hashes, ints], [ones, ints]] {
-            let target = db.union(&targets);
-            let left = subtract(&mut db.arena, &db.builtins, node, target);
-            let expected = of(&mut db, node_pair);
+        // type Row = (Int, (Int, .. nil | 1 | ((Int, Int), Int)));
+        let int_pair = db.pair(int, int);
+        let row_pair = db.pair(int_pair, int);
+        let last = db.union(&[nil, one, row_pair]);
+        let row = of(&mut db, 100, last);
+
+        // Subtracting the first list removes the first end, which makes each level a new type. The
+        // second one then goes through all of those, down to the other end. If the type is recursive,
+        // that's as deep as a check can go, and otherwise it can be any depth.
+        for (ty, depth, pair) in [(node, 24, node_pair), (row, 100, row_pair)] {
+            let left = subtract(&mut db.arena, &db.builtins, ty, target);
+            let expected = of(&mut db, depth, pair);
             assert_eq!(db.cmp(left, expected), Comparison::Assign);
             assert_eq!(db.cmp(expected, left), Comparison::Assign);
         }
