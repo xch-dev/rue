@@ -177,14 +177,13 @@
 //! function calls, list literals (built from the end like cons cells, with `first`/`rest`
 //! fields recorded), struct and pair construction, and binary operators, so a bound value on
 //! one path doesn't silence an unbound one on another. Alternatives are combined as a cross
-//! product at construction sites and joined (fields included) at `if` joins, capped with
-//! deduplication and a fail-closed fallback to one alternative per taint entry. They are not
-//! tracked through: field projections on a value returned by a helper with an early return
-//! (the fields aren't joined across return paths); opaque calls (a solution-chosen callee's
-//! result is split into one alternative per taint entry); loops over non-literal lists; ids
-//! chosen by an `if` or early return (judged as a whole); recursion (only the first iteration
-//! is checked); struct updates; and variadic parameters. Each of these can silence a finding
-//! that the merged-taint rule would report.
+//! product at construction sites and joined (fields included) at `if` joins and block exits,
+//! capped with deduplication and a fail-closed fallback to one alternative per taint entry.
+//! Unresolved reads split the taint into one alternative per entry, so a pinned sibling
+//! doesn't hide an unbound value. They are not tracked through: recursion (only the first
+//! iteration is checked); ids read back out of a struct or list field (judged as a whole);
+//! and loops over non-literal lists. Each of these can silence a finding that the
+//! merged-taint rule would report.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -4140,6 +4139,58 @@ struct Part {
     alternatives: Vec<Alternative>,
 }
 
+/// A node that's a value on one path, the environment it's written in, and whether it's what's
+/// hashed into the value rather than the value itself.
+type HashedPath = (HirId, Vec<Rc<Frame>>, bool);
+
+impl Part {
+    /// Adds what the part is on another path.
+    fn add_path(&mut self, taint: Taint, curried: bool, alternatives: Vec<Alternative>) {
+        if alternatives.is_empty() && !taint.is_empty() {
+            self.alternatives.push(Alternative {
+                taint: taint.clone(),
+                curried,
+            });
+        } else {
+            self.alternatives.extend(alternatives);
+        }
+        self.taint.extend(taint);
+        self.curried |= curried;
+    }
+}
+
+/// Whether the function is the standard library's `tree_hash`, not one that shadows it.
+fn is_std_tree_hash(db: &Database, function: &FunctionSymbol) -> bool {
+    function
+        .name
+        .as_ref()
+        .is_some_and(|name| name.text() == "tree_hash")
+        && db
+            .hir_srcloc(function.body)
+            .is_some_and(|srcloc| matches!(srcloc.source.kind, SourceKind::Std(_)))
+}
+
+/// The values of every `return` statement in the block or `if`.
+fn returned_values(db: &Database, hir: HirId, values: &mut Vec<HirId>) {
+    match db.hir(hir) {
+        Hir::Block(block) => {
+            for statement in block.reachable_statements() {
+                match statement {
+                    Statement::Return(value, _) => values.push(*value),
+                    Statement::If(statement) => returned_values(db, statement.then, values),
+                    Statement::Control(statement) => returned_values(db, statement.hir, values),
+                    _ => {}
+                }
+            }
+        }
+        Hir::If(_, then, else_, _) => {
+            returned_values(db, *then, values);
+            returned_values(db, *else_, values);
+        }
+        _ => {}
+    }
+}
+
 /// A field of a struct initializer in output position, whatever its value: if the struct turns
 /// out to be an assertion about another spend, this is what it asserts. Classified once the walk
 /// is done, like the candidates.
@@ -4415,20 +4466,124 @@ impl Walker<'_> {
     fn preimage_parts(&mut self, hir: HirId, env: &Env) -> Option<[Part; 2]> {
         // A deeper depth than CALLEE_DEPTH: the preimage may be built through several helpers.
         const PREIMAGE_DEPTH: usize = 32;
-        let (operand, operand_env) = self.hashed_operand(hir, env, PREIMAGE_DEPTH)?;
-        let mut leaves = Vec::new();
-        self.concat_leaves(operand, &operand_env, PREIMAGE_DEPTH, &mut leaves);
+        let mut steps = PREIMAGE_STEPS;
+        let ids = self.paths_of(hir, env, PREIMAGE_DEPTH, true, &mut steps)?;
+        if !ids.iter().any(|(_, _, hashed)| *hashed) {
+            return None;
+        }
         let mut parts = [Part::default(), Part::default()];
-        for (index, (leaf, leaf_env)) in leaves.into_iter().enumerate() {
-            let value = self.value_of(leaf, &leaf_env, FIELDS_DEPTH);
-            let part = &mut parts[usize::from(index > 0)];
-            part.taint.extend(value.taint);
-            part.curried |= value.curried;
-            // The leaves of a concatenation are all in it, so an anchor in one binds the others
-            // on the same path: every combination of their paths.
-            part.alternatives = combine(std::mem::take(&mut part.alternatives), value.alternatives);
+        for (id, id_env, hashed) in ids {
+            if !hashed {
+                // On this path it's not a visible hash, so it's judged as a whole
+                let value = self.value_of(id, &id_env, FIELDS_DEPTH);
+                parts[0].add_path(value.taint, value.curried, value.alternatives);
+                continue;
+            }
+            for (operand, operand_env, _) in
+                self.paths_of(id, &id_env, PREIMAGE_DEPTH, false, &mut steps)?
+            {
+                let mut leaves = Vec::new();
+                self.concat_leaves(operand, &operand_env, PREIMAGE_DEPTH, &mut leaves);
+                let mut path = [Part::default(), Part::default()];
+                for (index, (leaf, leaf_env)) in leaves.into_iter().enumerate() {
+                    let value = self.value_of(leaf, &leaf_env, FIELDS_DEPTH);
+                    let part = &mut path[usize::from(index > 0)];
+                    part.taint.extend(value.taint);
+                    part.curried |= value.curried;
+                    // The leaves of a concatenation are all in it, so an anchor in one binds the
+                    // others on the same path: every combination of their paths.
+                    part.alternatives =
+                        combine(std::mem::take(&mut part.alternatives), value.alternatives);
+                }
+                for (part, path) in parts.iter_mut().zip(path) {
+                    part.add_path(path.taint, path.curried, path.alternatives);
+                }
+            }
+        }
+        for part in &mut parts {
+            cap_alternatives(&mut part.alternatives);
         }
         Some(parts)
+    }
+
+    /// The nodes that a node has the value of one of, depending on the path, and the environments
+    /// they're written in: what's hashed if it's a `sha256` and `hash` is set, along with whether
+    /// it is, and otherwise the concatenation, or what can't be looked through. `None` if there
+    /// are too many of them.
+    fn paths_of(
+        &mut self,
+        hir: HirId,
+        env: &Env,
+        depth: usize,
+        hash: bool,
+        steps: &mut usize,
+    ) -> Option<Vec<HashedPath>> {
+        let mut paths = Vec::new();
+        let mut seen = HashSet::new();
+        let mut stack = vec![(hir, env.to_vec(), depth)];
+        while let Some((hir, env, depth)) = stack.pop() {
+            // Paths that lead to the same node have the same value
+            if !seen.insert((hir, env.last().map(|frame| frame.id))) {
+                continue;
+            }
+            *steps = steps.checked_sub(1)?;
+            match self.db.hir(hir) {
+                Hir::Unary(UnaryOp::Sha256 | UnaryOp::Sha256Inline, child) if hash => {
+                    paths.push((*child, env, true));
+                    continue;
+                }
+                Hir::Binary(BinaryOp::Concat, ..) if !hash => {
+                    paths.push((hir, env, false));
+                    continue;
+                }
+                _ => {}
+            }
+            if depth == 0 {
+                paths.push((hir, env, false));
+                continue;
+            }
+            if let Some((next, next_env)) = self.same_value(hir, &env) {
+                stack.push((next, next_env, depth - 1));
+                continue;
+            }
+            match self.db.hir(hir).clone() {
+                Hir::If(_, then, else_, _) => {
+                    stack.push((else_, env.clone(), depth - 1));
+                    stack.push((then, env, depth - 1));
+                }
+                Hir::Block(block) => {
+                    let mut exits = Vec::new();
+                    returned_values(self.db, hir, &mut exits);
+                    exits.extend(block.reachable_body());
+                    for exit in exits.into_iter().rev() {
+                        stack.push((exit, env.clone(), depth - 1));
+                    }
+                }
+                Hir::FunctionCall(call) => {
+                    let callee = self.visible_callee(call.function, &env, CALLEE_DEPTH);
+                    match callee {
+                        Some((_, function, _)) if is_unchecked_cast(self.db, &function) => {
+                            match call.args.as_slice() {
+                                &[arg] => stack.push((arg, env, depth - 1)),
+                                _ => paths.push((hir, env, false)),
+                            }
+                        }
+                        // The standard library's `tree_hash` isn't a hash of a concatenation
+                        Some((symbol, function, mut callee_env))
+                            if !self.visiting.contains(&symbol)
+                                && !is_std_tree_hash(self.db, &function) =>
+                        {
+                            callee_env
+                                .push(self.value_frame(hir, symbol, &function, &call.args, &env));
+                            stack.push((function.body, callee_env, depth - 1));
+                        }
+                        _ => paths.push((hir, env, false)),
+                    }
+                }
+                _ => paths.push((hir, env, false)),
+            }
+        }
+        Some(paths)
     }
 
     /// The node that a node has the value of, and the environment it's written in.
@@ -4478,40 +4633,6 @@ impl Walker<'_> {
             }
             _ => None,
         }
-    }
-
-    /// What a value is the `sha256` of.
-    fn hashed_operand(
-        &mut self,
-        hir: HirId,
-        env: &Env,
-        depth: usize,
-    ) -> Option<(HirId, Vec<Rc<Frame>>)> {
-        if depth == 0 {
-            return None;
-        }
-        if let Hir::Unary(UnaryOp::Sha256 | UnaryOp::Sha256Inline, child) = self.db.hir(hir) {
-            return Some((*child, env.to_vec()));
-        }
-        if let Hir::FunctionCall(call) = self.db.hir(hir) {
-            let (symbol, function, mut callee_env) =
-                self.visible_callee(call.function, env, CALLEE_DEPTH)?;
-            if is_unchecked_cast(self.db, &function) {
-                // An unchecked_cast doesn't change the value: look through to its argument.
-                let &[arg] = call.args.as_slice() else {
-                    return None;
-                };
-                return self.hashed_operand(arg, env, depth - 1);
-            }
-            if self.visiting.contains(&symbol) {
-                return None;
-            }
-            let frame = self.value_frame(hir, symbol, &function, &call.args, env);
-            callee_env.push(frame);
-            return self.hashed_operand(function.body, &callee_env, depth - 1);
-        }
-        let (next, next_env) = self.same_value(hir, env)?;
-        self.hashed_operand(next, &next_env, depth - 1)
     }
 
     /// The values that are concatenated into a value, in order. One that isn't a concatenation
@@ -4627,6 +4748,11 @@ impl Walker<'_> {
         if value.alternatives.is_empty() {
             value.set_single_alternative();
         }
+        // Literals that are nested through bindings share their parts, but their values don't.
+        // Without its fields, a projection is one of everything that the value holds.
+        if value.exceeds(FIELD_NODE_CAP) {
+            value.fields.clear();
+        }
         let cut = std::mem::replace(&mut self.cut_loops, outer_cut);
         self.cut_loops.extend(&cut);
         // The size of the taint sets is work too: a chain that doubles its entries each call
@@ -4739,6 +4865,7 @@ impl Walker<'_> {
         value.vouched = base.vouched;
         value.pure = precise;
         value.view = base.view;
+        value.split_projection();
     }
 
     /// Reads a value as the type that `unchecked_cast` gives it. It's the same value, but its fields
@@ -4840,6 +4967,7 @@ impl Walker<'_> {
                     value.curried = base.curried && (base.taint.is_empty() || base.vouched);
                     value.vouched = base.vouched;
                     value.pure = precise && structural;
+                    value.split_projection();
                 }
             }
             Hir::Struct(initializer) => {
@@ -4911,9 +5039,14 @@ impl Walker<'_> {
             // The branches' values derive from the solution, but which branch is taken depends
             // on the condition, so the derivation isn't structural (see the module docs).
             Hir::If(_, then, else_, _) => {
-                let then_value = self.value_of(*then, env, depth.saturating_sub(1));
-                let else_value = self.value_of(*else_, env, depth.saturating_sub(1));
-                value = Value::join(vec![then_value, else_value]);
+                // A branch that raises has no value
+                let mut branches = Vec::new();
+                for branch in [*then, *else_] {
+                    if !always_raises(self.db, branch, EXIT_DEPTH) {
+                        branches.push(self.value_of(branch, env, depth.saturating_sub(1)));
+                    }
+                }
+                value = Value::join(branches);
             }
             Hir::Block(block) => {
                 value = self.block_value(block, env, depth);
@@ -4985,6 +5118,7 @@ impl Walker<'_> {
                             value.unknown = true;
                         }
                         if function.kind == FunctionKind::Loop {
+                            value.repeats = true;
                             self.cut_loops.insert(symbol);
                             value
                                 .taint
@@ -5003,6 +5137,10 @@ impl Walker<'_> {
                         value.taint.extend(derived(arg_value.taint));
                         value.unknown |= arg_value.unknown;
                         value.curried |= arg_value.curried;
+                        value.alternatives = combine(
+                            std::mem::take(&mut value.alternatives),
+                            arg_value.alternatives,
+                        );
                     }
                 } else {
                     // Any other callee — a function-typed parameter, an `if` result — is opaque:
@@ -5149,43 +5287,19 @@ impl Walker<'_> {
     /// statements and its final body. Returns inside conditionals are conditional exits, so
     /// their flows are non-structural: which exit is taken depends on the condition.
     fn block_value(&mut self, block: &Block, env: &Env, depth: usize) -> Value {
-        // A block that nothing leaves early has the value of its body, fields included.
-        let leaves = block.reachable_statements().iter().any(|statement| {
-            matches!(
-                statement,
-                Statement::Return(..) | Statement::If(..) | Statement::Control(..)
-            )
-        });
-        if !leaves && let Some(body) = block.reachable_body() {
-            return self.value_of(body, env, depth);
-        }
-        let mut value = Value::default();
+        let mut exits = Vec::new();
         // Whether an earlier statement can return from the function: then the final body is
         // only the result on the paths that didn't return, so its flows are conditional too.
         let mut may_return = false;
         for statement in block.reachable_statements() {
             match statement {
-                Statement::Return(hir, _) => {
-                    let returned = self.value_of(*hir, env, depth);
-                    value.curried = joined(&value, &returned);
-                    value.taint.extend(returned.taint.iter().cloned());
-                    value.unknown |= returned.unknown;
-                    value.alternatives.extend(returned.alternatives);
-                }
+                Statement::Return(hir, _) => exits.push(self.value_of(*hir, env, depth)),
                 Statement::If(statement) => {
-                    let exits = self.exits_of(statement.then, env, depth);
-                    value.curried = joined(&value, &exits);
-                    value.taint.extend(derived(exits.taint));
-                    value.unknown |= exits.unknown;
-                    value.alternatives.extend(exits.alternatives);
+                    self.exits_of(statement.then, env, depth, &mut exits);
                     may_return |= control_may_return(self.db, statement.then);
                 }
                 Statement::Control(statement) => {
-                    let exits = self.exits_of(statement.hir, env, depth);
-                    value.curried = joined(&value, &exits);
-                    value.taint.extend(derived(exits.taint));
-                    value.unknown |= exits.unknown;
-                    value.alternatives.extend(exits.alternatives);
+                    self.exits_of(statement.hir, env, depth, &mut exits);
                     may_return |= statement.may_return;
                 }
                 _ => {}
@@ -5193,65 +5307,41 @@ impl Walker<'_> {
         }
         if let Some(body) = block.reachable_body() {
             let body_value = self.value_of(body, env, depth);
-            value.curried = joined(&value, &body_value);
-            if may_return {
-                value.taint.extend(derived(body_value.taint));
-            } else {
-                value.taint.extend(body_value.taint.iter().cloned());
+            if !may_return && exits.is_empty() {
+                return body_value;
             }
-            value.unknown |= body_value.unknown;
-            value.alternatives.extend(body_value.alternatives);
+            exits.push(body_value);
         }
-        value.cap_alternatives();
-        value
+        Value::join(exits)
     }
 
-    /// The flows of every `return` reachable inside the node, looking through nested blocks and
-    /// `if` chains. All of them are conditional exits, so the caller marks them non-structural.
-    fn exits_of(&mut self, hir: HirId, env: &Env, depth: usize) -> Value {
-        let mut value = Value::default();
+    /// The values of every `return` reachable inside the node, looking through nested blocks and
+    /// `if` chains. All of them are conditional exits, so they're joined by the caller.
+    fn exits_of(&mut self, hir: HirId, env: &Env, depth: usize, exits: &mut Vec<Value>) {
         match self.db.hir(hir) {
             Hir::Block(block) => {
                 for statement in block.reachable_statements() {
                     match statement {
                         Statement::Return(hir, _) => {
-                            let returned = self.value_of(*hir, env, depth.saturating_sub(1));
-                            value.curried = joined(&value, &returned);
-                            value.taint.extend(returned.taint.iter().cloned());
-                            value.unknown |= returned.unknown;
-                            value.alternatives.extend(returned.alternatives);
+                            exits.push(self.value_of(*hir, env, depth.saturating_sub(1)));
                         }
                         Statement::If(statement) => {
-                            let exits = self.exits_of(statement.then, env, depth.saturating_sub(1));
-                            value.curried = joined(&value, &exits);
-                            value.taint.extend(exits.taint.iter().cloned());
-                            value.unknown |= exits.unknown;
-                            value.alternatives.extend(exits.alternatives);
+                            self.exits_of(statement.then, env, depth.saturating_sub(1), exits);
                         }
                         Statement::Control(statement) => {
-                            let exits = self.exits_of(statement.hir, env, depth.saturating_sub(1));
-                            value.curried = joined(&value, &exits);
-                            value.taint.extend(exits.taint.iter().cloned());
-                            value.unknown |= exits.unknown;
-                            value.alternatives.extend(exits.alternatives);
+                            self.exits_of(statement.hir, env, depth.saturating_sub(1), exits);
                         }
                         _ => {}
                     }
                 }
             }
             Hir::If(_, then, else_, _) => {
-                for branch in [then, else_] {
-                    let exits = self.exits_of(*branch, env, depth.saturating_sub(1));
-                    value.curried = joined(&value, &exits);
-                    value.taint.extend(exits.taint.iter().cloned());
-                    value.unknown |= exits.unknown;
-                    value.alternatives.extend(exits.alternatives);
+                for branch in [*then, *else_] {
+                    self.exits_of(branch, env, depth.saturating_sub(1), exits);
                 }
             }
             _ => {}
         }
-        value.cap_alternatives();
-        value
     }
 
     /// Walks the structure of the output conditions, recording the taint of every struct field
@@ -7726,6 +7816,12 @@ impl Walker<'_> {
                 Self::tag_loop_root(value, callee);
                 // Every item is read as the first one, in its own iteration
                 let items = value.items();
+                if items.len() > 2
+                    && let Some(rest) = value.fields.get_mut("rest")
+                {
+                    let later = Value::join(items[1..].to_vec());
+                    rest.fields = HashMap::from([("first".to_string(), later)]);
+                }
                 if items.len() > 1
                     && let Some(first) = value.fields.get_mut("first")
                 {
@@ -8126,6 +8222,9 @@ struct Value {
     /// conditionals clear it: their results can't be named by a field path, so projecting
     /// from them is non-structural.
     pure: bool,
+    /// Whether the value is the result of a loop for the rest of its list, whose items are built
+    /// the same way as the first one.
+    repeats: bool,
     /// The layout that the value is read as, if it's not the one that it was given: a field that's
     /// read from it is only the same one as another that's read as the same layout.
     view: Option<u64>,
@@ -8135,6 +8234,12 @@ struct Value {
 /// closed: the merged alternative holds all the taint, so nothing is missed, but a bound value
 /// on one path can silence an unbound one on another — documented as a limit).
 const ALTERNATIVES_CAP: usize = 64;
+
+/// The cap on how many values the resolved fields of a value can hold.
+const FIELD_NODE_CAP: usize = 1024;
+
+/// The cap on how many nodes are looked at to find the paths of an announcement id.
+const PREIMAGE_STEPS: usize = 512;
 
 impl Value {
     /// The alternatives of a value that isn't one of several depending on the path: a single
@@ -8150,6 +8255,41 @@ impl Value {
     /// one of several depending on the path.
     fn set_single_alternative(&mut self) {
         self.alternatives = self.single_alternative();
+    }
+
+    /// What's read from a value whose parts aren't told apart is any one of them, so what binds
+    /// one of them doesn't bind the others: one alternative per entry.
+    fn split_projection(&mut self) {
+        if !self.curried {
+            self.alternatives = split_entries(self.single_alternative());
+        }
+    }
+
+    /// Whether the value, its fields included, holds more than `limit` values.
+    fn exceeds(&self, limit: usize) -> bool {
+        let mut count = 0;
+        let mut stack = vec![self];
+        while let Some(value) = stack.pop() {
+            count += 1;
+            if count > limit {
+                return true;
+            }
+            stack.extend(value.fields.values());
+        }
+        false
+    }
+
+    /// What a field of the value is, if it isn't resolved but the value has no solution data.
+    fn clean_field(&self) -> Option<Value> {
+        (self.taint.is_empty() && !self.unknown).then(|| {
+            let mut field = Value {
+                curried: self.curried,
+                vouched: self.vouched,
+                ..Value::default()
+            };
+            field.set_single_alternative();
+            field
+        })
     }
 
     /// Drop duplicates, and past the cap fall back to one alternative per entry of the paths
@@ -8168,19 +8308,26 @@ impl Value {
         joined_value.taint = derived(joined_value.taint);
         joined_value.pure = false;
         for mut value in values {
+            let (clean, other_clean) = (joined_value.clean_field(), value.clean_field());
             joined_value.curried = joined(&joined_value, &value);
             joined_value.vouched &= value.vouched;
             joined_value.unknown |= value.unknown;
             joined_value.taint.extend(derived(value.taint));
             joined_value.alternatives.extend(value.alternatives);
             joined_value.cap_alternatives();
-            joined_value.fields = std::mem::take(&mut joined_value.fields)
-                .into_iter()
-                .filter_map(|(name, field)| {
-                    let other = value.fields.remove(&name)?;
-                    Some((name, Value::join(vec![field, other])))
-                })
-                .collect();
+            // A value without solution data, such as nil, has none in its fields either
+            let mut fields = HashMap::new();
+            for (name, field) in std::mem::take(&mut joined_value.fields) {
+                if let Some(other) = value.fields.remove(&name).or_else(|| other_clean.clone()) {
+                    fields.insert(name, Value::join(vec![field, other]));
+                }
+            }
+            for (name, field) in std::mem::take(&mut value.fields) {
+                if let Some(clean) = &clean {
+                    fields.insert(name, Value::join(vec![clean.clone(), field]));
+                }
+            }
+            joined_value.fields = fields;
             if joined_value.view != value.view {
                 joined_value.view = None;
                 joined_value.fields.clear();
@@ -8206,7 +8353,12 @@ impl Value {
                 unknown: list.unknown,
                 ..Value::default()
             };
-            rest.alternatives = split_entries(vec![rest.single_alternative().remove(0)]);
+            // What a loop builds from the later items is bound by what it builds each from
+            rest.alternatives = if list.repeats && !items.is_empty() {
+                rest.single_alternative()
+            } else {
+                split_entries(rest.single_alternative())
+            };
             items.push(rest);
         }
         items

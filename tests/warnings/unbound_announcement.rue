@@ -249,8 +249,9 @@ export fn solution_maker(
     ]
 }
 
-// Not reported (a known limit): an id that an `if` chooses isn't written as one hash, so it's
-// judged as a whole, and the curried announcer covers the message too.
+// Reported (message): an id that an `if` chooses is now split per path — the
+// curried announcer binds the announcer on both paths, but the message
+// (first vs second) is solution data on each path.
 export fn chosen_by_if(
     #[curried] puzzle_hash: Bytes32,
     first: Bytes32,
