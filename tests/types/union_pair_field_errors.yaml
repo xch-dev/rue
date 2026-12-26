@@ -73,3 +73,10 @@ diagnostics:
     note: `Cell<Int>` is in the union here at union_pair_field_errors.rue:142:67
 - Unknown field `second` on type `Cell<Int> | Cell<Bytes32>` at union_pair_field_errors.rue:143:11
 - Unknown field `x` on type `Point | Cell<Int>` at union_pair_field_errors.rue:143:26
+- Unused struct `Split` at union_pair_field_errors.rue:146:8
+- Unused function `same_struct_without_the_field` at union_pair_field_errors.rue:153:4
+- "Unknown field `first` on type `Split { amount: Int, ...memo: Int | (Int, Int) } | Split { amount: Int | (Int, Int), ...memo: Int }` at union_pair_field_errors.rue:155:22"
+- Unused function `narrowed_by_part` at union_pair_field_errors.rue:163:4
+- |-
+  Unknown field `first` on type `(Int, Int) | Point` at union_pair_field_errors.rue:165:27
+    note: This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to

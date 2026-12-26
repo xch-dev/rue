@@ -142,3 +142,28 @@ fn optional(cell: Cell<Int> | nil) -> Int {
 fn no_such_field(value: Cell<Int> | Cell<Bytes32>, point: Point | Cell<Int>) -> Int {
     value.second + point.x
 }
+
+struct Split {
+    amount: Int | (Int, Int),
+    ...memo: Int | (Int, Int),
+}
+
+// These are both narrowed copies of the same struct, which can't be narrowed to another one, so
+// that isn't suggested
+fn same_struct_without_the_field(value: Split) -> Int {
+    if value is (Int, Any) | (Any, Int) {
+        return value.first;
+    }
+
+    0
+}
+
+// Checking one part of a pair doesn't narrow the others, so the rest could still be either type. A
+// guard on the whole pair does (see `whole_pair` in `union_pair_fields.rue`).
+fn narrowed_by_part(value: (0, (Int, Int)) | (1, Point)) -> Int {
+    if value.first is 0 {
+        return value.rest.first;
+    }
+
+    0
+}
