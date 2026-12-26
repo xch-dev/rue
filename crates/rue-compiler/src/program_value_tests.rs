@@ -1280,6 +1280,24 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
             export fn main(x: Int) -> Int { run_all(push(x, [(main, x)])) }",
         ),
         (
+            "a list in reverse, next to another list that's hashed in reverse",
+            "type Run = fn(x: Int, xs: List<Int>) -> Int;
+            struct Job { run: Run, count: Int, data: Any }
+            fn other(x: Int, xs: List<Int>) -> Int { x }
+            fn reverse<T>(items: List<T>, reversed: List<T>) -> List<T> {
+                if items is nil { reversed } else { reverse(items.rest, [items.first, ...reversed]) }
+            }
+            fn run_all(jobs: List<Job>) -> Int {
+                if jobs is nil { return 0; }
+                jobs.first.run(1, []) + hash(jobs.first.data).length + run_all(jobs.rest)
+            }
+            export fn main(x: Int, xs: List<Int>) -> Int {
+                let jobs = for y in xs { Job { run: other, count: y, data: y } };
+                let all: List<Job> = [Job { run: main, count: x, data: x }, ...jobs];
+                run_all(reverse(all, [])) + hash(reverse(xs, [])).length
+            }",
+        ),
+        (
             "code that isn't built",
             "export fn puzzle(x: Int) -> Int { debug hash(puzzle); assert x > 0, hash(puzzle); x }",
         ),
