@@ -173,14 +173,13 @@
 //! signature is reported; a recursion that swaps the announcer is caught only by
 //! `malleable_condition`.
 //!
-//! Path-separated alternatives are tracked through `if` expressions, block exits and visible
-//! function calls, so a bound value on one path doesn't silence an unbound one on another.
-//! They are not tracked through: field projections on a value that's one of several (the
-//! fields aren't kept per alternative); list element access (a list's items aren't recorded
-//! as `first`/`rest` fields); opaque calls (a solution-chosen callee's result is judged from
-//! its merged taint); loops (a loop's items are judged from the merged taint); and `unchecked_cast`
-//! around the preimage or the id (the cast isn't looked through when splitting the hash).
-//! Each of these can silence a finding that the merged-taint rule would report.
+//! Path-separated alternatives are tracked through `if` expressions, block exits, visible
+//! function calls and list literals (whose `first`/`rest` fields are recorded), so a bound
+//! value on one path doesn't silence an unbound one on another. They are not tracked through:
+//! field projections on a value that's one of several depending on the path (the fields aren't
+//! kept per alternative); opaque calls (a solution-chosen callee's result is judged from its
+//! merged taint); and loops (a loop's items are judged from the merged taint). Each of these
+//! can silence a finding that the merged-taint rule would report.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -4741,7 +4740,9 @@ impl Walker<'_> {
         value.unknown = base.unknown;
         // A field only inherits the base's curried flag when the base carries no solution data
         // at all: a curried sibling must not vouch for an unrelated solution-chosen field.
-        value.curried = base.curried && base.taint.is_empty();
+        // A curried callee does vouch for its result (accepted limit 6), through `vouched`.
+        value.curried = base.curried && (base.taint.is_empty() || base.vouched);
+        value.vouched = base.vouched;
         value.pure = precise;
         value.view = base.view;
     }
@@ -4840,8 +4841,10 @@ impl Walker<'_> {
                     }
                     value.unknown = base.unknown;
                     // A field only inherits the base's curried flag when the base carries no
-                    // solution data at all (see `project`).
-                    value.curried = base.curried && base.taint.is_empty();
+                    // solution data at all, or the base is vouched for by a curried callee
+                    // (see `project`).
+                    value.curried = base.curried && (base.taint.is_empty() || base.vouched);
+                    value.vouched = base.vouched;
                     value.pure = precise && structural;
                 }
             }
@@ -4880,6 +4883,30 @@ impl Walker<'_> {
                     value.taint.extend(item_value.taint.iter().cloned());
                     value.unknown |= item_value.unknown;
                     value.curried |= item_value.curried;
+                }
+                // Record `first`/`rest` fields like `Hir::Pair` does, so a field access on a
+                // list literal resolves to the item's own value instead of the merged taint.
+                // The rest is built recursively, capped to avoid unbounded depth on long
+                // lists; past the cap the rest carries only the merged taint.
+                if depth > 0 && !list.items.is_empty() {
+                    let first_value = self.value_of(list.items[0], env, depth.saturating_sub(1));
+                    value.fields.insert("first".to_string(), first_value);
+                    if list.items.len() > 1 {
+                        let mut rest_value = Value::default();
+                        for &item in &list.items[1..] {
+                            let item_value = self.value_of(item, env, FIELDS_DEPTH);
+                            rest_value.taint.extend(item_value.taint.iter().cloned());
+                            rest_value.unknown |= item_value.unknown;
+                            rest_value.curried |= item_value.curried;
+                        }
+                        // One more level: the rest's own first, for `list.rest.first`.
+                        if depth > 1 {
+                            let rest_first =
+                                self.value_of(list.items[1], env, depth.saturating_sub(2));
+                            rest_value.fields.insert("first".to_string(), rest_first);
+                        }
+                        value.fields.insert("rest".to_string(), rest_value);
+                    }
                 }
             }
             // The branches' values derive from the solution, but which branch is taken depends
@@ -4944,6 +4971,7 @@ impl Walker<'_> {
                         value.taint = body.taint;
                         value.unknown = body.unknown;
                         value.curried = body.curried;
+                        value.vouched = body.vouched;
                         value.alternatives = body.alternatives;
                         // The result is exactly what the body constructs, so its resolved
                         // fields and its purity carry over: a call that returns a parameter
@@ -4992,7 +5020,9 @@ impl Walker<'_> {
                     // itself, non-structurally — the callee may be a helper's parameter holding
                     // an entrypoint parameter, or a lambda capturing solution data.
                     // A callee that carries solution data vouches for nothing: it can ignore its
-                    // arguments, so no curried argument or callee binds the result.
+                    // arguments, so no curried argument or callee binds the result. A callee
+                    // that is itself curried and clean vouches for the result (accepted limit
+                    // 6): projections inherit curried through the `vouched` flag.
                     let mut any_arg_curried = false;
                     for &arg in &call.args {
                         let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
@@ -5000,8 +5030,9 @@ impl Walker<'_> {
                         value.taint.extend(derived(arg_value.taint));
                     }
                     let callee_value = self.value_of(call.function, env, FIELDS_DEPTH);
-                    value.curried =
-                        callee_value.taint.is_empty() && (callee_value.curried || any_arg_curried);
+                    let callee_clean = callee_value.taint.is_empty();
+                    value.curried = callee_clean && (callee_value.curried || any_arg_curried);
+                    value.vouched = callee_clean && callee_value.curried;
                     value.taint.extend(derived(callee_value.taint));
                     value.unknown = true;
                 }
@@ -8047,6 +8078,7 @@ fn returned_struct_fields(
 /// whether it's unknown — from somewhere the analysis can't see (an opaque call, a recursive
 /// cut). Unknown flows are reported as uses, never bind, and make a key untrusted.
 #[derive(Clone, Default)]
+#[allow(clippy::struct_excessive_bools)] // each flag is a distinct path property
 struct Value {
     taint: Taint,
     fields: HashMap<String, Value>,
@@ -8054,6 +8086,12 @@ struct Value {
     /// Whether the value derives from a `#[curried]` parameter of the entrypoint: something that
     /// whoever provides the solution can't choose. Carried wherever `unknown` is.
     curried: bool,
+    /// Whether the value is the result of a call whose callee is itself curried and carries no
+    /// solution data: the callee vouches for the result (accepted limit 6), so projections
+    /// inherit `curried` even when the arguments carry solution data. Distinguished from
+    /// `curried` alone, which can come from a sibling field and must not vouch for unrelated
+    /// fields.
+    vouched: bool,
     /// The path-separated alternatives: one per path the value can take, each with its own
     /// taint and curried flag. Used by `unbound_announcement` to tell "an anchor and a
     /// solution value in the same hash" (bound, accepted) from "an anchor on one path and a
