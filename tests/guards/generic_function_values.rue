@@ -175,3 +175,30 @@ test fn ruled_out_through_another_function() {
     assert !handle((1, 2), fn(x: Int) => x);
     assert handle(nil, 3);
 }
+
+// The other generic gets larger with each call, and following it stops before the function is found
+fn deep<K, V>(count: Int, key: K, value: V) -> Int {
+    if (key, value) is ((nil, Any), Int) {
+        1
+    } else if count > 0 {
+        deep(count - 1, (key, key), value)
+    } else {
+        2
+    }
+}
+
+test fn ruled_out_by_a_type_that_grows() {
+    assert deep(2, ((1, 2), (3, 4)), fn() => 1) == 2;
+}
+
+fn call_on_own<T>(check: (fn(value: T) -> Bool, T)) -> Bool {
+    check.first(check.rest)
+}
+
+fn weigh_with<U>(value: U) -> Bool {
+    call_on_own((fn(kind) => weight((kind, value)) == 100, (1, 2)))
+}
+
+test fn ruled_out_by_the_parameter_of_a_lambda() {
+    assert weigh_with(fn() => 1);
+}

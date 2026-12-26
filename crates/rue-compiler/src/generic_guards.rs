@@ -116,9 +116,10 @@ struct GuardUse<'a> {
 
 /// A call, and which calls say what the generics are in the types that it instantiates its own as.
 struct CallUse<'a> {
-    call: usize,
-    /// Each generic of the function that's called and what it's instantiated as, in order.
-    types: Vec<(TypeId, TypeId)>,
+    /// Each generic of the function that's called and what it's instantiated as, in order, with the
+    /// generics in that type.
+    types: Vec<(TypeId, TypeId, Vec<TypeId>)>,
+    /// All of the generics in the types.
     generics: HashMap<TypeId, Binding>,
     srcloc: &'a SrcLoc,
 }
@@ -163,20 +164,17 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
     }
 
     let mut calls_by_generic: HashMap<TypeId, Vec<(usize, bool)>> = HashMap::new();
-    let mut calls = Vec::new();
+    let mut call_types = Vec::new();
 
     for (call, instantiation) in instantiations.iter().enumerate() {
-        let mut types: Vec<_> = instantiation
-            .generics
-            .iter()
-            .map(|(&generic, &ty)| (generic, ty))
-            .collect();
-        types.sort_unstable();
+        let mut generics: Vec<_> = instantiation.generics.iter().collect();
+        generics.sort_unstable();
 
-        let mut inner_generics = IndexSet::new();
+        let mut types = Vec::new();
 
-        for &(generic, ty) in &types {
-            inner_generics.extend(function_values(ctx.types_mut(), ty).generics);
+        for (&generic, &ty) in generics {
+            let inner = function_values(ctx.types_mut(), ty).generics;
+            types.push((generic, ty, inner));
 
             let ty = unwrap_semantic(ctx.types_mut(), ty, true);
             let is_function = matches!(ctx.ty(ty), Type::Function(_));
@@ -187,7 +185,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
                 .push((call, is_function));
         }
 
-        calls.push((types, inner_generics));
+        call_types.push(types);
     }
 
     let binding = |generic: TypeId, srcloc: &SrcLoc| {
@@ -232,15 +230,19 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
 
     let mut call_uses = Vec::new();
 
-    for (call, (types, generics)) in calls.into_iter().enumerate() {
+    for (call, types) in call_types.into_iter().enumerate() {
         let srcloc = &instantiations[call].srcloc;
+        let generics: IndexSet<TypeId> = types
+            .iter()
+            .flat_map(|(_, _, inner)| inner)
+            .copied()
+            .collect();
 
         for &generic in &generics {
             uses.calls.entry(generic).or_default().push(call);
         }
 
         call_uses.push(CallUse {
-            call,
             types,
             generics: generics
                 .into_iter()
@@ -255,6 +257,8 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
         calls: call_uses,
         uses,
         has_function: HashMap::new(),
+        substituted: HashMap::new(),
+        checked: HashMap::new(),
     };
 
     for call in 0..instantiations.len() {
@@ -266,33 +270,35 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
     }
 }
 
+/// What some of the generics are, in the order of the generics.
+type Mappings = Vec<(TypeId, TypeId)>;
+
 struct Checker<'a> {
     guards: Vec<GuardUse<'a>>,
     calls: Vec<CallUse<'a>>,
     uses: Uses,
     /// Whether each type that a generic was instantiated as has a function in it.
     has_function: HashMap<TypeId, bool>,
+    /// The types that have been substituted, so that the same ones aren't made again for each call
+    /// that leads to them.
+    substituted: HashMap<(TypeId, Mappings), TypeId>,
+    /// The guards that have been checked, and the types they're between if they check a function.
+    checked: HashMap<(usize, Mappings), Option<(TypeId, TypeId)>>,
 }
 
 impl Checker<'_> {
-    fn has_function(&mut self, ctx: &mut Compiler, ty: TypeId) -> bool {
-        *self
-            .has_function
-            .entry(ty)
-            .or_insert_with(|| function_values(ctx.types_mut(), ty).has_function)
-    }
-
     /// Reports the guards that check a function that the call instantiates generics as, in one
     /// error.
     fn check_call(&mut self, ctx: &mut Compiler, call: usize) {
+        let types = self.calls[call].types.iter();
         let start = Instantiated {
             call,
-            types: self.calls[call].types.clone(),
+            types: types.map(|&(generic, ty, _)| (generic, ty)).collect(),
         };
 
         let mut visited = HashSet::from([start.clone()]);
         let mut queue = VecDeque::from([(start, 0)]);
-        let mut new_types = 0;
+        let mut new_types = HashSet::new();
         let mut checked = None;
         let mut guards: IndexMap<_, SrcLoc> = IndexMap::new();
 
@@ -306,83 +312,30 @@ impl Checker<'_> {
             }
 
             for index in used_by(&self.uses.guards, &functions) {
-                let GuardUse { guard, generics } = &self.guards[index];
-                let span = &guard.srcloc.span;
-                let location = (guard.srcloc.source.kind.clone(), span.start, span.end);
+                let srcloc = &self.guards[index].guard.srcloc;
+                let span = &srcloc.span;
+                let location = (srcloc.source.kind.clone(), span.start, span.end);
 
-                if guards.contains_key(&location) {
-                    continue;
-                }
-
-                let mappings = instantiated.mappings(generics.iter().copied());
-
-                if functions
-                    .iter()
-                    .any(|generic| mappings.contains_key(generic))
-                    && let Some(types) = checks_function(ctx, guard, &mappings)
+                if !guards.contains_key(&location)
+                    && let Some(types) = self.check_guard(ctx, index, &instantiated, &functions)
                 {
                     checked.get_or_insert(types);
-                    guards.insert(location, guard.srcloc.clone());
+                    guards.insert(location, self.guards[index].guard.srcloc.clone());
                 }
             }
 
             for index in used_by(&self.uses.calls, &functions) {
-                let next = &self.calls[index];
-                let mappings = instantiated.mappings(
-                    next.generics
-                        .iter()
-                        .map(|(&generic, &binding)| (generic, binding)),
-                );
+                let allow_new_types = depth < MAX_DEPTH && new_types.len() < MAX_NEW_TYPES;
 
-                if !functions
-                    .iter()
-                    .any(|generic| mappings.contains_key(generic))
-                {
+                let Some((next, types)) =
+                    self.follow(ctx, index, &instantiated, &functions, allow_new_types)
+                else {
                     continue;
-                }
-
-                let mut types = Vec::with_capacity(next.types.len());
-                let mut next_depth = depth;
-                let mut passes_function = false;
-
-                for &(generic, ty) in &next.types {
-                    let inner = function_values(ctx.types_mut(), ty).generics;
-                    let has_function = inner.iter().any(|generic| {
-                        functions.contains(generic) && mappings.contains_key(generic)
-                    });
-
-                    // A generic that's passed on as it is stays the same type, so that calls which
-                    // only do that are followed once
-                    let ty = if let Some(&ty) = mappings.get(&resolve_refs(ctx.types_mut(), ty)) {
-                        ty
-                    } else if !inner.iter().any(|generic| mappings.contains_key(generic)) {
-                        ty
-                    } else if new_types == MAX_NEW_TYPES || depth == MAX_DEPTH {
-                        // Without a function in it, the type can be left with generics in it
-                        if has_function {
-                            continue;
-                        }
-                        ty
-                    } else {
-                        new_types += 1;
-                        next_depth = depth + 1;
-                        substitute_with_mappings(ctx.types_mut(), ty, &mappings)
-                    };
-
-                    passes_function |= has_function;
-                    types.push((generic, ty));
-                }
-
-                let next = Instantiated {
-                    call: next.call,
-                    types,
                 };
 
-                if passes_function
-                    && visited.len() < MAX_FOLLOWED_CALLS
-                    && visited.insert(next.clone())
-                {
-                    queue.push_back((next, next_depth));
+                if visited.len() < MAX_FOLLOWED_CALLS && visited.insert(next.clone()) {
+                    queue.push_back((next, depth + usize::from(!types.is_empty())));
+                    new_types.extend(types);
                 }
             }
         }
@@ -400,25 +353,172 @@ impl Checker<'_> {
                 );
         }
     }
+
+    fn has_function(&mut self, ctx: &mut Compiler, ty: TypeId) -> bool {
+        *self
+            .has_function
+            .entry(ty)
+            .or_insert_with(|| function_values(ctx.types_mut(), ty).has_function)
+    }
+
+    /// The types that the guard is between, if it checks a function when it's reached by the call.
+    fn check_guard(
+        &mut self,
+        ctx: &mut Compiler,
+        index: usize,
+        instantiated: &Instantiated,
+        functions: &[TypeId],
+    ) -> Option<(TypeId, TypeId)> {
+        let GuardUse { guard, generics } = &self.guards[index];
+
+        if !generics.iter().any(|&(generic, binding)| {
+            binding.includes(instantiated.call) && functions.contains(&generic)
+        }) {
+            return None;
+        }
+
+        let (from, to) = (guard.from, guard.to);
+        let generics = generics.clone();
+        let mappings = self.mappings(ctx, instantiated, generics);
+        let key = (index, mappings);
+
+        if let Some(&checked) = self.checked.get(&key) {
+            return checked;
+        }
+
+        let from = self.substitute(ctx, from, &key.1);
+        let to = self.substitute(ctx, to, &key.1);
+        let builtins = ctx.builtins().types;
+
+        let checked = matches!(
+            rue_types::check(ctx.types_mut(), &builtins, from, to),
+            Err(CheckError::FunctionType)
+        )
+        .then_some((from, to));
+
+        self.checked.insert(key, checked);
+        checked
+    }
+
+    /// What another call makes its generics when it's reached by the call, if it passes a function
+    /// on, and which of the types are new rather than passed on as they are. If new types aren't
+    /// allowed, a call that needs one isn't followed.
+    fn follow(
+        &mut self,
+        ctx: &mut Compiler,
+        index: usize,
+        instantiated: &Instantiated,
+        functions: &[TypeId],
+        allow_new_types: bool,
+    ) -> Option<(Instantiated, Vec<TypeId>)> {
+        let next = &self.calls[index];
+
+        if !next.generics.iter().any(|(generic, binding)| {
+            binding.includes(instantiated.call) && functions.contains(generic)
+        }) {
+            return None;
+        }
+
+        let types = next.types.clone();
+        let generics = next.generics.clone();
+        let mut next_types = Vec::with_capacity(types.len());
+        let mut new_types = Vec::new();
+
+        for (generic, ty, inner) in types {
+            let inner = inner
+                .iter()
+                .map(|&inner| (inner, generics[&inner]))
+                .collect();
+            let mappings = self.mappings(ctx, instantiated, inner);
+
+            // A generic that's passed on as it is stays the same type, so that calls which only do
+            // that are followed once
+            let own = resolve_refs(ctx.types_mut(), ty);
+
+            let ty = if mappings.is_empty() {
+                ty
+            } else if let &[(inner, ty)] = mappings.as_slice()
+                && inner == own
+            {
+                ty
+            } else if allow_new_types {
+                let ty = self.substitute(ctx, ty, &mappings);
+                new_types.push(ty);
+                ty
+            } else {
+                return None;
+            };
+
+            next_types.push((generic, ty));
+        }
+
+        let next = Instantiated {
+            call: index,
+            types: next_types,
+        };
+
+        Some((next, new_types))
+    }
+
+    /// What each of the generics is when it's reached by the call, leaving out the ones that aren't
+    /// known.
+    ///
+    /// One that's in the arguments of another call is what that call instantiates it as, such as
+    /// the parameter of a lambda that's passed to a generic function. The types of that call can
+    /// only have the generics of calls that it's in the arguments of in turn, so this ends.
+    fn mappings(
+        &mut self,
+        ctx: &mut Compiler,
+        instantiated: &Instantiated,
+        generics: Vec<(TypeId, Binding)>,
+    ) -> Mappings {
+        let mut mappings = Vec::with_capacity(generics.len());
+
+        for (generic, binding) in generics {
+            let ty = if binding.includes(instantiated.call) {
+                find_type(&instantiated.types, generic, |&(generic, _)| generic).map(|&(_, ty)| ty)
+            } else if let Binding::Call(call) = binding {
+                let call = &self.calls[call];
+
+                find_type(&call.types, generic, |&(generic, ..)| generic)
+                    .map(|(_, ty, inner)| {
+                        let inner = inner.iter().map(|&inner| (inner, call.generics[&inner]));
+                        (*ty, inner.collect())
+                    })
+                    .map(|(ty, inner)| {
+                        let mappings = self.mappings(ctx, instantiated, inner);
+                        self.substitute(ctx, ty, &mappings)
+                    })
+            } else {
+                None
+            };
+
+            mappings.extend(ty.map(|ty| (generic, ty)));
+        }
+
+        mappings.sort_unstable();
+        mappings
+    }
+
+    fn substitute(&mut self, ctx: &mut Compiler, ty: TypeId, mappings: &Mappings) -> TypeId {
+        if mappings.is_empty() {
+            return ty;
+        }
+
+        *self
+            .substituted
+            .entry((ty, mappings.clone()))
+            .or_insert_with(|| {
+                let mappings = mappings.iter().copied().collect();
+                substitute_with_mappings(ctx.types_mut(), ty, &mappings)
+            })
+    }
 }
 
-impl Instantiated {
-    /// What the call makes each of the generics, leaving out the ones that it doesn't say.
-    fn mappings(
-        &self,
-        generics: impl Iterator<Item = (TypeId, Binding)>,
-    ) -> HashMap<TypeId, TypeId> {
-        generics
-            .filter(|(_, binding)| binding.includes(self.call))
-            .filter_map(|(generic, _)| {
-                let index = self
-                    .types
-                    .binary_search_by_key(&generic, |&(generic, _)| generic)
-                    .ok()?;
-                Some((generic, self.types[index].1))
-            })
-            .collect()
-    }
+/// Finds a generic in a list that's in the order of the generics.
+fn find_type<T>(types: &[T], generic: TypeId, key: impl Fn(&T) -> TypeId) -> Option<&T> {
+    let index = types.binary_search_by_key(&generic, key).ok()?;
+    Some(&types[index])
 }
 
 /// The indices of what uses any of the generics.
@@ -429,21 +529,4 @@ fn used_by(uses: &HashMap<TypeId, Vec<usize>>, generics: &[TypeId]) -> IndexSet<
         .flatten()
         .copied()
         .collect()
-}
-
-/// The types that the guard is between once its generics are mapped, if it checks a function then.
-fn checks_function(
-    ctx: &mut Compiler,
-    guard: &GenericGuard,
-    mappings: &HashMap<TypeId, TypeId>,
-) -> Option<(TypeId, TypeId)> {
-    let from = substitute_with_mappings(ctx.types_mut(), guard.from, mappings);
-    let to = substitute_with_mappings(ctx.types_mut(), guard.to, mappings);
-    let builtins = ctx.builtins().types;
-
-    matches!(
-        rue_types::check(ctx.types_mut(), &builtins, from, to),
-        Err(CheckError::FunctionType)
-    )
-    .then_some((from, to))
 }
