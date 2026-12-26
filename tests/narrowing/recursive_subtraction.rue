@@ -31,7 +31,8 @@ test fn matches_every_value() {
     assert kind((2, nil)) == 2;
 }
 
-// There are no values with a `Never` in them, so what's after it isn't split, which would never end
+// There are no values with a `Never` in them, so they're removed without splitting what's after it,
+// which would never end
 type R = nil | (1, Int) | (R, S);
 
 type S = 1 | (1, Any) | (S, Int);
@@ -153,4 +154,29 @@ fn first_of_pair(value: (Never, Node) | ((Int, Int), nil)) -> Int {
 test fn splits_the_other_pairs() {
     assert first_value((3, nil)) == 3;
     assert first_value(((4, 5), nil)) == 4;
+}
+
+// Here the first value only loses a variant with a `Never` in it
+fn is_unit(value: nil | 1 | (Int | (Never, Int), R)) -> Bool {
+    value is nil | ((Int, Any), (R, R))
+}
+
+test fn never_ends_after_a_variant_with_a_never() {
+    assert is_unit(nil);
+    assert !is_unit((1, nil));
+}
+
+type Tagged<T> = Int | (T, nil | 1);
+
+fn untag(value: Tagged<Never>) -> Int {
+    if value is (Int, nil) | (Int, 1) | 5 {
+        1
+    } else {
+        value
+    }
+}
+
+test fn removes_pairs_without_values() {
+    assert untag(5) == 1;
+    assert untag(6) == 6;
 }

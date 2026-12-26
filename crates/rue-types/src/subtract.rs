@@ -330,9 +330,10 @@ fn split_pair(
                         subtract_part(arena, builtins, cx, first, rhs.first)
                     } else if !types_may_overlap(arena, builtins, first, rhs.first, &mut cx.overlap)
                     {
-                        // There's no first value, so the pair has no values either. A check doesn't
-                        // look at the rest, so there may be no end to subtracting from it.
-                        Part::Unchanged
+                        // Every first value would be a `P` but none can be, so there aren't any, and
+                        // the pair has no values either. A check doesn't look at the rest, so there
+                        // may be no end to subtracting from it.
+                        Part::Removed
                     } else {
                         subtract_part(arena, builtins, cx, rest, rhs.rest)
                     };
@@ -358,14 +359,26 @@ fn split_pair(
                     }
 
                     // If either part is unchanged by its subtraction, the two pairs would cover
-                    // the whole pair again. The rest isn't subtracted from if the first is
-                    // unchanged, the same as a check doesn't look at it if the first can't match.
-                    // For types that are recursive through each other, that's what makes a
-                    // subtraction end if there's a check for it.
+                    // the whole pair again
                     let first_left = subtract_part(arena, builtins, cx, first, rhs.first);
 
                     if matches!(first_left, Part::Unchanged) {
                         next.push((first, rest));
+                        continue;
+                    }
+
+                    // If there's no `X & P`, there's only one pair left. It can still have changed, by
+                    // losing variants that have no values. The rest isn't subtracted from here or if
+                    // the first is unchanged, the same as a check doesn't look at it if the first
+                    // can't match. For types that are recursive through each other, that's what makes
+                    // a subtraction end if there's a check for it.
+                    if !types_may_overlap(arena, builtins, first, rhs.first, &mut cx.overlap) {
+                        changed = true;
+
+                        if let Part::Narrowed(first_left) = first_left {
+                            next.push((first_left, rest));
+                        }
+
                         continue;
                     }
 
