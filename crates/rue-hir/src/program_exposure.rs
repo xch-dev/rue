@@ -33,6 +33,7 @@
 //! really be in it, rather than fewer. If it still takes too long, no calls are told apart at all.
 
 use std::{
+    cmp::Reverse,
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     iter, mem,
     rc::Rc,
@@ -129,7 +130,8 @@ type Program = Option<SymbolId>;
 /// anymore, and then what's in different parts of the value.
 const MAX_POSITIONS: usize = 16;
 
-/// How deep in a value a function can be before it isn't told apart from what's next to it.
+/// How deep in a value a function can be before the items of the list that it's furthest along
+/// aren't told apart anymore, and then what's in different parts of the value.
 const MAX_DEPTH: usize = 32;
 
 /// How many calls of the same function in a program are told apart. The rest are evaluated
@@ -140,7 +142,7 @@ const MAX_CALLS: usize = 256;
 /// that each of them makes are different values.
 const MAX_CALLS_WITH_LAMBDAS: usize = 16;
 
-/// How much work is done to tell calls apart, which takes less than a second. Past that, every call
+/// How much work is done to tell calls apart, which takes a second or two. Past that, every call
 /// of a function in the same program is evaluated together instead, and so is each place that the
 /// same function is in what it's given or returns.
 const MAX_STEPS: usize = 20_000_000;
@@ -1479,61 +1481,161 @@ impl Position {
                 .all(|&(depth, ty)| other.structs.contains(&(depths[depth], ty)))
     }
 
-    /// Stops telling the items of a list apart, for positions that only differ by which item
-    /// they're in. Where they are in the item is kept.
-    fn merge_items(positions: &BTreeSet<Self>) -> BTreeSet<Self> {
-        let mut groups: BTreeMap<_, Vec<Vec<(usize, bool)>>> = BTreeMap::new();
+    /// The position with the rests before one of the first parts on its path, or after the last of
+    /// them, replaced with ones that include these.
+    fn with_rests(&self, index: usize, (count, is_more): (usize, bool)) -> Self {
+        let mut rests = self.rests();
+        rests[index] = (count, is_more);
 
-        for position in positions {
-            let rests = position.rests();
-            let structs = position.structs_after_first();
-            groups
-                .entry((rests.len(), position.within, structs))
-                .or_default()
-                .push(rests);
-        }
+        let mut position = Self {
+            path: Vec::new(),
+            within: self.within,
+            structs: Vec::new(),
+        };
+        let structs = self.structs_after_first();
+        let last = rests.len() - 1;
 
-        groups
-            .into_iter()
-            .map(|((len, within, structs), group)| {
-                let mut merged = Self {
-                    path: Vec::new(),
-                    within,
-                    structs: Vec::new(),
-                };
+        for (firsts, &(count, is_more)) in rests.iter().enumerate() {
+            for &(before, steps, ty) in &structs {
+                // Past the steps that are always taken, it isn't known where it is
+                if before == firsts && steps <= count {
+                    position.structs.push((position.path.len() + steps, ty));
+                }
+            }
 
-                for index in 0..len {
-                    let rests = || group.iter().map(|rests| rests[index]);
-                    let count = rests().map(|(count, _)| count).min().unwrap_or_default();
-                    let is_more = rests().any(|other| other != (count, false));
-                    let is_last = index + 1 == len;
+            position
+                .path
+                .extend(iter::repeat_n(PathStep::Part(TypePath::Rest), count));
 
-                    for &(firsts, steps, ty) in &structs {
-                        // Past the steps that they all have, it isn't known where it is
-                        if firsts == index && steps <= count {
-                            merged.structs.push((merged.path.len() + steps, ty));
-                        }
-                    }
-
-                    merged
-                        .path
-                        .extend(iter::repeat_n(PathStep::Part(TypePath::Rest), count));
-
-                    if is_more && is_last {
-                        // It's a tail of the list
-                        merged.within = true;
-                    } else if is_more {
-                        merged.path.push(PathStep::Rests);
-                    }
-
-                    if !is_last {
-                        merged.path.push(PathStep::Part(TypePath::First));
-                    }
+            if firsts < last {
+                if is_more {
+                    position.path.push(PathStep::Rests);
                 }
 
-                merged
+                position.path.push(PathStep::Part(TypePath::First));
+            } else if is_more {
+                // It's a tail of the list
+                position.within = true;
+            }
+        }
+
+        position
+    }
+
+    /// Makes the path short enough to follow. If it's deep because it's far along a list, it's in
+    /// any item of that list instead.
+    fn shorten(&self, max: usize) -> Self {
+        let mut position = self.clone();
+
+        while position.path.len() > max {
+            let mut rests = position.rests();
+            rests.pop();
+
+            let longest = (0..rests.len()).max_by_key(|&index| (rests[index].0, Reverse(index)));
+
+            match longest {
+                Some(index) if rests[index].0 > 1 => {
+                    position = position.with_rests(index, (0, true));
+                }
+                _ => return Self::anywhere(),
+            }
+        }
+
+        position
+    }
+
+    /// Stops telling the items of lists apart until there are few enough positions, if that's
+    /// possible. Lists can be in the items of others, and structs are lists of their fields too, so
+    /// this starts with the ones that it helps the most for, and only merges positions that are
+    /// otherwise the same.
+    fn merge_items(positions: &mut BTreeSet<Self>, max: usize) {
+        while positions.len() > max {
+            let Some((is_tail, index)) = Self::most_mergeable(positions) else {
+                return;
+            };
+
+            *positions = Self::merge_items_at(positions, index, is_tail);
+        }
+    }
+
+    /// The index of the first part on the path that the most positions can be merged for, or of the
+    /// end of the path, which is the last resort since it loses where it is in the tail of a list.
+    fn most_mergeable(positions: &BTreeSet<Self>) -> Option<(bool, usize)> {
+        let parts: Vec<_> = positions
+            .iter()
+            .map(|position| {
+                let structs = position.structs_after_first();
+                (position.rests(), (position.within, structs))
             })
-            .collect()
+            .collect();
+        let mut mergeable = BTreeSet::new();
+
+        for (position, (rests, others)) in parts.iter().enumerate() {
+            for (previous_rests, previous_others) in &parts[..position] {
+                if rests.len() != previous_rests.len() || others != previous_others {
+                    continue;
+                }
+
+                let mut different =
+                    (0..rests.len()).filter(|&index| rests[index] != previous_rests[index]);
+
+                if let (Some(index), None) = (different.next(), different.next()) {
+                    mergeable.insert((index + 1 == rests.len(), index, position));
+                }
+            }
+        }
+
+        let mut counts = BTreeMap::new();
+
+        for (is_tail, index, _) in mergeable {
+            *counts.entry((is_tail, index)).or_insert(0) += 1;
+        }
+
+        counts
+            .into_iter()
+            .min_by_key(|&((is_tail, index), count)| (is_tail, Reverse(count), index))
+            .map(|(at, _)| at)
+    }
+
+    /// Merges the positions that only differ by how many rests are before the first part with the
+    /// index on their paths, or after the last of them for tails.
+    fn merge_items_at(positions: &BTreeSet<Self>, index: usize, is_tail: bool) -> BTreeSet<Self> {
+        let mut groups: BTreeMap<_, Vec<(&Self, (usize, bool))>> = BTreeMap::new();
+        let mut merged = BTreeSet::new();
+
+        for position in positions {
+            let mut rests = position.rests();
+
+            if index < rests.len() && is_tail == (index + 1 == rests.len()) {
+                let own = mem::take(&mut rests[index]);
+                groups
+                    .entry((rests, position.within, position.structs_after_first()))
+                    .or_default()
+                    .push((position, own));
+            } else {
+                Self::add(&mut merged, position.clone());
+            }
+        }
+
+        for group in groups.into_values() {
+            let (position, first) = group[0];
+            let count = group.iter().map(|&(_, (count, _))| count).min();
+            let is_more = first.1 || group.iter().any(|&(_, rests)| rests != first);
+            let rests = (count.unwrap_or_default(), is_more);
+            Self::add(&mut merged, position.with_rests(index, rests));
+        }
+
+        merged
+    }
+
+    /// Adds a position unless there's one that covers it, and returns whether it was added.
+    fn add(positions: &mut BTreeSet<Self>, position: Self) -> bool {
+        if positions.contains(&position) || positions.iter().any(|other| other.covers(&position)) {
+            return false;
+        }
+
+        positions.retain(|other| !position.covers(other));
+        positions.insert(position)
     }
 }
 
@@ -1597,26 +1699,20 @@ impl Contents {
     }
 
     fn insert(&mut self, source: Source, position: &Position) -> bool {
+        let position = position.shorten(MAX_DEPTH);
+
         if let Some(positions) = self.0.get(&source)
-            && (positions.contains(&Position::anywhere())
-                || positions.contains(position)
-                || positions.iter().any(|other| other.covers(position)))
+            && (positions.contains(&position)
+                || positions.iter().any(|other| other.covers(&position)))
         {
             return false;
         }
 
-        let is_too_deep = |position: &Position| position.path.len() > MAX_DEPTH;
         let positions = Rc::make_mut(&mut self.0).entry(source).or_default();
-        positions.insert(position.clone());
+        Position::add(positions, position);
+        Position::merge_items(positions, MAX_POSITIONS);
 
-        if positions.len() > MAX_POSITIONS || is_too_deep(position) {
-            *positions = Position::merge_items(positions);
-        }
-
-        if positions.len() > MAX_POSITIONS
-            || positions.iter().any(is_too_deep)
-            || positions.contains(&Position::anywhere())
-        {
+        if positions.len() > MAX_POSITIONS {
             *positions = BTreeSet::from([Position::anywhere()]);
         }
 
@@ -1639,7 +1735,9 @@ impl Contents {
 
         for positions in Rc::make_mut(&mut self.0).values_mut() {
             if !is_simple(positions) {
-                *positions = Position::merge_items(positions);
+                let shorten = |position: &Position| position.shorten(MAX_SIMPLE_DEPTH);
+                *positions = positions.iter().map(shorten).collect();
+                Position::merge_items(positions, 1);
             }
 
             if !is_simple(positions) {
@@ -1805,29 +1903,64 @@ mod tests {
         texts.iter().map(|text| position(text)).collect()
     }
 
+    fn merged(positions: &BTreeSet<Position>, max: usize) -> BTreeSet<Position> {
+        let mut merged = positions.clone();
+        Position::merge_items(&mut merged, max);
+
+        for position in positions {
+            assert!(
+                merged.iter().any(|merged| merged.covers(position)),
+                "{position:?} isn't in {merged:?}"
+            );
+        }
+
+        merged
+    }
+
     #[test]
     fn items_of_lists_are_merged() {
-        for (from, to) in [
-            (&["f", "rf", "rrf"][..], &["*f"][..]),
-            (&["rf", "rrrf"], &["r*f"]),
-            (&["*f", "r*f"], &["*f"]),
+        for (from, max, to) in [
+            (&["f", "rf", "rrf"][..], 1, &["*f"][..]),
+            (&["rf", "rrrf"], 1, &["r*f"]),
+            (&["*f", "r*f"], 1, &["*f"]),
             // Where it is in the item is the same for all of them
-            (&["frrf", "rfrrf", "rrfrrf"], &["*frrf"]),
-            (&["fr", "rfr", "ff", "rff"], &["*fr", "*ff"]),
-            (&["rfrf", "rfrrf", "rrfrf"], &["r*fr*f"]),
+            (&["frrf", "rfrrf", "rrfrrf"], 1, &["*frrf"]),
+            (&["fr", "rfr", "ff", "rff"], 1, &["*fr", "*ff"]),
+            // Two fields of each item have it, or each item of the lists in two fields
+            (&["ff", "frrf", "rff", "rfrrf"], 3, &["*ff", "*frrf"]),
+            (
+                &["ff", "frf", "frrf", "rrff", "rrfrf", "rrfrrf"],
+                3,
+                &["f*f", "rrf*f"],
+            ),
+            (&["ff", "frrf", "rff", "rfrrf"], 1, &["*f*f"]),
+            // There are few enough already
+            (&["f", "rf", "rrf"], 3, &["f", "rf", "rrf"]),
             // The function is a tail of the list
-            (&["r", "rr"], &["r."]),
-            (&["f", "ff"], &["f", "ff"]),
+            (&["r", "rr"], 1, &["r."]),
+            (&["r", "rr", "f", "rf"], 3, &["r", "rr", "*f"]),
+            (&["f", "ff"], 1, &["f", "ff"]),
         ] {
-            let merged = Position::merge_items(&positions(from));
-            assert_eq!(merged, positions(to), "{from:?}");
+            assert_eq!(merged(&positions(from), max), positions(to), "{from:?}");
+        }
+    }
 
-            for position in &positions(from) {
-                assert!(
-                    merged.iter().any(|merged| merged.covers(position)),
-                    "{from:?}"
-                );
-            }
+    #[test]
+    fn deep_positions_are_shortened() {
+        for (from, max, to) in [
+            ("rrrf", 4, "rrrf"),
+            ("rrrrf", 4, "*f"),
+            ("frrrrfrf", 6, "f*frf"),
+            ("rrfrrrf", 4, "*f*f"),
+            ("rr*frrr", 6, "*frrr"),
+            ("rrrfr.", 4, "*fr."),
+            // It isn't deep because of a list
+            ("fffff", 4, "."),
+            ("rrrrr", 4, "."),
+        ] {
+            let shortened = position(from).shorten(max);
+            assert_eq!(shortened, position(to), "{from}");
+            assert!(shortened.covers(&position(from)), "{from}");
         }
     }
 
@@ -1864,10 +1997,7 @@ mod tests {
         };
 
         let items = BTreeSet::from([in_struct("frf", 1), in_struct("rfrf", 2)]);
-        assert_eq!(
-            Position::merge_items(&items),
-            BTreeSet::from([in_struct("*frf", 2)])
-        );
+        assert_eq!(merged(&items, 1), BTreeSet::from([in_struct("*frf", 2)]));
         assert!(in_struct("*frf", 2).covers(&in_struct("rrfrf", 3)));
         assert!(!in_struct("*frf", 2).covers(&in_struct("rrfrf", 2)));
         assert!(position("*frf").covers(&in_struct("rrfrf", 3)));

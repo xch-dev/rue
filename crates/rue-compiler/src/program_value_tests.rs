@@ -746,6 +746,34 @@ fn function_that_exposes_its_own_program_is_an_error() {
             fn run(f: fn() -> Bytes32) -> Bytes32 { f() }
             export fn puzzle(x: Int) -> Bytes32 { hash([run(hash_later(x)), run(hash_later(puzzle))]) }",
         ),
+        (
+            "an item of a list in reverse",
+            "struct Job { run: fn(x: Int) -> Int, data: Any }
+            fn reverse(jobs: List<Job>, reversed: List<Job>) -> List<Job> {
+                if jobs is nil { reversed } else { reverse(jobs.rest, [jobs.first, ...reversed]) }
+            }
+            fn run_all(jobs: List<Job>, x: Int) -> Int {
+                if jobs is nil { return 0; }
+                jobs.first.run(x) + hash(jobs.first.run).length + run_all(jobs.rest, x)
+            }
+            export fn puzzle(x: Int) -> Int {
+                run_all(reverse([Job { run: puzzle, data: x }], []), x - 1)
+            }",
+        ),
+        (
+            "one of two fields with the function in the items of a list",
+            "type Run = fn(x: Int) -> Int;
+            struct Task { on_success: Run, data: Any, on_failure: Run }
+            fn repeat(count: Int, run: Run) -> List<Task> {
+                if count <= 0 { return []; }
+                [Task { on_success: run, data: count, on_failure: run }, ...repeat(count - 1, run)]
+            }
+            export fn puzzle(x: Int) -> Int {
+                for task in repeat(x, puzzle) fold total = 0 {
+                    total + task.on_success(0) + hash(task.on_failure).length
+                }
+            }",
+        ),
     ] {
         let errors = program_value_errors(source);
         let references = errors.len();
@@ -1210,6 +1238,46 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
             "type Puzzle = fn(run: Run) -> Int;
             type Run = fn(callbacks: (fn() -> Puzzle, fn() -> Puzzle)) -> Int;
             export fn puzzle(run: Run) -> Int { let f = fn(): Puzzle => puzzle; run((f, f)) }",
+        ),
+        (
+            "a list with the function in two fields of each item, next to what's hashed",
+            "type Run = fn(xs: List<Int>) -> Int;
+            struct Task { on_success: Run, data: Any, on_failure: Run }
+            export fn main(xs: List<Int>) -> Int {
+                let run: Run = main;
+                let tasks = for x in xs { Task { on_success: run, data: x, on_failure: run } };
+                for task in tasks fold total = 0 {
+                    total + task.on_success([]) + task.on_failure([]) + hash(task.data).length
+                }
+            }",
+        ),
+        (
+            "a list in reverse, with the function next to what's hashed",
+            "struct Job { run: fn(x: Int) -> Int, data: Any }
+            fn reverse(jobs: List<Job>, reversed: List<Job>) -> List<Job> {
+                if jobs is nil { reversed } else { reverse(jobs.rest, [jobs.first, ...reversed]) }
+            }
+            fn run_all(jobs: List<Job>, x: Int) -> Int {
+                if jobs is nil { return 0; }
+                jobs.first.run(x) + hash(jobs.first.data).length + run_all(jobs.rest, x)
+            }
+            export fn main(x: Int) -> Int {
+                run_all(reverse([Job { run: main, data: x }], []), x - 1)
+            }",
+        ),
+        (
+            "a list that a helper adds to, with the function next to what's hashed",
+            "type Run = fn(x: Int) -> Int;
+            fn other(x: Int) -> Int { x }
+            fn push(count: Int, items: List<(Run, Any)>) -> List<(Run, Any)> {
+                if count > 0 { push(count - 1, [(other, count), ...items]) } else { items }
+            }
+            fn run_all(items: List<(Run, Any)>) -> Int {
+                if items is nil { return 0; }
+                let (run, data) = items.first;
+                run(1) + hash(data).length + run_all(items.rest)
+            }
+            export fn main(x: Int) -> Int { run_all(push(x, [(main, x)])) }",
         ),
         (
             "code that isn't built",
