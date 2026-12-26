@@ -160,7 +160,7 @@
 //! not a visible hash is judged as a whole.
 //!
 //! Known limits, on top of the general ones below: an id with no solution data is never reported;
-//! one anchor binds the whole part; an id chosen by an `if` or read back out of a struct field is
+//! one anchor binds the whole part; an id read back out of a struct or list field is
 //! judged as a whole; the first operand is taken as the announcer without a length check (an
 //! empty literal prefix counts as the announcer); a curried function vouches for its result;
 //! `ReceiveMessage` and the creating side are not examined; only struct initializers of a
@@ -4865,7 +4865,7 @@ impl Walker<'_> {
         value.unknown = base.unknown;
         // A field only inherits the base's curried flag when the base carries no solution data
         // at all: a curried sibling must not vouch for an unrelated solution-chosen field.
-        // A curried callee does vouch for its result (accepted limit 6), through `vouched`.
+        // A curried callee does vouch for its result (a curried function vouches for its result), through `vouched`.
         value.curried = base.curried && (base.taint.is_empty() || base.vouched);
         value.vouched = base.vouched;
         value.pure = precise;
@@ -8215,7 +8215,7 @@ struct Value {
     /// whoever provides the solution can't choose. Carried wherever `unknown` is.
     curried: bool,
     /// Whether the value is the result of a call whose callee is itself curried and carries no
-    /// solution data: the callee vouches for the result (accepted limit 6), so projections
+    /// solution data: the callee vouches for the result (a curried function vouches for its result), so projections
     /// inherit `curried` even when the arguments carry solution data. Distinguished from
     /// `curried` alone, which can come from a sibling field and must not vouch for unrelated
     /// fields.
@@ -8239,9 +8239,9 @@ struct Value {
     view: Option<u64>,
 }
 
-/// The cap on how many alternatives a value can carry before they're merged into one (fail
-/// closed: the merged alternative holds all the taint, so nothing is missed, but a bound value
-/// on one path can silence an unbound one on another — documented as a limit).
+/// The cap on how many alternatives a value can carry before they're split into one
+/// alternative per taint entry (fail closed: no entry can anchor another, so overflow can
+/// only over-report, never silence a finding).
 const ALTERNATIVES_CAP: usize = 64;
 
 /// The cap on how many values the resolved fields of a value can hold.

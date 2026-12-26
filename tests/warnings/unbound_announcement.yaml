@@ -1,3 +1,13 @@
+program: (c (c (q . 61) (c 2 ())) ())
+debug_program: (c (c (q . 61) (c 2 ())) ())
+byte_cost: 252000
+clvm_error: path into atom
+tests:
+- name: test_case
+  program: (c (c (q . 61) (c 2 ())) ())
+  debug_program: (c (c (q . 61) (c 2 ())) ())
+  byte_cost: 252000
+  clvm_error: path into atom
 diagnostics:
 - |-
   The announcement that this `AssertCoinAnnouncement` expects is built from the solution alone (`id`): its id isn't bound to a coin id or puzzle hash that whoever provides the solution can't choose, so an announcement they make themselves satisfies it at unbound_announcement.rue:29:6
@@ -98,12 +108,9 @@ diagnostics:
 - |-
   The puzzle hash that this `AssertConcurrentPuzzle` expects a spent coin to have is built from the solution alone (`f`): nothing in it is `#[curried]`, pinned to this coin or covered by a trusted signature, so whoever provides the solution can name a coin of their own, and the assertion checks nothing at unbound_announcement.rue:433:6
     note: Mark the parameters `#[curried]` if they are fixed when the coin is created (the marker only documents this; actually currying the values is what fixes them), build the coin id or puzzle hash from a `#[curried]` value or from one that an `AssertMy*` condition pins, or allow `unbound_announcement` if any coin may satisfy this assertion
-- Duplicate type `Two` found in scope at unbound_announcement.rue:438:8
-- Unused struct `Two` at unbound_announcement.rue:438:8
 - |-
   Unnecessary `return` statement, since the function body can end in an expression instead at unbound_announcement.rue:444:5
     help: Replace the `return` statement with its value
-- Unknown field `a` on type `Two` at unbound_announcement.rue:451:37
 - |-
   `xs.rest` comes from the solution and is passed to a recursive call to a `for` loop, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at unbound_announcement.rue:459:30
     note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

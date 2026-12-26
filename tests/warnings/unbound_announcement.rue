@@ -384,7 +384,7 @@ test fn test_case(id: Bytes32) -> List<Condition> {
 }
 
 // Reported (announcer): a curried value on one `if` path must not silence the
-// solution value on the other (review C1).
+// solution value on the other .
 export fn curried_one_path(
     #[curried] default_announcer: Bytes32,
     announcer: Bytes32 | nil,
@@ -399,7 +399,7 @@ export fn curried_one_path(
 }
 
 // Reported (announcer): the preimage built inside a helper is still split
-// (review C2).
+// .
 fn preimage(announcer: Bytes32, message: Bytes32) -> Bytes {
     announcer + message
 }
@@ -412,7 +412,7 @@ export fn helper_preimage(announcer: Bytes32, my_id: Bytes32) -> List<Condition>
 }
 
 // Reported (spend): a curried sibling in a struct must not vouch for an
-// unrelated solution field (review C3).
+// unrelated solution field .
 struct Two {
     cur: Bytes32,
     sol: Bytes32,
@@ -428,23 +428,23 @@ export fn sibling_vouch(#[curried] cur: Bytes32, ann: Bytes32) -> List<Condition
 }
 
 // Reported (spend): a solution-supplied function is not trusted because its
-// argument is curried — it can ignore the argument (review C4).
+// argument is curried — it can ignore the argument .
 export fn opaque_callee(#[curried] cur: Bytes32, f: fn(x: Bytes32) -> Bytes32) -> List<Condition> {
     [AssertConcurrentPuzzle { puzzle_hash: f(cur) }]
 }
 
 // Not reported: a lone unconditional `return x;` is the block's value, so a
-// signature or pin made through such a helper still counts (round-5 fix).
-struct Two {
+// signature or pin made through such a helper still counts .
+struct Pair2 {
     a: Bytes32,
     b: Bytes32,
 }
 
-fn ret(x: Two) -> Two {
+fn ret(x: Pair2) -> Pair2 {
     return x;
 }
 
-export fn ret_sig(#[curried] key: PublicKey, #[curried] n: Int, t: Two) -> List<Condition> {
+export fn ret_sig(#[curried] key: PublicKey, #[curried] n: Int, t: Pair2) -> List<Condition> {
     let u = ret(t);
     [
         AggSigMe { public_key: key, message: tree_hash(u) },
@@ -453,7 +453,7 @@ export fn ret_sig(#[curried] key: PublicKey, #[curried] n: Int, t: Two) -> List<
 }
 
 // Reported (spend): a loop result joined with a list literal — the `repeats`
-// flag must hold on every path that has solution data (round-5 fix).
+// flag must hold on every path that has solution data .
 export fn rep_then(my_id: Bytes32, sol: Bytes32, xs: List<Bytes32>, f: Bool) -> List<Condition> {
     let l = if f {
         for x in xs { sha256(my_id + x) }
