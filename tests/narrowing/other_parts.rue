@@ -277,3 +277,135 @@ test fn shadowed_values() {
     assert shadowed((0, (5, 6)), (1, Point { x: 30, y: 40 })) == 35;
     assert shadowed((1, Point { x: 7, y: 8 }), (0, (10, 20))) == 8;
 }
+
+// What's left of the first part is an `Int`, which `nil` is too, but the pair with the `nil` would
+// have passed the guard
+#[allow(indistinguishable_union_member)]
+fn wider_part(value: (Int, (Int, Int)) | (nil, Bytes32)) -> Int {
+    if value.first is nil {
+        // It could be either pair, since an `Int` can be `nil`
+        return if value.rest is Bytes32 {
+            1
+        } else {
+            2
+        };
+    }
+
+    value.rest.first
+}
+
+#[allow(indistinguishable_union_member)]
+fn wider_part_in_match(value: (Int, Point) | (true, Bytes32) | (nil, Int)) -> Int {
+    match value.first {
+        true => 1,
+        nil => 2,
+        Int => value.rest.x,
+    }
+}
+
+#[allow(indistinguishable_union_member)]
+fn wider_part_in_or(value: (Int, Point) | (true, Bytes32) | (nil, Int)) -> Int {
+    if (value.first is true) | (value.first is nil) {
+        0
+    } else {
+        value.rest.x
+    }
+}
+
+test fn wider_parts() {
+    assert wider_part((nil, HASH)) == 1;
+    assert wider_part((0, (5, 6))) == 2;
+    assert wider_part((1, (5, 6))) == 5;
+    assert wider_part_in_match((true, HASH)) == 1;
+    assert wider_part_in_match((nil, 5)) == 2;
+    assert wider_part_in_match((5, Point { x: 7, y: 8 })) == 7;
+    assert wider_part_in_or((nil, 5)) == 0;
+    assert wider_part_in_or((5, Point { x: 7, y: 8 })) == 7;
+}
+
+type Pay = (0, (Int, Int));
+type Move = (1, Point);
+
+fn aliases(value: Pay | Move) -> Int {
+    if value.first is 0 {
+        value.rest.first
+    } else {
+        value.rest.x
+    }
+}
+
+type One<T> = (0, T);
+type Many<T> = (1, List<T>);
+
+fn generic_aliases(value: One<Int> | Many<Int>) -> Int {
+    if value.first is 0 {
+        return value.rest;
+    }
+
+    if value.rest is nil {
+        0
+    } else {
+        value.rest.first
+    }
+}
+
+test fn aliased_members() {
+    assert aliases((0, (5, 6))) == 5;
+    assert aliases((1, Point { x: 7, y: 8 })) == 7;
+    assert generic_aliases((0, 5)) == 5;
+    assert generic_aliases((1, [7])) == 7;
+}
+
+// A type parameter that's a member itself could be any pair, so it's never ruled out, and the other
+// part still has to be checked
+fn generic_member<T>(value: (0, Int) | (1, Int) | T) -> Int {
+    if value is (Any, Any) && value.first is 0 {
+        if value.rest is Int {
+            1
+        } else {
+            2
+        }
+    } else {
+        3
+    }
+}
+
+test fn generic_members() {
+    assert generic_member::<(0, (Int, Int))>((0, (5, 6))) == 2;
+    assert generic_member::<(0, (Int, Int))>((0, 5)) == 1;
+    assert generic_member::<(0, (Int, Int))>((1, 5)) == 3;
+}
+
+// Both operands are always evaluated, but the result narrows the same way
+fn eager_and(value: (0, (Int, Int)) | (1, Point), condition: Bool) -> Int {
+    if (value.first is 0) & condition {
+        value.rest.first
+    } else if value.first is 0 {
+        // Either of them could have been false
+        100
+    } else {
+        200
+    }
+}
+
+fn eager_or(value: (0, (Int, Int)) | (1, Point), condition: Bool) -> Int {
+    if (value.first is 0) | condition {
+        // Either of them could have been true
+        if value.first is 0 {
+            100
+        } else {
+            200
+        }
+    } else {
+        value.rest.x
+    }
+}
+
+test fn eager_conditions() {
+    assert eager_and((0, (5, 6)), true) == 5;
+    assert eager_and((0, (5, 6)), false) == 100;
+    assert eager_and((1, Point { x: 7, y: 8 }), true) == 200;
+    assert eager_or((0, (5, 6)), false) == 100;
+    assert eager_or((1, Point { x: 7, y: 8 }), true) == 200;
+    assert eager_or((1, Point { x: 7, y: 8 }), false) == 7;
+}

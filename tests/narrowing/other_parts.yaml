@@ -83,3 +83,31 @@ tests:
   runtime_cost: 3404
   byte_cost: 1788000
   total_cost: 1791404
+- name: wider_parts
+  program: (a (q 2 (i (= (a (q 2 (i 4 (q . 10) (q 3 (l 6) (q . 2) (q . 1))) 1) (c (c () 2) 1)) (q . 1)) (q 2 (i (= (a (q 2 (i (= 4 (q . 1)) (q 1 . 1) (q 2 (i 4 (q . 10) (q 1 . 2)) 1)) 1) (c (c (q . 1) 2) 1)) (q . 1)) () (q 8)) 1) (q 8)) 1) (q 0x0101010101010101010101010101010101010101010101010101010101010101))
+  debug_program: (a (q 2 (i (= (a 12 (c () 14)) (q . 1)) (q 2 (i (= (a 12 (c () (c (q . 5) (q . 6)))) (q . 2)) (q 2 (i (= (a 12 (c (q . 1) (c (q . 5) (q . 6)))) (q . 5)) (q 2 (i (= (a 8 (c (q . 1) 14)) (q . 1)) (q 2 (i (= (a 8 (c () (q . 5))) (q . 2)) (q 2 (i (= (a 8 (c (q . 5) (c (q . 7) (c (q . 8) ())))) (q . 7)) (q 2 (i (= (a 10 (c () (q . 5))) ()) (q 2 (i (= (a 10 (c (q . 5) (c (q . 7) (c (q . 8) ())))) (q . 7)) () (q 8 (q . "assertion failed at other_parts.rue:323:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:322:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:321:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:320:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:319:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:318:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:317:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:316:5"))) 1) (c (c (c (q 2 (i (= (f 1) (q . 1)) (q 1 . 1) (q 2 (i (= (f 1) ()) (q 1 . 2) (q 5 (r 1))) 1)) 1) (q 2 (i (= (f 1) ()) (q 2 (i (not (l (r 1))) (q 1 . 1) (q 1 . 2)) 1) (q 5 (r 1))) 1)) (c (q 2 (i (any (= (f 1) (q . 1)) (= (f 1) ())) () (q 5 (r 1))) 1) (q . 0x0101010101010101010101010101010101010101010101010101010101010101))) ()))
+  output: ()
+  runtime_cost: 2399
+  byte_cost: 2676000
+  total_cost: 2678399
+- name: aliased_members
+  program: ()
+  debug_program: (a (q 2 (i (= (a 6 (c () (c (q . 5) (q . 6)))) (q . 5)) (q 2 (i (= (a 6 (c (q . 1) (c (q . 7) (c (q . 8) ())))) (q . 7)) (q 2 (i (= (a 4 (c () (q . 5))) (q . 5)) (q 2 (i (= (a 4 (c (q . 1) (c (q . 7) ()))) (q . 7)) () (q 8 (q . "assertion failed at other_parts.rue:356:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:355:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:354:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:353:5"))) 1) (c (c (q 2 (i (= (f 1) ()) (q 6 1) (q 2 (i (not (r 1)) () (q 5 (r 1))) 1)) 1) (q 2 (i (= (f 1) ()) (q 5 (r 1)) (q 5 (r 1))) 1)) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: generic_members
+  program: ()
+  debug_program: (a (q 2 (i (= (a 2 (c () (c (q . 5) (q . 6)))) (q . 2)) (q 2 (i (= (a 2 (c () (q . 5))) (q . 1)) (q 2 (i (= (a 2 (c (q . 1) (q . 5))) (q . 3)) () (q 8 (q . "assertion failed at other_parts.rue:376:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:375:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:374:5"))) 1) (c (q 2 (i (a (i (l 1) (q 2 (i (not (l (f 1))) (q 9 (f 1) ()) ()) 1) ()) 1) (q 2 (i (not (l (r 1))) (q 1 . 1) (q 1 . 2)) 1) (q 1 . 3)) 1) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: eager_conditions
+  program: ()
+  debug_program: (a (q 2 (i (= (a 6 (c (c () (c (q . 5) (q . 6))) (q . 1))) (q . 5)) (q 2 (i (= (a 6 (c (c () (c (q . 5) (q . 6))) ())) (q . 100)) (q 2 (i (= (a 6 (c (c (q . 1) (c (q . 7) (c (q . 8) ()))) (q . 1))) (q . 200)) (q 2 (i (= (a 4 (c (c () (c (q . 5) (q . 6))) ())) (q . 100)) (q 2 (i (= (a 4 (c (c (q . 1) (c (q . 7) (c (q . 8) ()))) (q . 1))) (q . 200)) (q 2 (i (= (a 4 (c (c (q . 1) (c (q . 7) (c (q . 8) ()))) ())) (q . 7)) () (q 8 (q . "assertion failed at other_parts.rue:410:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:409:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:408:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:407:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:406:5"))) 1) (q 8 (q . "assertion failed at other_parts.rue:405:5"))) 1) (c (c (q 2 (i (any (= (f 2) ()) 3) (q 2 (i (= (f 2) ()) (q 1 . 100) (q 1 . 200)) 1) (q 5 (r 2))) 1) (q 2 (i (all (= (f 2) ()) 3) (q 5 (r 2)) (q 2 (i (= (f 2) ()) (q 1 . 100) (q 1 . 200)) 1)) 1)) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044

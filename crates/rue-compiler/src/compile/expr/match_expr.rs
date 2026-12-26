@@ -319,7 +319,7 @@ pub fn compile_match_expr(
         // branch of an `is` guard, unless they're evaluated eagerly
         if !inline {
             ctx.push_mappings(
-                reference.narrowed_to(else_type),
+                reference.narrowed_from(ty, else_type),
                 arm.syntax().text_range().end(),
             );
         }

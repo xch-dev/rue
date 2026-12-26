@@ -27,9 +27,23 @@ fn not_ruled_out(value: (0, (Int, Int)) | (0, Point) | (1, Bytes32)) -> Int {
     value.rest.length
 }
 
+// Only the struct is left, which can't be taken apart like a pair, the same as after a guard on the
+// whole value. Before the guard, it can be, since the other type is a pair
+fn pair_pattern(value: (0, (Int, Int)) | (1, Point)) -> Int {
+    let (first, rest) = value.rest;
+
+    if value.first is 0 {
+        return first;
+    }
+
+    let (x, _) = value.rest;
+    x
+}
+
 export fn main(
     a: (0, (Int, Int)) | (1, Bytes32),
     b: (0, (Int, Int)) | (0, Point) | (1, Bytes32),
+    c: (0, (Int, Int)) | (1, Point),
 ) -> Int {
-    ruled_out(a) + not_ruled_out(b)
+    ruled_out(a) + not_ruled_out(b) + pair_pattern(c)
 }
