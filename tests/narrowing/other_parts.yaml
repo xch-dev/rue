@@ -111,3 +111,10 @@ tests:
   runtime_cost: 44
   byte_cost: 12000
   total_cost: 12044
+- name: lambda_parameters
+  program: ()
+  debug_program: (a (q 2 (q 2 (i (= 2 (q . 5)) () (q 8 (q . "assertion failed at other_parts.rue:431:5"))) 1) (c (a 2 (c (c (q . 2) (c (c (q . 1) (q 2 (i (not 2) (q 1 . 5) (q 2 (i (= (f 2) ()) (q 1 . 5) (q 6 2)) 1)) 1)) (c (q . 1) ()))) (q . 5))) 1)) (c (q 2 2 (c (c (q . 1) 3) ())) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044

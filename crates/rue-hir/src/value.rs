@@ -18,6 +18,15 @@ pub struct Narrowing {
     pub not: Vec<TypeId>,
 }
 
+impl Narrowing {
+    pub fn new(ty: TypeId) -> Self {
+        Self {
+            ty,
+            not: Vec::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 #[must_use]
 pub struct Value {
@@ -84,10 +93,7 @@ impl SymbolPath {
 
     /// The narrowing of the value at this path to the type, such as by a type guard.
     pub fn narrowed_to(&self, ty: TypeId) -> Mappings {
-        self.narrowed(Narrowing {
-            ty,
-            not: Vec::new(),
-        })
+        self.narrowed(Narrowing::new(ty))
     }
 
     /// The narrowing of the value at this path to what's left of its type once it's known not to be
@@ -95,12 +101,7 @@ impl SymbolPath {
     pub fn narrowed_from(&self, not: TypeId, left: TypeId) -> Mappings {
         self.narrowed(Narrowing {
             ty: left,
-            // Nothing else is narrowed by a guard on the whole value
-            not: if self.path.is_empty() {
-                Vec::new()
-            } else {
-                vec![not]
-            },
+            not: vec![not],
         })
     }
 
@@ -155,13 +156,9 @@ mod tests {
     fn mappings(entries: &[(SymbolId, Vec<TypePath>, TypeId)]) -> Mappings {
         let mut map = Mappings::new();
         for (symbol, path, ty) in entries {
-            let narrowing = Narrowing {
-                ty: *ty,
-                not: Vec::new(),
-            };
             map.entry(*symbol)
                 .or_default()
-                .insert(path.clone(), narrowing);
+                .insert(path.clone(), Narrowing::new(*ty));
         }
         map
     }

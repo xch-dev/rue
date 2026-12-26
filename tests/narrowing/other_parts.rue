@@ -409,3 +409,24 @@ test fn eager_conditions() {
     assert eager_or((1, Point { x: 7, y: 8 }), true) == 200;
     assert eager_or((1, Point { x: 7, y: 8 }), false) == 7;
 }
+
+// The parts of an untyped lambda parameter are narrowed the same way, so `last` is still inferred to
+// be a `5`
+#[allow(indistinguishable_union_member)]
+fn wide_map<A, B>(function: fn(value: nil | (Int, A) | (nil, Bytes32)) -> B, value: A) -> B {
+    function((1, value))
+}
+
+test fn lambda_parameters() {
+    let last: 5 = wide_map(
+        fn(value) => if value is nil {
+            5
+        } else if value.first is nil {
+            5
+        } else {
+            value.rest
+        },
+        5,
+    );
+    assert last == 5;
+}

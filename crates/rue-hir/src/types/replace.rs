@@ -22,6 +22,11 @@ pub fn replace_type(
     to: &Narrowing,
     path: &[TypePath],
 ) -> TypeId {
+    // A guard on the whole value has no other parts to narrow
+    if path.is_empty() {
+        return rue_types::intersect(db.types_mut(), builtins, from, to.ty);
+    }
+
     replace_type_impl(db, builtins, &mut HashMap::new(), from, to, path).ty
 }
 
@@ -78,10 +83,18 @@ fn replace_type_inner(
     let Some(next) = path.first().copied() else {
         let ty = rue_types::intersect(db.types_mut(), builtins, from, to.ty);
 
-        let left = to.not.iter().fold(ty, |left, &not| {
-            rue_types::subtract(db.types_mut(), builtins, left, not)
-        });
-        let part = if rue_types::is_uninhabited(db.types_mut(), left) {
+        let mut left = ty;
+        let mut impossible = rue_types::is_uninhabited(db.types_mut(), left);
+
+        for &not in &to.not {
+            if impossible {
+                break;
+            }
+            left = rue_types::subtract(db.types_mut(), builtins, left, not);
+            impossible = rue_types::is_uninhabited(db.types_mut(), left);
+        }
+
+        let part = if impossible {
             Part::Impossible
         } else {
             Part::Possible
@@ -158,7 +171,9 @@ mod tests {
     use std::collections::HashMap;
 
     use indexmap::IndexSet;
-    use rue_types::{Alias, Apply, BuiltinTypes, Generic, Pair, Struct, Type, TypeId, Union};
+    use rue_types::{
+        Alias, Apply, BuiltinTypes, FunctionType, Generic, Pair, Struct, Type, TypeId, Union,
+    };
 
     use super::*;
 
@@ -183,11 +198,13 @@ mod tests {
         }
 
         fn replace(&mut self, from: TypeId, to: TypeId, path: &[TypePath]) -> TypeId {
-            let narrowing = Narrowing {
-                ty: to,
-                not: Vec::new(),
-            };
-            replace_type(&mut self.db, &self.builtins, from, &narrowing, path)
+            replace_type(
+                &mut self.db,
+                &self.builtins,
+                from,
+                &Narrowing::new(to),
+                path,
+            )
         }
 
         fn name(&mut self, ty: TypeId) -> String {
@@ -294,7 +311,13 @@ mod tests {
 
         // Nothing is known about the parts of these, so they're never ruled out
         let generic = ctx.db.alloc_type(Type::Generic(Generic { name: None }));
-        for unknown in [generic, b.permissive_any] {
+        let function = ctx.db.alloc_type(Type::Function(FunctionType {
+            generics: Vec::new(),
+            params: Vec::new(),
+            nil_terminated: true,
+            ret: b.int,
+        }));
+        for unknown in [generic, function, b.permissive_any] {
             let from = ctx.union(vec![atom, pair, unknown]);
             let ty = ctx.replace(from, any_pair, &[TypePath::First]);
             let expected = ctx.union(vec![pair, unknown]);
