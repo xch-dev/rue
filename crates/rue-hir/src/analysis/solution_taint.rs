@@ -4118,7 +4118,7 @@ struct LoopRead {
 /// One path's worth of solution data in a value that's one of several depending on the path.
 /// A value carries one alternative per path, so a bound value on one path doesn't silence an
 /// unbound one on another (see the module docs, "Assertions about other spends").
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 struct Alternative {
     taint: Taint,
     curried: bool,
@@ -4419,30 +4419,9 @@ impl Walker<'_> {
             let part = &mut parts[usize::from(index > 0)];
             part.taint.extend(value.taint);
             part.curried |= value.curried;
-            // Leaves of one concatenation are on the same path: when every leaf carries a
-            // single alternative, merge them into one. When any leaf carries several (it's
-            // one of several values depending on the path), keep them separate — this is
-            // conservative (fail-closed): alternatives from different leaves are treated as
-            // different paths, which can only over-report.
-            if value.alternatives.len() == 1 && part.alternatives.len() <= 1 {
-                if part.alternatives.is_empty() {
-                    part.alternatives = value.alternatives;
-                } else {
-                    let existing = part.alternatives.pop().unwrap();
-                    let incoming = value.alternatives.into_iter().next().unwrap();
-                    part.alternatives.push(Alternative {
-                        taint: existing.taint.into_iter().chain(incoming.taint).collect(),
-                        curried: existing.curried || incoming.curried,
-                    });
-                }
-            } else {
-                part.alternatives.extend(value.alternatives);
-            }
-        }
-        for part in &mut parts {
-            if part.alternatives.len() > ALTERNATIVES_CAP {
-                part.alternatives.truncate(ALTERNATIVES_CAP);
-            }
+            // The leaves of a concatenation are all in it, so an anchor in one binds the others
+            // on the same path: every combination of their paths.
+            part.alternatives = combine(std::mem::take(&mut part.alternatives), value.alternatives);
         }
         Some(parts)
     }
@@ -4461,6 +4440,16 @@ impl Walker<'_> {
                 _ => None,
             },
             Hir::Cast(inner) => Some((*inner, env.to_vec())),
+            // A branch that raises has no value
+            Hir::If(_, then, else_, _) => {
+                if always_raises(self.db, *then, EXIT_DEPTH) {
+                    Some((*else_, env.to_vec()))
+                } else if always_raises(self.db, *else_, EXIT_DEPTH) {
+                    Some((*then, env.to_vec()))
+                } else {
+                    None
+                }
+            }
             Hir::Const(expression) => {
                 Some((expression.result.unwrap_or(expression.value), env.to_vec()))
             }
@@ -4854,6 +4843,10 @@ impl Walker<'_> {
                     value.taint.extend(field_value.taint.iter().cloned());
                     value.unknown |= field_value.unknown;
                     value.curried |= field_value.curried;
+                    value.alternatives = combine(
+                        std::mem::take(&mut value.alternatives),
+                        field_value.alternatives.clone(),
+                    );
                     if depth > 0 {
                         value.fields.insert(field.name.clone(), field_value);
                     }
@@ -4863,6 +4856,10 @@ impl Walker<'_> {
                     value.taint.extend(tail_value.taint.iter().cloned());
                     value.unknown |= tail_value.unknown;
                     value.curried |= tail_value.curried;
+                    value.alternatives = combine(
+                        std::mem::take(&mut value.alternatives),
+                        tail_value.alternatives.clone(),
+                    );
                 }
             }
             Hir::Pair(first, rest) => {
@@ -4872,40 +4869,37 @@ impl Walker<'_> {
                 value.taint.extend(rest_value.taint.iter().cloned());
                 value.unknown |= first_value.unknown || rest_value.unknown;
                 value.curried |= first_value.curried || rest_value.curried;
+                value.alternatives = combine(
+                    first_value.alternatives.clone(),
+                    rest_value.alternatives.clone(),
+                );
                 if depth > 0 {
                     value.fields.insert("first".to_string(), first_value);
                     value.fields.insert("rest".to_string(), rest_value);
                 }
             }
             Hir::List(list) => {
-                for &item in &list.items {
-                    let item_value = self.value_of(item, env, FIELDS_DEPTH);
-                    value.taint.extend(item_value.taint.iter().cloned());
-                    value.unknown |= item_value.unknown;
-                    value.curried |= item_value.curried;
+                // Built from the end like the cons cells it's laid out as. The last item of a
+                // list that isn't nil-terminated is the rest of it, not an item.
+                let (items, spread) = match list.items.split_last() {
+                    Some((&last, items)) if !list.nil_terminated => (items, Some(last)),
+                    _ => (list.items.as_slice(), None),
+                };
+                let items = items.to_vec();
+                if let Some(spread) = spread {
+                    value = self.value_of(spread, env, depth);
                 }
-                // Record `first`/`rest` fields like `Hir::Pair` does, so a field access on a
-                // list literal resolves to the item's own value instead of the merged taint.
-                // The rest is built recursively, capped to avoid unbounded depth on long
-                // lists; past the cap the rest carries only the merged taint.
-                if depth > 0 && !list.items.is_empty() {
-                    let first_value = self.value_of(list.items[0], env, depth.saturating_sub(1));
-                    value.fields.insert("first".to_string(), first_value);
-                    if list.items.len() > 1 {
-                        let mut rest_value = Value::default();
-                        for &item in &list.items[1..] {
-                            let item_value = self.value_of(item, env, FIELDS_DEPTH);
-                            rest_value.taint.extend(item_value.taint.iter().cloned());
-                            rest_value.unknown |= item_value.unknown;
-                            rest_value.curried |= item_value.curried;
-                        }
-                        // One more level: the rest's own first, for `list.rest.first`.
-                        if depth > 1 {
-                            let rest_first =
-                                self.value_of(list.items[1], env, depth.saturating_sub(2));
-                            rest_value.fields.insert("first".to_string(), rest_first);
-                        }
-                        value.fields.insert("rest".to_string(), rest_value);
+                for (index, &item) in items.iter().enumerate().rev() {
+                    let first = self.value_of(item, env, depth.saturating_sub(1));
+                    let rest = std::mem::take(&mut value);
+                    value.taint = first.taint.union(&rest.taint).cloned().collect();
+                    value.unknown = first.unknown || rest.unknown;
+                    value.curried = first.curried || rest.curried;
+                    value.alternatives =
+                        combine(first.alternatives.clone(), rest.alternatives.clone());
+                    if depth > 0 && index < 16 {
+                        value.fields.insert("first".to_string(), first);
+                        value.fields.insert("rest".to_string(), rest);
                     }
                 }
             }
@@ -4914,19 +4908,7 @@ impl Walker<'_> {
             Hir::If(_, then, else_, _) => {
                 let then_value = self.value_of(*then, env, depth.saturating_sub(1));
                 let else_value = self.value_of(*else_, env, depth.saturating_sub(1));
-                value.curried = joined(&then_value, &else_value);
-                value.taint = derived(then_value.taint);
-                value.taint.extend(derived(else_value.taint));
-                value.unknown = then_value.unknown || else_value.unknown;
-                // Path-separated alternatives: each branch keeps its own, so a bound value on
-                // one path doesn't silence an unbound one on the other.
-                value.alternatives = then_value.alternatives;
-                value.alternatives.extend(else_value.alternatives);
-                if value.alternatives.len() > ALTERNATIVES_CAP {
-                    value.alternatives.truncate(ALTERNATIVES_CAP);
-                    value.merge_alternatives();
-                    value.set_single_alternative();
-                }
+                value = Value::join(vec![then_value, else_value]);
             }
             Hir::Block(block) => {
                 value = self.block_value(block, env, depth);
@@ -4961,6 +4943,10 @@ impl Walker<'_> {
                             value.taint.extend(arg_value.taint.iter().cloned());
                             value.unknown |= arg_value.unknown;
                             value.curried |= arg_value.curried;
+                            value.alternatives = combine(
+                                std::mem::take(&mut value.alternatives),
+                                arg_value.alternatives,
+                            );
                         }
                     } else if self.visiting.insert(symbol) {
                         // The callee's body runs in the environment its expression was written
@@ -5023,18 +5009,23 @@ impl Walker<'_> {
                     // arguments, so no curried argument or callee binds the result. A callee
                     // that is itself curried and clean vouches for the result (accepted limit
                     // 6): projections inherit curried through the `vouched` flag.
-                    let mut any_arg_curried = false;
                     for &arg in &call.args {
                         let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
-                        any_arg_curried |= arg_value.curried;
                         value.taint.extend(derived(arg_value.taint));
                     }
                     let callee_value = self.value_of(call.function, env, FIELDS_DEPTH);
                     let callee_clean = callee_value.taint.is_empty();
-                    value.curried = callee_clean && (callee_value.curried || any_arg_curried);
-                    value.vouched = callee_clean && callee_value.curried;
+                    value.vouched = callee_clean
+                        && callee_value
+                            .alternatives
+                            .iter()
+                            .all(|alternative| alternative.curried);
+                    value.curried = value.vouched;
                     value.taint.extend(derived(callee_value.taint));
                     value.unknown = true;
+                    if !value.vouched {
+                        value.alternatives = split_entries(value.single_alternative());
+                    }
                 }
             }
             // A function value: whatever it returns derives from its captures, which are read
@@ -5093,6 +5084,10 @@ impl Walker<'_> {
                     value.taint.extend(child_value.taint.iter().cloned());
                     value.unknown |= child_value.unknown;
                     value.curried |= child_value.curried;
+                    value.alternatives = combine(
+                        std::mem::take(&mut value.alternatives),
+                        child_value.alternatives,
+                    );
                 }
             }
             // `first` and `rest` are projections, like field accesses: they extend the path
@@ -5113,6 +5108,10 @@ impl Walker<'_> {
                     value.taint.extend(derived(child_value.taint));
                     value.unknown |= child_value.unknown;
                     value.curried |= child_value.curried;
+                    value.alternatives = combine(
+                        std::mem::take(&mut value.alternatives),
+                        child_value.alternatives,
+                    );
                 }
             }
         }
@@ -5145,6 +5144,16 @@ impl Walker<'_> {
     /// statements and its final body. Returns inside conditionals are conditional exits, so
     /// their flows are non-structural: which exit is taken depends on the condition.
     fn block_value(&mut self, block: &Block, env: &Env, depth: usize) -> Value {
+        // A block that nothing leaves early has the value of its body, fields included.
+        let leaves = block.reachable_statements().iter().any(|statement| {
+            matches!(
+                statement,
+                Statement::Return(..) | Statement::If(..) | Statement::Control(..)
+            )
+        });
+        if !leaves && let Some(body) = block.reachable_body() {
+            return self.value_of(body, env, depth);
+        }
         let mut value = Value::default();
         // Whether an earlier statement can return from the function: then the final body is
         // only the result on the paths that didn't return, so its flows are conditional too.
@@ -5188,11 +5197,7 @@ impl Walker<'_> {
             value.unknown |= body_value.unknown;
             value.alternatives.extend(body_value.alternatives);
         }
-        if value.alternatives.len() > ALTERNATIVES_CAP {
-            value.alternatives.truncate(ALTERNATIVES_CAP);
-            value.merge_alternatives();
-            value.set_single_alternative();
-        }
+        value.cap_alternatives();
         value
     }
 
@@ -5240,11 +5245,7 @@ impl Walker<'_> {
             }
             _ => {}
         }
-        if value.alternatives.len() > ALTERNATIVES_CAP {
-            value.alternatives.truncate(ALTERNATIVES_CAP);
-            value.merge_alternatives();
-            value.set_single_alternative();
-        }
+        value.cap_alternatives();
         value
     }
 
@@ -7656,6 +7657,16 @@ impl Walker<'_> {
                 entry
             })
             .collect();
+        for alternative in &mut value.alternatives {
+            alternative.taint = alternative
+                .taint
+                .drain()
+                .map(|mut entry| {
+                    entry.loop_root.push((callee, entry.path.clone()));
+                    entry
+                })
+                .collect();
+        }
         for field in value.fields.values_mut() {
             Self::tag_loop_root(field, callee);
         }
@@ -7708,6 +7719,13 @@ impl Walker<'_> {
         if function.kind == FunctionKind::Loop {
             for value in values.values_mut() {
                 Self::tag_loop_root(value, callee);
+                // Every item is read as the first one, in its own iteration
+                let items = value.items();
+                if items.len() > 1
+                    && let Some(first) = value.fields.get_mut("first")
+                {
+                    *first = Value::join(items);
+                }
             }
         }
         Rc::new(Frame {
@@ -8129,14 +8147,122 @@ impl Value {
         self.alternatives = self.single_alternative();
     }
 
-    /// Merge the alternatives into the taint and curried flag, for consumers that don't
-    /// distinguish paths (`malleable_condition`).
-    fn merge_alternatives(&mut self) {
-        for alt in &self.alternatives {
-            self.taint.extend(alt.taint.iter().cloned());
-            self.curried |= alt.curried;
+    /// Drop duplicates, and past the cap fall back to one alternative per entry of the paths
+    /// that aren't curried: no entry can then anchor another, so it only over-reports.
+    fn cap_alternatives(&mut self) {
+        cap_alternatives(&mut self.alternatives);
+    }
+
+    /// The value of something that's one of several values, depending on the path: the fields
+    /// that all of them have are joined as well, so a projection keeps the paths apart.
+    fn join(values: Vec<Value>) -> Value {
+        let mut values = values.into_iter();
+        let Some(mut joined_value) = values.next() else {
+            return Value::default();
+        };
+        joined_value.taint = derived(joined_value.taint);
+        joined_value.pure = false;
+        for mut value in values {
+            joined_value.curried = joined(&joined_value, &value);
+            joined_value.vouched &= value.vouched;
+            joined_value.unknown |= value.unknown;
+            joined_value.taint.extend(derived(value.taint));
+            joined_value.alternatives.extend(value.alternatives);
+            joined_value.cap_alternatives();
+            joined_value.fields = std::mem::take(&mut joined_value.fields)
+                .into_iter()
+                .filter_map(|(name, field)| {
+                    let other = value.fields.remove(&name)?;
+                    Some((name, Value::join(vec![field, other])))
+                })
+                .collect();
+            if joined_value.view != value.view {
+                joined_value.view = None;
+                joined_value.fields.clear();
+            }
+        }
+        joined_value
+    }
+
+    /// The items of a list that's written out, and what's left once they can't be told apart.
+    fn items(&self) -> Vec<Value> {
+        let mut items = Vec::new();
+        let mut list = self;
+        while let Some(first) = list.fields.get("first") {
+            items.push(first.clone());
+            let Some(rest) = list.fields.get("rest") else {
+                break;
+            };
+            list = rest;
+        }
+        if !list.fields.contains_key("first") && !list.taint.is_empty() {
+            let mut rest = Value {
+                taint: list.taint.clone(),
+                unknown: list.unknown,
+                ..Value::default()
+            };
+            rest.alternatives = split_entries(vec![rest.single_alternative().remove(0)]);
+            items.push(rest);
+        }
+        items
+    }
+}
+
+/// One alternative per entry of each alternative that isn't curried.
+fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
+    let mut entries = Taint::new();
+    for alternative in alternatives {
+        if !alternative.curried {
+            entries.extend(alternative.taint);
         }
     }
+    entries
+        .into_iter()
+        .map(|entry| Alternative {
+            taint: std::iter::once(entry).collect(),
+            curried: false,
+        })
+        .collect()
+}
+
+fn cap_alternatives(alternatives: &mut Vec<Alternative>) {
+    let mut kept: Vec<Alternative> = Vec::new();
+    for alternative in alternatives.drain(..) {
+        if !kept.contains(&alternative) {
+            kept.push(alternative);
+        }
+    }
+    *alternatives = if kept.len() > ALTERNATIVES_CAP {
+        split_entries(kept)
+    } else {
+        kept
+    };
+}
+
+/// The alternatives of something that's built from both values: every combination of paths.
+fn combine(a: Vec<Alternative>, b: Vec<Alternative>) -> Vec<Alternative> {
+    if a.is_empty() {
+        return b;
+    }
+    if b.is_empty() {
+        return a;
+    }
+    if a.len() * b.len() > ALTERNATIVES_CAP * 4 {
+        let mut all = a;
+        all.extend(b);
+        return split_entries(all);
+    }
+    let mut combined = Vec::new();
+    for x in &a {
+        for y in &b {
+            combined.push(Alternative {
+                taint: x.taint.iter().chain(&y.taint).cloned().collect(),
+                curried: x.curried || y.curried,
+            });
+        }
+    }
+    cap_alternatives(&mut combined);
+    combined
 }
 
 /// Separates a field's name in a path from the layout that it's read by (see `Value::view`).

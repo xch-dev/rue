@@ -43,7 +43,7 @@ tests:
   total_cost: 29333671
 diagnostics:
 - |-
-  The announcement that this `AssertCoinAnnouncement` expects is built from the solution alone (`proposal_announcement`, `proposal_announcement.announcement_args` and `proposal_announcement.announcement_source`): its id isn't bound to a coin id or puzzle hash that whoever provides the solution can't choose, so an announcement they make themselves satisfies it at dao_treasury.rue:55:13
+  The announcement that this `AssertCoinAnnouncement` expects is built from the solution alone (`proposal_announcement.announcement_args`, `proposal_announcement.announcement_source` and `proposal_announcement.delegated_puzzle_hash`): its id isn't bound to a coin id or puzzle hash that whoever provides the solution can't choose, so an announcement they make themselves satisfies it at dao_treasury.rue:55:13
     note: Mark the parameters `#[curried]` if they are fixed when the coin is created (the marker only documents this; actually currying the values is what fixes them), build the coin id or puzzle hash from a `#[curried]` value or from one that an `AssertMy*` condition pins, or allow `unbound_announcement` if any coin may satisfy this assertion
 - |-
   `proposal_validator` comes from the solution and the conditions it returns are output as they are; no trusted signature covers `proposal_validator` and no assertion pins it to the coin, so whoever provides the solution chooses the puzzle that runs and every condition it returns at dao_treasury.rue:65:16
