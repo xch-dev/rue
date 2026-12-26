@@ -15,7 +15,7 @@ use super::call_inference::{ArgumentCheck, InferredCall, infer_call};
 use super::lambda::{expected_parameter_count, has_rest_parameter, parameter_count_site};
 use crate::{
     Compiler, CompletionContext, SyntaxCall, SyntaxItemKind, compile_expr, compile_path_value,
-    names_type, occurs_contravariantly,
+    generic_guards::Instantiation, names_type, occurs_contravariantly,
 };
 
 pub fn compile_function_call_expr(
@@ -278,14 +278,39 @@ pub fn compile_function_call_expr(
             );
         }
 
-        ctx.instantiate_generics(
-            call.syntax(),
-            instantiated,
+        let mut changed = Vec::new();
+
+        for (copy, &generic) in &renamed {
+            if let Some(&ty) = mappings.get(copy)
+                && resolve_refs(ctx.types_mut(), ty) != generic
+            {
+                changed.push(generic);
+            }
+        }
+
+        let lambdas = if changed.is_empty() {
+            Vec::new()
+        } else {
             args.iter()
-                .map(|arg| arg.syntax().text_range())
-                .reduce(TextRange::cover),
-            function.generics.clone(),
-        );
+                .flat_map(|arg| arg.syntax().descendants())
+                .filter_map(AstLambdaExpr::cast)
+                .map(|lambda| ctx.srcloc(lambda.syntax()).span)
+                .collect()
+        };
+
+        let args_range = args
+            .iter()
+            .map(|arg| arg.syntax().text_range())
+            .reduce(TextRange::cover);
+
+        ctx.instantiate_generics(Instantiation {
+            srcloc: ctx.srcloc(call.syntax()),
+            generics: instantiated,
+            args: args_range.map(|range| ctx.srcloc(&range).span),
+            inferred: function.generics.clone(),
+            changed,
+            lambdas,
+        });
 
         // Inference only proposes types for the generics, so each argument must be checked
         // against the fully substituted parameter type. This catches arguments that constrain
