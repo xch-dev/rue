@@ -6,7 +6,7 @@ use rue_ast::{AstExpr, AstFunctionCallExpr, AstLambdaExpr, AstNode};
 use rue_diagnostic::{DiagnosticKind, Note, SpreadTarget};
 use rue_hir::{FunctionCall, Hir, Symbol, Value};
 use rue_types::{
-    FunctionType, Type, TypeId, Union, contained_generics, contains_generic,
+    FunctionType, Type, TypeId, Union, contained_generics, contains_generic, resolve_refs,
     substitute_with_mappings,
 };
 
@@ -259,20 +259,32 @@ pub fn compile_function_call_expr(
             generalized = generalize(ctx, function, expected_type, &mut mappings);
         }
 
-        // The renamed generics are the caller's own in the function that's called
+        // The generics as they're declared, which the renamed ones are in the function that's called,
+        // and the ones left out of its generic arguments
         let mut instantiated = mappings.clone();
         instantiated.extend(
             renamed
                 .iter()
                 .filter_map(|(copy, &generic)| Some((generic, *mappings.get(copy)?))),
         );
+
+        let callee_type = resolve_refs(ctx.types_mut(), expr.ty);
+
+        if let Some(reference) = ctx.generic_guards().partial_reference(callee_type) {
+            instantiated.extend(&reference.given);
+            instantiated.extend(
+                std::iter::zip(&reference.omitted, &function.generics)
+                    .filter_map(|(&omitted, generic)| Some((omitted, *mappings.get(generic)?))),
+            );
+        }
+
         ctx.instantiate_generics(
             call.syntax(),
             instantiated,
             args.iter()
                 .map(|arg| arg.syntax().text_range())
                 .reduce(TextRange::cover),
-            renamed.values().copied().collect(),
+            function.generics.clone(),
         );
 
         // Inference only proposes types for the generics, so each argument must be checked

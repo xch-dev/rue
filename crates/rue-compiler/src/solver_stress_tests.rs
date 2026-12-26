@@ -283,3 +283,51 @@ fn waiting_element_lambdas_are_solved_for_together() {
         );
     }
 }
+
+/// Calls that are each in a lambda that's passed to the previous one, where both of a call's
+/// generics are made of both of the previous one's. The guard in the innermost lambda is only
+/// known to not check the function that's passed to `outer` from what the generics are.
+fn nested_generic_guards(count: usize) -> String {
+    let mut functions = String::new();
+    let mut body = format!("(value, k{}) is ((3, Any), Any)", count - 1);
+
+    for i in (0..count).rev() {
+        writeln!(
+            functions,
+            "fn call{i}<K, V>(call: (fn(k: K, v: V) -> Bool, (K, V))) -> Bool {{
+    call.first(call.rest.first, call.rest.rest)
+}}"
+        )
+        .unwrap();
+
+        let args = if i == 0 {
+            "((1, 2), 2)".to_string()
+        } else {
+            let outer = i - 1;
+            format!("((k{outer}, v{outer}), (v{outer}, k{outer}))")
+        };
+
+        body = format!("call{i}((fn(k{i}, v{i}) => {body}, {args}))");
+    }
+
+    format!(
+        "
+{functions}
+fn outer<U>(value: U) -> Bool {{
+    {body}
+}}
+
+fn main() -> Bool {{
+    outer(((1, 2), fn() => 1))
+}}
+"
+    )
+}
+
+/// The types of each call used to be substituted on their own, so that they didn't share the types
+/// of the previous call, and doubled in size for each one.
+#[test]
+fn nested_generic_guards_share_types() {
+    let steps = steps(&nested_generic_guards(16));
+    assert!(steps < 20_000, "took {steps} steps");
+}

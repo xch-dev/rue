@@ -202,3 +202,28 @@ fn weigh_with<U>(value: U) -> Bool {
 test fn ruled_out_by_the_parameter_of_a_lambda() {
     assert weigh_with(fn() => 1);
 }
+
+fn weigh_explicitly<K, V>(kind: K, value: V) -> Int {
+    weight::<K, _>((kind, value))
+}
+
+test fn ruled_out_with_omitted_generics() {
+    let unary = fn(x: Int) => x;
+    let weigh = weight::<(Int, Int), _>;
+    assert weight::<(Int, Int), _>(((1, 2), unary)) == 100;
+    assert weigh(((1, 2), unary)) == 100;
+    assert weigh_explicitly((1, 2), unary) == 100;
+    assert weigh_explicitly::<_, fn(x: Int) -> Int>((1, 2), unary) == 100;
+}
+
+// Which call `kind` is the parameter of isn't known, so the guard isn't checked for either of them
+fn weigh_nested<U>(value: U) -> Bool {
+    call_on_own((
+        fn(kind) => call_on_own((fn(_value: Int) => weight((kind, value)) == 100, 5)),
+        (1, 2),
+    ))
+}
+
+test fn not_known_in_nested_lambdas() {
+    assert weigh_nested(fn() => 1);
+}

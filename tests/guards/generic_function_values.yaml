@@ -111,3 +111,17 @@ tests:
   runtime_cost: 2145
   byte_cost: 1764000
   total_cost: 1766145
+- name: ruled_out_with_omitted_generics
+  program: (a (q 2 (q 2 (i (= (a 5 (c (q 1 . 2) 2)) (q . 100)) (q 2 (i (= (a (q 2 (i (a (i 4 () (q 32 (l 6))) 1) (q . 6) (q 1 . 100)) 1) (c (c (q 1 . 2) 2) ())) (q . 100)) (q 2 (i (= (a 5 (c (q 1 . 2) 2)) (q . 100)) (q 2 (i (= (a 5 (c (q 1 . 2) 2)) (q . 100)) () (q 8)) 1) (q 8)) 1) (q 8)) 1) (q 8)) 1) (c (q . 2) 1)) (c (q 2 (i (a (i 2 () (q 32 (l 3))) 1) (q . 3) (q 1 . 100)) 1) ()))
+  debug_program: (a (q 2 (q 2 (i (= (a 21 (c (c (q . 1) (q . 2)) 4)) (q . 100)) (q 2 (i (= (a 6 (c (c (c (q . 1) (q . 2)) 4) ())) (q . 100)) (q 2 (i (= (a 9 (c 21 (c (c (q . 1) (q . 2)) 4))) (q . 100)) (q 2 (i (= (a 9 (c 21 (c (c (q . 1) (q . 2)) 4))) (q . 100)) () (q 8 (q . "assertion failed at generic_function_values.rue:216:5"))) 1) (q 8 (q . "assertion failed at generic_function_values.rue:215:5"))) 1) (q 8 (q . "assertion failed at generic_function_values.rue:214:5"))) 1) (q 8 (q . "assertion failed at generic_function_values.rue:213:5"))) 1) (c (c (c (q . 2) (c (c (q . 1) (q . 2)) (c (q . 1) ()))) 14) 1)) (c (c (q 2 2 (c 5 7)) (c (q 2 (i (a (i (a (i (not (l (f 1))) (q 9 (f 1) ()) ()) 1) (q 32 (l (r 1))) ()) 1) (q 6 1) (q 1 . 100)) 1) (q 2 (i (a (i 4 () (q 32 (l 6))) 1) (q . 6) (q 1 . 100)) 1))) ()))
+  output: ()
+  runtime_cost: 5247
+  byte_cost: 3636000
+  total_cost: 3641247
+- name: not_known_in_nested_lambdas
+  program: (a (i (a (q 2 4 (c 6 ())) (c (c (q 2 (q 2 (q 2 4 (c 6 ())) (c (c (c (q . 2) (c (q 1 9 (a (q 2 (i (a (i 4 () (q 32 (l 6))) 1) (q . 6) (q 1 . 100)) 1) (c (c 5 2) 1)) (q . 100)) (c (c (q . 4) (c (c (q . 1) 2) (c (c (q . 4) (c (c (q . 1) 5) (q 1))) ()))) ()))) (q . 5)) 1)) (c (q 1 . 1) 1)) (q 1 . 2)) 1)) () (q 8)) 1)
+  debug_program: (a (q 2 (i (a 10 (c (c 4 14) (c (q . 2) (c (c (q . 1) (q 1 . 1)) (c () ()))))) () (q 8 (q . "assertion failed at generic_function_values.rue:228:5"))) 1) (c (c (q 2 (f 1) (c (r 1) ())) (c (q 2 4 (c (c (q . 2) (c (c (q . 1) (q 2 11 (c (c (q . 2) (c (c (q . 1) (q 9 (a 11 (c 5 2)) (q . 100))) (c (c (q . 4) (c (c (q . 1) 2) (c (c (q . 4) (c (c (q . 1) 23) (c (c (q . 4) (c (c (q . 1) 5) (c (q . 1) ()))) ()))) ()))) ()))) (q . 5)))) (c (c (q . 4) (c (c (q . 1) 3) (c (c (q . 4) (c (c (q . 1) 6) (c (c (q . 4) (c (c (q . 1) 4) (c (q . 1) ()))) ()))) ()))) ()))) (c (q . 1) (q . 2)))) (q 2 (i (a (i (a (i (not (l (f 1))) (q 9 (f 1) ()) ()) 1) (q 32 (l (r 1))) ()) 1) (q 6 1) (q 1 . 100)) 1))) ()))
+  output: ()
+  runtime_cost: 3847
+  byte_cost: 3108000
+  total_cost: 3111847

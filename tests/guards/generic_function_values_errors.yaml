@@ -26,3 +26,13 @@ diagnostics:
 - |-
   Cannot use a function here, since checking if `(Bytes, fn(x: Int) -> Int)` is `(nil, Int)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:87:39
     note: The value is checked here at generic_function_values_errors.rue:75:8
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `2` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:104:19
+    note: The value is checked here at generic_function_values_errors.rue:95:9
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `2` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:105:24
+    note: The value is checked here at generic_function_values_errors.rue:100:5
+    note: The value is checked here at generic_function_values_errors.rue:100:15
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `2` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:107:32
+    note: The value is checked here at generic_function_values_errors.rue:100:5

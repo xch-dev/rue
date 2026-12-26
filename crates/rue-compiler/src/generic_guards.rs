@@ -4,7 +4,7 @@ use std::ops::Range;
 use indexmap::{IndexMap, IndexSet};
 use rue_diagnostic::{DiagnosticKind, Note, SrcLoc};
 use rue_types::{
-    CheckError, Type, TypeId, function_values, resolve_refs, substitute_with_mappings,
+    CheckError, Pair, Type, TypeId, function_values, resolve_refs, substitute_with_mappings,
     unwrap_semantic,
 };
 
@@ -38,18 +38,19 @@ pub(crate) struct Instantiation {
     pub generics: HashMap<TypeId, TypeId>,
     /// Where the arguments are, if it's a call that has any.
     pub args: Option<Range<usize>>,
-    /// The generics that are also the ones of the function that the call is in, since it calls
-    /// itself. In the arguments, they're that function's own.
-    pub recursive: Vec<TypeId>,
+    /// The generics that the call infers, which can be in the types of its arguments until it has.
+    /// The others are ones it's given, and the ones as they're declared if it infers copies of
+    /// them, which are only in the arguments if they're the generics of another call that it's in
+    /// the arguments of, or of the function that it's in.
+    pub inferred: Vec<TypeId>,
 }
 
 impl Instantiation {
-    /// Whether the location is in the arguments of the call, where a generic of the function that's
-    /// called is only what this call instantiates it as, such as the type of `x` in
+    /// Whether the location is in the arguments of the call, where a generic that it infers is only
+    /// what this call instantiates it as, such as the type of `x` in
     /// `map(list, fn(x) => x is nil)`.
     fn binds(&self, generic: TypeId, srcloc: &SrcLoc) -> bool {
-        self.generics.contains_key(&generic)
-            && !self.recursive.contains(&generic)
+        self.inferred.contains(&generic)
             && self.srcloc.source.kind == srcloc.source.kind
             && self
                 .args
@@ -58,22 +59,39 @@ impl Instantiation {
     }
 }
 
+/// The generic arguments of a function that's referenced with a `_` for some of them, which a call
+/// of it infers.
+#[derive(Debug, Clone)]
+pub(crate) struct PartialReference {
+    pub given: HashMap<TypeId, TypeId>,
+    /// The generics that are left to be inferred, in order.
+    pub omitted: Vec<TypeId>,
+}
+
 /// The guards on generics, and what the generics are instantiated as, which are compared once
 /// everything has been compiled (see [`check_generic_guards`]).
 #[derive(Debug, Default, Clone)]
 pub(crate) struct GenericGuards {
     guards: Vec<GenericGuard>,
     instantiations: Vec<Instantiation>,
+    /// The references that leave some of the generics out, by the type of the function that they
+    /// result in.
+    partial_references: IndexMap<TypeId, PartialReference>,
 }
 
 impl GenericGuards {
-    pub fn checkpoint(&self) -> (usize, usize) {
-        (self.guards.len(), self.instantiations.len())
+    pub fn checkpoint(&self) -> (usize, usize, usize) {
+        (
+            self.guards.len(),
+            self.instantiations.len(),
+            self.partial_references.len(),
+        )
     }
 
-    pub fn restore(&mut self, (guards, instantiations): (usize, usize)) {
+    pub fn restore(&mut self, (guards, instantiations, partial_references): (usize, usize, usize)) {
         self.guards.truncate(guards);
         self.instantiations.truncate(instantiations);
+        self.partial_references.truncate(partial_references);
     }
 
     pub fn push_guard(&mut self, guard: GenericGuard) {
@@ -82,6 +100,14 @@ impl GenericGuards {
 
     pub fn push_instantiation(&mut self, instantiation: Instantiation) {
         self.instantiations.push(instantiation);
+    }
+
+    pub fn add_partial_reference(&mut self, ty: TypeId, reference: PartialReference) {
+        self.partial_references.insert(ty, reference);
+    }
+
+    pub fn partial_reference(&self, ty: TypeId) -> Option<&PartialReference> {
+        self.partial_references.get(&ty)
     }
 }
 
@@ -94,7 +120,8 @@ enum Binding {
     Call(usize),
     /// The use is in the arguments of a call that's in the arguments of another call of the same
     /// function. They share their generics, so it's not known which of them the use is of, and the
-    /// generic isn't a function itself in all of them.
+    /// generic isn't a function itself in all of them. What uses it isn't checked or followed,
+    /// since it isn't known what the generic is.
     Ambiguous,
 }
 
@@ -150,13 +177,15 @@ struct Instantiated {
 /// function in another.
 ///
 /// A generic function that's called through a value whose type is written out, such as
-/// `fn<T>(value: T) -> Bool`, isn't followed, since the type has generics of its own. Neither is a
-/// value whose type was narrowed to one with `Any` in it, such as by `value is (Any, Any)`, since
-/// it's not a generic anymore, and a guard on `Any` can check a function without an error.
+/// `fn<T>(value: T) -> Bool`, isn't followed, since the type has generics of its own. Neither is
+/// one that's passed as a value with `_` for some of its generic arguments, or a value whose type
+/// was narrowed to one with `Any` in it, such as by `value is (Any, Any)`, since it's not a generic
+/// anymore, and a guard on `Any` can check a function without an error.
 pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
     let GenericGuards {
         guards,
         instantiations,
+        ..
     } = ctx.generic_guards().clone();
 
     if guards.is_empty() {
@@ -256,6 +285,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
         guards: guard_uses,
         calls: call_uses,
         uses,
+        bound: HashMap::new(),
         has_function: HashMap::new(),
         substituted: HashMap::new(),
         checked: HashMap::new(),
@@ -273,10 +303,16 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
 /// What some of the generics are, in the order of the generics.
 type Mappings = Vec<(TypeId, TypeId)>;
 
+/// What each generic of a call is, in order, or [`None`] if it's not known.
+type BoundTypes = Vec<(TypeId, Option<TypeId>)>;
+
 struct Checker<'a> {
     guards: Vec<GuardUse<'a>>,
     calls: Vec<CallUse<'a>>,
     uses: Uses,
+    /// What the generics that are bound by the calls that something is in the arguments of are, for
+    /// the call that's being followed.
+    bound: HashMap<usize, BoundTypes>,
     /// Whether each type that a generic was instantiated as has a function in it.
     has_function: HashMap<TypeId, bool>,
     /// The types that have been substituted, so that the same ones aren't made again for each call
@@ -304,6 +340,7 @@ impl Checker<'_> {
 
         while let Some((instantiated, depth)) = queue.pop_front() {
             let mut functions = Vec::new();
+            self.bound.clear();
 
             for &(generic, ty) in &instantiated.types {
                 if self.has_function(ctx, ty) {
@@ -379,7 +416,7 @@ impl Checker<'_> {
 
         let (from, to) = (guard.from, guard.to);
         let generics = generics.clone();
-        let mappings = self.mappings(ctx, instantiated, generics);
+        let mappings = self.mappings(ctx, instantiated, generics)?;
         let key = (index, mappings);
 
         if let Some(&checked) = self.checked.get(&key) {
@@ -429,7 +466,7 @@ impl Checker<'_> {
                 .iter()
                 .map(|&inner| (inner, generics[&inner]))
                 .collect();
-            let mappings = self.mappings(ctx, instantiated, inner);
+            let mappings = self.mappings(ctx, instantiated, inner)?;
 
             // A generic that's passed on as it is stays the same type, so that calls which only do
             // that are followed once
@@ -460,44 +497,80 @@ impl Checker<'_> {
         Some((next, new_types))
     }
 
-    /// What each of the generics is when it's reached by the call, leaving out the ones that aren't
-    /// known.
-    ///
-    /// One that's in the arguments of another call is what that call instantiates it as, such as
-    /// the parameter of a lambda that's passed to a generic function. The types of that call can
-    /// only have the generics of calls that it's in the arguments of in turn, so this ends.
+    /// What each of the generics is when it's reached by the call, leaving out the ones that nothing
+    /// gives a type, or [`None`] if it's not known what one of them is.
     fn mappings(
         &mut self,
         ctx: &mut Compiler,
         instantiated: &Instantiated,
         generics: Vec<(TypeId, Binding)>,
-    ) -> Mappings {
+    ) -> Option<Mappings> {
         let mut mappings = Vec::with_capacity(generics.len());
 
         for (generic, binding) in generics {
-            let ty = if binding.includes(instantiated.call) {
-                find_type(&instantiated.types, generic, |&(generic, _)| generic).map(|&(_, ty)| ty)
-            } else if let Binding::Call(call) = binding {
-                let call = &self.calls[call];
-
-                find_type(&call.types, generic, |&(generic, ..)| generic)
-                    .map(|(_, ty, inner)| {
-                        let inner = inner.iter().map(|&inner| (inner, call.generics[&inner]));
-                        (*ty, inner.collect())
-                    })
-                    .map(|(ty, inner)| {
-                        let mappings = self.mappings(ctx, instantiated, inner);
-                        self.substitute(ctx, ty, &mappings)
-                    })
-            } else {
-                None
+            let ty = match binding {
+                Binding::Ambiguous => return None,
+                Binding::Call(call) if call != instantiated.call => {
+                    let types = self.bound_types(ctx, instantiated, call);
+                    Some(find_type(types, generic, |&(generic, _)| generic)?.1?)
+                }
+                Binding::Any | Binding::Call(_) => {
+                    find_type(&instantiated.types, generic, |&(generic, _)| generic)
+                        .map(|&(_, ty)| ty)
+                }
             };
 
             mappings.extend(ty.map(|ty| (generic, ty)));
         }
 
         mappings.sort_unstable();
-        mappings
+        Some(mappings)
+    }
+
+    /// What the generics of another call are in its arguments, such as the type of the parameter of
+    /// a lambda that's passed to a generic function. The types of that call can only have the
+    /// generics of calls that it's in the arguments of in turn, so this ends.
+    fn bound_types(
+        &mut self,
+        ctx: &mut Compiler,
+        instantiated: &Instantiated,
+        call: usize,
+    ) -> &BoundTypes {
+        if !self.bound.contains_key(&call) {
+            let CallUse {
+                types, generics, ..
+            } = &self.calls[call];
+            let generics = generics.clone();
+            let mut bound = Vec::with_capacity(types.len());
+            let mut mappings = HashMap::new();
+
+            for (generic, ty, inner) in types.clone() {
+                let inner = inner.iter().map(|&inner| (inner, generics[&inner]));
+                let known = self.mappings(ctx, instantiated, inner.collect());
+                bound.push((generic, known.is_some().then_some(ty)));
+                mappings.extend(known.unwrap_or_default());
+            }
+
+            // They're substituted together, as the parts of one type, so that they share the types
+            // in them. Otherwise, types that are each made of all of the ones that are bound by
+            // the call outside of this one would double in size for each call.
+            let end = ctx.alloc_type(Type::Never);
+            let types = bound.iter().rev().filter_map(|&(_, ty)| ty);
+            let all = types.fold(end, |rest, ty| {
+                ctx.alloc_type(Type::Pair(Pair::new(ty, rest)))
+            });
+            let mut rest = substitute_with_mappings(ctx.types_mut(), all, &mappings);
+
+            for ty in bound.iter_mut().filter_map(|(_, ty)| ty.as_mut()) {
+                if let Type::Pair(pair) = *ctx.ty(rest) {
+                    (*ty, rest) = (pair.first, pair.rest);
+                }
+            }
+
+            self.bound.insert(call, bound);
+        }
+
+        &self.bound[&call]
     }
 
     fn substitute(&mut self, ctx: &mut Compiler, ty: TypeId, mappings: &Mappings) -> TypeId {

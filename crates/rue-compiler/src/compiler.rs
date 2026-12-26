@@ -36,7 +36,7 @@ use rue_types::{
 use crate::{
     DeferredLambda, ElementLambda, FileTree, LambdaParameter, LiteralValue, SyntaxItem,
     SyntaxItemKind, SyntaxMap,
-    generic_guards::{GenericGuard, GenericGuards, Instantiation},
+    generic_guards::{GenericGuard, GenericGuards, Instantiation, PartialReference},
     narrowed_with_references,
 };
 
@@ -64,7 +64,7 @@ pub(crate) struct Checkpoint {
     lint_sites: LintSitesCheckpoint,
     named_types: usize,
     unchecked_type_items: usize,
-    generic_guards: (usize, usize),
+    generic_guards: (usize, usize, usize),
     unnarrowed_branches: Vec<UnnarrowedBranch>,
     pending_defaults: usize,
     scope_stack: Vec<(TextSize, ScopeId)>,
@@ -1064,7 +1064,7 @@ impl Compiler {
         node: &impl GetTextRange,
         generics: HashMap<TypeId, TypeId>,
         args: Option<TextRange>,
-        recursive: Vec<TypeId>,
+        inferred: Vec<TypeId>,
     ) {
         if !generics.is_empty() {
             let srcloc = self.srcloc(node);
@@ -1072,9 +1072,15 @@ impl Compiler {
                 srcloc,
                 generics,
                 args: args.map(|range| range.start().into()..range.end().into()),
-                recursive,
+                inferred,
             });
         }
+    }
+
+    /// Records the generic arguments of a function that's referenced with some of them left out,
+    /// which has the type.
+    pub(crate) fn add_partial_reference(&mut self, ty: TypeId, reference: PartialReference) {
+        self.generic_guards.add_partial_reference(ty, reference);
     }
 
     pub(crate) fn push_unchecked_type_item(&mut self, ty: TypeId) {
