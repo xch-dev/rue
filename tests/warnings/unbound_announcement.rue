@@ -381,3 +381,53 @@ export fn many_values(
 test fn test_case(id: Bytes32) -> List<Condition> {
     [AssertCoinAnnouncement { id }]
 }
+
+// Reported (announcer): a curried value on one `if` path must not silence the
+// solution value on the other (review C1).
+export fn curried_one_path(
+    #[curried] default_announcer: Bytes32,
+    announcer: Bytes32 | nil,
+    my_id: Bytes32,
+) -> List<Condition> {
+    let source = if announcer is nil {
+        default_announcer
+    } else {
+        announcer
+    };
+    [AssertMyCoinId { coin_id: my_id }, AssertPuzzleAnnouncement { id: sha256(source + my_id) }]
+}
+
+// Reported (announcer): the preimage built inside a helper is still split
+// (review C2).
+fn preimage(announcer: Bytes32, message: Bytes32) -> Bytes {
+    announcer + message
+}
+
+export fn helper_preimage(announcer: Bytes32, my_id: Bytes32) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertCoinAnnouncement { id: sha256(preimage(announcer, my_id)) },
+    ]
+}
+
+// Reported (spend): a curried sibling in a struct must not vouch for an
+// unrelated solution field (review C3).
+struct Two {
+    cur: Bytes32,
+    sol: Bytes32,
+}
+
+fn mk(c: Bytes32, s: Bytes32) -> Two {
+    Two { cur: c, sol: s }
+}
+
+export fn sibling_vouch(#[curried] cur: Bytes32, ann: Bytes32) -> List<Condition> {
+    let t = mk(cur, ann);
+    [AssertConcurrentPuzzle { puzzle_hash: t.sol }]
+}
+
+// Reported (spend): a solution-supplied function is not trusted because its
+// argument is curried — it can ignore the argument (review C4).
+export fn opaque_callee(#[curried] cur: Bytes32, f: fn(x: Bytes32) -> Bytes32) -> List<Condition> {
+    [AssertConcurrentPuzzle { puzzle_hash: f(cur) }]
+}
