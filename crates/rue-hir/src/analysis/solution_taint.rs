@@ -182,7 +182,10 @@
 //! Unresolved reads split the taint into one alternative per entry, so a pinned sibling
 //! doesn't hide an unbound value. They are not tracked through: recursion (only the first
 //! iteration is checked); ids read back out of a struct or list field (judged as a whole);
-//! and loops over non-literal lists. Each of these can silence a finding that the
+//! loops over non-literal lists; a preimage whose first piece is conditional but whose whole
+//! is not (only the whole-preimage case splits per path); long `else if` chains past the
+//! preimage depth (judged as a whole); and a loop's whole tail read as a value (the tail's
+//! fields are joined but not its alternatives). Each of these can silence a finding that the
 //! merged-taint rule would report.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
@@ -4462,7 +4465,9 @@ impl Walker<'_> {
     /// `sha256(announcer + message)`: what's hashed first, and everything that's hashed after it.
     /// The hash and the concatenation are looked for through bindings, constants, casts, blocks
     /// without statements that leave them, arguments and visible functions. `None` if the value
-    /// isn't written that way, such as one that an `if` chooses or that comes from the solution.
+    /// isn't written that way, such as one that comes straight from the solution. An `if` that
+    /// chooses between two hashes is looked through when one branch raises; otherwise the id is
+    /// judged as a whole by the caller.
     fn preimage_parts(&mut self, hir: HirId, env: &Env) -> Option<[Part; 2]> {
         // A deeper depth than CALLEE_DEPTH: the preimage may be built through several helpers.
         const PREIMAGE_DEPTH: usize = 32;
@@ -5311,6 +5316,10 @@ impl Walker<'_> {
                 return body_value;
             }
             exits.push(body_value);
+        }
+        // Nothing can leave before a lone unconditional `return`, so it's the block's value
+        if !may_return && exits.len() == 1 {
+            return exits.remove(0);
         }
         Value::join(exits)
     }
@@ -8311,6 +8320,9 @@ impl Value {
             let (clean, other_clean) = (joined_value.clean_field(), value.clean_field());
             joined_value.curried = joined(&joined_value, &value);
             joined_value.vouched &= value.vouched;
+            // Only if every path that has solution data is what a loop repeats
+            joined_value.repeats = (joined_value.repeats || clean.is_some())
+                && (value.repeats || other_clean.is_some());
             joined_value.unknown |= value.unknown;
             joined_value.taint.extend(derived(value.taint));
             joined_value.alternatives.extend(value.alternatives);

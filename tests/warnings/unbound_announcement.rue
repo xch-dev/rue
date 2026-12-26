@@ -432,3 +432,33 @@ export fn sibling_vouch(#[curried] cur: Bytes32, ann: Bytes32) -> List<Condition
 export fn opaque_callee(#[curried] cur: Bytes32, f: fn(x: Bytes32) -> Bytes32) -> List<Condition> {
     [AssertConcurrentPuzzle { puzzle_hash: f(cur) }]
 }
+
+// Not reported: a lone unconditional `return x;` is the block's value, so a
+// signature or pin made through such a helper still counts (round-5 fix).
+struct Two {
+    a: Bytes32,
+    b: Bytes32,
+}
+
+fn ret(x: Two) -> Two {
+    return x;
+}
+
+export fn ret_sig(#[curried] key: PublicKey, #[curried] n: Int, t: Two) -> List<Condition> {
+    let u = ret(t);
+    [
+        AggSigMe { public_key: key, message: tree_hash(u) },
+        CreateCoin { puzzle_hash: t.a, amount: n },
+    ]
+}
+
+// Reported (spend): a loop result joined with a list literal — the `repeats`
+// flag must hold on every path that has solution data (round-5 fix).
+export fn rep_then(my_id: Bytes32, sol: Bytes32, xs: List<Bytes32>, f: Bool) -> List<Condition> {
+    let l = if f {
+        for x in xs { sha256(my_id + x) }
+    } else {
+        [my_id, my_id, sol]
+    };
+    [AssertMyCoinId { coin_id: my_id }, ...for q in l { AssertConcurrentSpend { coin_id: q } }]
+}
