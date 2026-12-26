@@ -18,9 +18,14 @@ const MAX_NEW_TYPES: usize = 64;
 /// larger type each time has no end of them.
 const MAX_DEPTH: usize = 8;
 
-/// How many calls are followed from each one. A function that calls itself with its generics in
-/// another order can have as many instantiations as there are orders of them.
-const MAX_FOLLOWED_CALLS: usize = 1024;
+/// How many instantiations of the same call are followed from each one. A function that calls itself
+/// with its generics in another order can have as many as there are orders of them.
+const MAX_INSTANTIATIONS: usize = 64;
+
+/// How many types can be made by all of this in the whole program. Every call can lead to as many
+/// checks as the other limits allow, and the types that they make are kept, so many calls of a few
+/// recursive functions would use gigabytes. The largest examples only make a few thousand.
+const MAX_TOTAL_TYPES: usize = 500_000;
 
 /// A type guard or `match` arm that checks a value of a type with generics in it at runtime.
 #[derive(Debug, Clone)]
@@ -386,6 +391,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
         has_function: HashMap::new(),
         substituted: HashMap::new(),
         checked: HashMap::new(),
+        max_types: ctx.types_mut().len() + MAX_TOTAL_TYPES,
     };
 
     for call in 0..instantiations.len() {
@@ -488,6 +494,8 @@ struct Checker<'a> {
     substituted: HashMap<(TypeId, Mappings), TypeId>,
     /// The guards that have been checked, and the types they're between if they check a function.
     checked: HashMap<(usize, Mappings), Option<(TypeId, TypeId)>>,
+    /// How many types there can be before nothing else is followed or checked.
+    max_types: usize,
 }
 
 /// The code that guards are being checked in.
@@ -530,6 +538,7 @@ impl Checker<'_> {
 
         let mut visited = HashSet::from([start]);
         let mut new_types = HashSet::new();
+        let mut instantiations: HashMap<usize, usize> = HashMap::new();
         let mut checked = None;
         let mut guards: IndexMap<_, SrcLoc> = IndexMap::new();
 
@@ -560,7 +569,13 @@ impl Checker<'_> {
                     continue;
                 };
 
-                if visited.len() < MAX_FOLLOWED_CALLS && !visited.contains(&next) {
+                let count = instantiations.entry(index).or_default();
+
+                if *count < MAX_INSTANTIATIONS
+                    && ctx.types_mut().len() < self.max_types
+                    && !visited.contains(&next)
+                {
+                    *count += 1;
                     let generics = self.used_generics(ctx, &next);
                     let depth = depth + usize::from(!types.is_empty());
                     queue.push_back((next.types.clone(), generics, depth));
@@ -636,6 +651,10 @@ impl Checker<'_> {
 
         if let Some(&checked) = self.checked.get(&key) {
             return checked;
+        }
+
+        if ctx.types_mut().len() >= self.max_types {
+            return None;
         }
 
         let from = self.substitute(ctx, from, &key.1);

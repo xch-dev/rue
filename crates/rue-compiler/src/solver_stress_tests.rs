@@ -331,3 +331,35 @@ fn nested_generic_guards_share_types() {
     let steps = steps(&nested_generic_guards(16));
     assert!(steps < 20_000, "took {steps} steps");
 }
+
+/// Calls of a function that calls itself with its generics in another order and as parts of larger
+/// types, so each of them can lead to very many instantiations.
+fn recursive_generic_guards(calls: usize) -> String {
+    let calls: Vec<_> = (0..calls)
+        .map(|i| format!("build(n, (1, {i}), (fn() => n, 1), (3, {i}))"))
+        .collect();
+
+    format!(
+        "
+fn build<A, B, C>(n: Int, a: A, b: B, c: C) -> Bool {{
+    if n > 0 {{
+        build(n - 1, (a, b), c, a) || build(n - 2, b, c, a)
+    }} else {{
+        ((a, b), c) is ((nil, nil), 0)
+    }}
+}}
+
+fn main(n: Int) -> Bool {{
+    {}
+}}
+",
+        calls.join(" || ")
+    )
+}
+
+/// The limits used to be for each call on its own, so 100 of these calls took 1.4 GB.
+#[test]
+fn recursive_generic_guards_are_limited_for_the_whole_program() {
+    let steps = steps(&recursive_generic_guards(100));
+    assert!(steps < 800_000, "took {steps} steps");
+}
