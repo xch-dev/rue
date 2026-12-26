@@ -314,11 +314,16 @@ fn describe_early<K, V>(entry: (K, V)) -> Int {
     4
 }
 
-fn describe_rest<K, V>(entry: (K, V)) -> Int {
+fn describe_in_match<K, V>(entry: (K, V)) -> Int {
     if entry is (nil, Any) {
-        1
-    } else {
-        describe(entry)
+        return 1;
+    }
+    match entry {
+        (1, Any) => 2,
+        _ => match entry {
+            (Any, Int) => 3,
+            _ => 4,
+        }
     }
 }
 
@@ -328,7 +333,8 @@ test fn ruled_out_by_the_guards_before() {
     assert describe_early((nil, fn() => 1)) == 1;
     let kind: nil | 1 = 1;
     assert describe_early((kind, fn() => 1)) == 2;
-    assert describe_rest((nil, fn() => 1)) == 1;
+    assert describe_in_match((nil, fn() => 1)) == 1;
+    assert describe_in_match((kind, fn() => 1)) == 2;
 }
 
 fn describe_either<K, V>(entry: (K, V)) -> Int {

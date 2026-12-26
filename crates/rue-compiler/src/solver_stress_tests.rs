@@ -389,3 +389,31 @@ fn repeated_generic_calls_are_followed_once() {
     let steps = steps(&repeated_generic_calls(10, 60));
     assert!(steps < 150_000, "took {steps} steps");
 }
+
+/// Each guard in a condition is on what the ones before it leave. That used to be recorded again for
+/// each of them, so it doubled for each guard, and 24 of them took gigabytes.
+#[test]
+fn conditions_with_generic_guards_are_linear() {
+    let join = |count: usize, operator: &str, guard: &dyn Fn(usize) -> String| {
+        (0..count).map(guard).collect::<Vec<_>>().join(operator)
+    };
+    let or = join(12, " || ", &|i| format!("value is {i}"));
+    let and = join(12, " && ", &|i| format!("!(value is {i})"));
+    let either = |i| format!("value is {i} || value is ({i}, 2)");
+    let chain = join(6, " else ", &|i| format!("if {} {{ {i} }}", either(i)));
+    let early = join(6, "\n", &|i| format!("if {} {{ return {i}; }}", either(i)));
+
+    let steps = steps(&format!(
+        "
+fn any<T>(value: T) -> Bool {{ {or} }}
+fn none<T>(value: T) -> Bool {{ {and} }}
+fn chain<T>(value: T) -> Int {{ {chain} else {{ 6 }} }}
+fn early<T>(value: T) -> Int {{ {early} 6 }}
+
+fn main(value: Bytes32) -> Bool {{
+    any(value) || none(value) || chain(value) == early(value)
+}}
+"
+    ));
+    assert!(steps < 9_000, "took {steps} steps");
+}
