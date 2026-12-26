@@ -12,10 +12,10 @@ What the change is for:
 
 Read the change with `git diff <base>...HEAD` (and `git log <base>..HEAD` for the commit messages). Read the surrounding code as needed. <For round 2+: "Since the last round, these areas changed: <files/functions>. Look closely there, but review the whole diff.">
 
-Your focus this round: <Correctness | Tests and snapshots | Simplification and reuse>. Other reviewers cover the other areas, so stay on yours.
-<Or, with a single reviewer: "You cover all three focuses: correctness, tests and snapshots, and simplification and reuse.">
+Your focus this round: <Correctness | Tests and snapshots | Simplification and reuse | Security | Usability>. Other reviewers cover the other areas, so stay on yours.
+<Or, with a single reviewer: "You cover all of these focuses: correctness, tests and snapshots, simplification and reuse<, security><, usability>.">
 
-<the checklist for that focus, from below, or all three for a single reviewer>
+<the checklist for that focus, from below, or the one for each focus a single reviewer covers>
 
 Rules:
 - Don't edit files in the repo. You may write scratch files to <scratchpad>/review-loop/scratch/ and run the compiler or tests to check a claim (`cargo run --quiet -p rue-cli -- build <file>` prints diagnostics and suggestions, `-W <lint>` turns a lint on; `cargo test -p <crate> <name>`).
@@ -85,3 +85,19 @@ Lints and suggestions (the most common source of review findings in this repo):
 - Does a `match` on lints or kinds use `_ =>` where an exhaustive match would make a new variant a compile error?
 - Does the code follow the patterns of the neighbouring passes, so it reads like the rest of `rue-lint`?
 - Dead code, unused parameters, and comments that restate the code.
+
+## Checklist: security
+
+- Can a source file, an import or a `Rue.toml` make the CLI or language server read or write files outside what the user pointed it at?
+- Does the playground store or send the user's code anywhere it didn't before?
+- Standard library: can a spend pass a check it should fail, such as a signature that doesn't cover what it should, or a condition or coin ID that isn't verified? Does the documentation say what the caller still has to check?
+- A way to touch files the user didn't choose, or to spend a coin without authorization, is a blocker.
+
+## Checklist: usability
+
+- Read each new or changed message as someone who made the mistake and doesn't know the compiler. Does it say what's wrong in terms of their code, point at the right place, and say how to fix it?
+- Trigger the message in realistic code. Does one mistake give one clear error, or several confusing ones?
+- Does the wording match the neighbouring diagnostics, and the names used in the language?
+- CLI: are the help text, output and exit code clear, and is it obvious what was done and to which files?
+- Language server and playground: does the feature work while the code is incomplete or doesn't parse, and is it clear when it's busy or has failed?
+- A message that sends people to the wrong fix, or output that misleads them about what happened, is at least major.
