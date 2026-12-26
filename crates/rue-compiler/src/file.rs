@@ -359,9 +359,10 @@ impl FileTree {
 
         if lint {
             check_recursion(ctx);
-            check_program_values(ctx);
 
             let entrypoints = self.entrypoints(ctx);
+            check_program_values(ctx, &entrypoints);
+
             let documents = self
                 .all_files()
                 .into_iter()

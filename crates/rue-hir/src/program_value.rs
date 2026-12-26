@@ -22,12 +22,19 @@ use std::collections::{HashMap, HashSet};
 
 use crate::{Database, FunctionKind, Hir, HirId, Statement, Symbol, SymbolId};
 
-/// Whether each of the candidates (see [`is_candidate`]) can be lowered to its own program where
-/// it's used as a value: it isn't in a program that its own program would contain as a value.
-pub(crate) fn decide_program_values(
-    db: &Database,
-    candidates: &[SymbolId],
-) -> Vec<(SymbolId, bool)> {
+/// What a function's value can be, for one that can be the entrypoint of a program.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProgramValue {
+    pub symbol: SymbolId,
+    /// Whether it can be lowered to its own program where it's used as a value: it isn't in a
+    /// program that its own program would contain as a value.
+    pub is_program: bool,
+    /// Whether its own program uses it as a value.
+    pub uses_itself: bool,
+}
+
+/// Decides what the value of each of the candidates (see [`is_candidate`]) can be.
+pub(crate) fn decide_program_values(db: &Database, candidates: &[SymbolId]) -> Vec<ProgramValue> {
     let mut value_references: HashMap<SymbolId, HashSet<SymbolId>> = HashMap::new();
     let mut references_of = |symbol: SymbolId| -> HashSet<SymbolId> {
         value_references
@@ -45,11 +52,15 @@ pub(crate) fn decide_program_values(
             // functions that end up being closures instead is only more than is needed.
             let references = references_of(symbol);
 
-            let is_program_value = !references.iter().any(|&reference| {
+            let is_program = !references.iter().any(|&reference| {
                 reference != symbol && references_of(reference).contains(&symbol)
             });
 
-            (symbol, is_program_value)
+            ProgramValue {
+                symbol,
+                is_program,
+                uses_itself: references.contains(&symbol),
+            }
         })
         .collect()
 }

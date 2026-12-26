@@ -57,7 +57,7 @@ pub fn check_recursion(ctx: &mut Compiler) {
 /// Reports functions that are used as values where they aren't the program they're built as, if the
 /// difference can be observed, such as a puzzle that hashes itself (see
 /// [`find_exposed_programs`]).
-pub fn check_program_values(ctx: &mut Compiler) {
+pub fn check_program_values(ctx: &mut Compiler, entrypoints: &HashSet<Declaration>) {
     let roots: Vec<SymbolId> = ctx
         .relevant_declarations()
         .filter_map(|declaration| match declaration {
@@ -72,7 +72,16 @@ pub fn check_program_values(ctx: &mut Compiler) {
         })
         .collect();
 
-    for exposed in find_exposed_programs(ctx, roots) {
+    let entrypoints = entrypoints
+        .iter()
+        .filter_map(|declaration| match declaration {
+            Declaration::Symbol(symbol) => Some(*symbol),
+            Declaration::Type(_) => None,
+        })
+        .collect();
+    let builtins = ctx.builtins().types;
+
+    for exposed in find_exposed_programs(ctx, &builtins, &roots, &entrypoints) {
         let name_of = |symbol: SymbolId| {
             ctx.symbol(symbol)
                 .name()

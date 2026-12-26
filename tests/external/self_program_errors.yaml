@@ -1,11 +1,26 @@
 diagnostics:
 - Undeclared type `Unknown` at self_program_errors.rue:13:31
 - |-
-  Cannot use `puzzle` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:20:14
+  Union member `(fn(amount: Int) -> Bytes32)` overlaps with `Tree` at runtime, since every `(fn(amount: Int) -> Bytes32)` is also a valid `Tree`, so a type guard or `match` for `(fn(amount: Int) -> Bytes32)` also takes the `Tree` values that are the same as one at self_program_errors.rue:18:28
+    note: `Tree` is in the union here at self_program_errors.rue:18:59
+- |-
+  Cannot use `puzzle` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:49:14
     note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
 - |-
-  Cannot use `through_value` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:25:10
+  Cannot use `through_value` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:54:10
     note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
 - |-
-  Cannot use `either` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:33:17
+  Cannot use `either` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:62:17
+    note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
+- |-
+  Cannot use `tree` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:66:15
+    note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
+- |-
+  Cannot use `hashed` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:74:31
+    note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
+- |-
+  Cannot use `other_action` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:94:24
+    note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition
+- |-
+  Cannot use `returned` as a value in its own program other than to call it, since its tree hash wouldn't be the hash of the program that's built at self_program_errors.rue:98:20
     note: A coin's puzzle can be given its own puzzle hash as an argument instead, and check it with the `AssertMyPuzzleHash` condition

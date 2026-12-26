@@ -3,8 +3,9 @@ use std::ops::ControlFlow;
 use id_arena::Arena;
 
 use crate::{
-    Check, FxHashSet, Type, TypeId, TypePath, Walk, extract_pairs_substituted, resolve_refs,
-    substitute, walk_leaves,
+    BuiltinTypes, Check, Comparison, FxHashSet, Type, TypeId, TypePath, Walk, compare,
+    extract_pairs_substituted, for_each_leaf, resolve_refs, substitute, union_of_parts,
+    walk_leaves,
 };
 
 /// Whether a value of the type can have a function anywhere in it, including where the type
@@ -21,7 +22,18 @@ pub fn may_contain_function(arena: &mut Arena<Type>, id: TypeId) -> bool {
 /// Whether the type of any part of a value of the type, that isn't made of other types itself, is
 /// one that's looked for.
 fn contains_leaf(arena: &mut Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) -> bool) -> bool {
-    let mut stack = vec![substitute(arena, id)];
+    let id = substitute(arena, id);
+    walk_parts(arena, id, |_, ty| is_leaf(ty))
+}
+
+/// Goes through the types that each part of a value of the type can have, and what they're made
+/// of, until one is found that's looked for. The type has been substituted already.
+fn walk_parts(
+    arena: &Arena<Type>,
+    id: TypeId,
+    mut is_found: impl FnMut(TypeId, &Type) -> bool,
+) -> bool {
+    let mut stack = vec![id];
     let mut visited = FxHashSet::default();
 
     while let Some(id) = stack.pop() {
@@ -30,7 +42,7 @@ fn contains_leaf(arena: &mut Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) ->
         }
 
         match &arena[id] {
-            ty if is_leaf(ty) => return true,
+            ty if is_found(id, ty) => return true,
             Type::Function(_)
             | Type::Any
             | Type::Generic(_)
@@ -49,35 +61,145 @@ fn contains_leaf(arena: &mut Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) ->
     false
 }
 
-/// Whether there's a part of a value of the type that the type doesn't say anything about, since
-/// it's `Any` or a generic there.
-pub fn contains_opaque_value(arena: &mut Arena<Type>, id: TypeId) -> bool {
-    contains_leaf(arena, id, is_opaque_leaf)
+/// Whether there's a part of what's at the path in a value of the type that the type doesn't say
+/// anything about, since it allows any value there. The variants are the same as for
+/// [`is_function_at`].
+pub fn contains_opaque_value(
+    arena: &mut Arena<Type>,
+    builtins: &BuiltinTypes,
+    id: TypeId,
+    path: &[TypePath],
+    is_other_variant: &dyn Fn(usize, TypeId) -> bool,
+) -> bool {
+    let Some((types, is_opaque)) = types_at(arena, builtins, id, path, is_other_variant) else {
+        return false;
+    };
+
+    let mut unions = Vec::new();
+
+    is_opaque
+        || types.iter().any(|&ty| {
+            walk_parts(arena, ty, |id, ty| {
+                if matches!(ty, Type::Union(_)) {
+                    unions.push(id);
+                }
+
+                is_opaque_leaf(ty)
+            })
+        })
+        || unions
+            .into_iter()
+            .any(|union| allows_any_value(arena, builtins, &FxHashSet::from_iter([union])))
 }
 
 /// Whether the type says that what's at the path in a value of it can be a function. A type that
 /// allows any value there too, such as `(fn() -> Int) | Any`, doesn't say what's done with one. One
 /// that couldn't be resolved, which has already been reported, could have said so.
-pub fn is_function_at(arena: &mut Arena<Type>, id: TypeId, path: &[TypePath]) -> bool {
+///
+/// If it's known which variant of an enum the value is after some of the steps, the structs that
+/// `is_other_variant` returns true for there, which are looked up by their semantic type, aren't
+/// what it is.
+pub fn is_function_at(
+    arena: &mut Arena<Type>,
+    builtins: &BuiltinTypes,
+    id: TypeId,
+    path: &[TypePath],
+    is_other_variant: &dyn Fn(usize, TypeId) -> bool,
+) -> bool {
+    match types_at(arena, builtins, id, path, is_other_variant) {
+        Some((types, is_opaque)) => {
+            !is_opaque && has_any_leaf(arena, &types, |ty| matches!(ty, Type::Function(_)))
+        }
+        None => true,
+    }
+}
+
+/// The types that what's at the path in a value of the type can have, and whether it's allowed to
+/// be any value too, unless one of the types on the way there couldn't be resolved.
+fn types_at(
+    arena: &mut Arena<Type>,
+    builtins: &BuiltinTypes,
+    id: TypeId,
+    path: &[TypePath],
+    is_other_variant: &dyn Fn(usize, TypeId) -> bool,
+) -> Option<(FxHashSet<TypeId>, bool)> {
     // A type that's recursive in several ways leads back to the same types at each step
     let mut types = FxHashSet::from_iter([substitute(arena, id)]);
     let mut is_opaque = false;
 
-    for step in path {
+    for depth in 0..=path.len() {
+        types = without_structs(arena, &types, |semantic| is_other_variant(depth, semantic));
+
         if has_any_leaf(arena, &types, |ty| matches!(ty, Type::Unresolved)) {
-            return true;
+            return None;
         }
 
-        // Any value can be a pair with a function in it
-        is_opaque |= has_any_leaf(arena, &types, is_opaque_leaf);
+        // Any value can be a pair with anything in it
+        is_opaque = is_opaque || allows_any_value(arena, builtins, &types);
 
-        types = parts(arena, &types, *step);
+        if let Some(&step) = path.get(depth) {
+            types = parts(arena, &types, step);
+        }
     }
 
-    has_any_leaf(arena, &types, |ty| matches!(ty, Type::Unresolved))
-        || (!is_opaque
-            && !has_any_leaf(arena, &types, is_opaque_leaf)
-            && has_any_leaf(arena, &types, |ty| matches!(ty, Type::Function(_))))
+    Some((types, is_opaque))
+}
+
+/// The types that a value can have, given the ones that it isn't. Unions are replaced with their
+/// members if any of them are left out.
+fn without_structs(
+    arena: &Arena<Type>,
+    types: &FxHashSet<TypeId>,
+    is_left_out: impl Fn(TypeId) -> bool,
+) -> FxHashSet<TypeId> {
+    let mut kept = FxHashSet::default();
+    let mut has_left_out = false;
+
+    for &ty in types {
+        for_each_leaf(arena, ty, Walk::ToStructs, |id, ty| match ty {
+            Type::Struct(ty) if is_left_out(ty.semantic) => has_left_out = true,
+            _ => {
+                kept.insert(id);
+            }
+        });
+    }
+
+    if has_left_out { kept } else { types.clone() }
+}
+
+/// Whether a value that can have any of the types can be any value: one of them is `Any` or a
+/// generic, or the ones that aren't functions spell out every value together, such as `Tree` in
+/// `type Tree = Bytes | (Tree, Tree)`.
+fn allows_any_value(
+    arena: &mut Arena<Type>,
+    builtins: &BuiltinTypes,
+    types: &FxHashSet<TypeId>,
+) -> bool {
+    let mut has_opaque = false;
+    let mut has_atom = false;
+    let mut has_pair = false;
+    let mut leaves = Vec::new();
+
+    for &ty in types {
+        for_each_leaf(arena, ty, Walk::Leaves, |id, ty| {
+            has_opaque |= is_opaque_leaf(ty);
+            has_atom |= matches!(ty, Type::Atom(_));
+            has_pair |= matches!(ty, Type::Pair(_));
+
+            if !matches!(ty, Type::Function(_)) {
+                leaves.push(id);
+            }
+        });
+    }
+
+    if has_opaque || !has_atom || !has_pair {
+        return has_opaque;
+    }
+
+    // Which atoms they are doesn't matter, as long as they can be any atom
+    leaves.sort_unstable();
+    let union = union_of_parts(arena, leaves);
+    compare(arena, builtins, builtins.recursive_any, union) <= Comparison::Cast
 }
 
 /// The types that a part of a value can have, given the types that the value can have. They've been
@@ -114,12 +236,61 @@ fn has_leaf(arena: &Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) -> bool) ->
     .is_break()
 }
 
-/// Whether the check looks at a part of a value of the type that the type doesn't say anything
-/// about, since it's `Any` or a generic there, so the part can be a function. Checking a part
-/// that's known to be a function is an error instead (see [`crate::CheckError::FunctionType`]).
-pub fn checks_opaque_value(arena: &mut Arena<Type>, id: TypeId, check: &Check) -> bool {
-    let types = FxHashSet::from_iter([substitute(arena, id)]);
-    checks_opaque_part(arena, &types, check)
+/// Whether the check looks at something in what's at the path in a value of the type that the type
+/// doesn't say anything about, since it's `Any` or a generic there, so it can be a function.
+/// Checking a part that's known to be a function is an error instead (see
+/// [`crate::CheckError::FunctionType`]). If the type isn't known, that's anything it looks at.
+pub fn checks_opaque_value(
+    arena: &mut Arena<Type>,
+    id: Option<TypeId>,
+    path: &[TypePath],
+    check: &Check,
+) -> bool {
+    let mut types = id.map(|id| FxHashSet::from_iter([substitute(arena, id)]));
+    let mut checks = vec![check];
+
+    for &step in path {
+        types = types
+            .filter(|types| !is_opaque(arena, types))
+            .map(|types| parts(arena, &types, step));
+        checks = checks
+            .into_iter()
+            .flat_map(|check| parts_of_check(check, step))
+            .collect();
+    }
+
+    checks.into_iter().any(|check| match &types {
+        Some(types) => checks_opaque_part(arena, types, check),
+        None => checks_anything(check),
+    })
+}
+
+/// What the check does with a part of a value that's a pair.
+fn parts_of_check(check: &Check, step: TypePath) -> Vec<&Check> {
+    match check {
+        Check::And(checks) | Check::Or(checks) => checks
+            .iter()
+            .flat_map(|check| parts_of_check(check, step))
+            .collect(),
+        Check::Pair(first, rest) => vec![match step {
+            TypePath::First => first,
+            TypePath::Rest => rest,
+        }],
+        Check::None
+        | Check::Impossible
+        | Check::IsAtom { .. }
+        | Check::IsPair { .. }
+        | Check::Atom(_) => Vec::new(),
+    }
+}
+
+/// Whether the check looks at the value at all.
+fn checks_anything(check: &Check) -> bool {
+    match check {
+        Check::None | Check::Impossible => false,
+        Check::And(checks) | Check::Or(checks) => checks.iter().any(checks_anything),
+        Check::IsAtom { .. } | Check::IsPair { .. } | Check::Atom(_) | Check::Pair(..) => true,
+    }
 }
 
 /// Like [`checks_opaque_value`], for a part that can have any of the types. They're kept in a set,
@@ -211,10 +382,57 @@ mod tests {
             (generic_pair, &rest, false),
         ] {
             assert_eq!(
-                checks_opaque_value(&mut db.arena, ty, check),
+                checks_opaque_value(&mut db.arena, Some(ty), &[], check),
                 expected,
                 "{} {check:?}",
                 db.name(ty)
+            );
+        }
+    }
+
+    #[test]
+    fn only_checks_of_what_is_at_the_path_matter() {
+        let mut db = Db::new();
+        let int = db.builtins.int;
+        let any = db.alloc(Type::Any);
+        let pair = db.pair(int, any);
+
+        let is_atom = Check::IsAtom {
+            can_be_truthy: true,
+        };
+        let first = Check::Pair(Box::new(is_atom.clone()), Box::new(Check::None));
+        let rest = Check::Pair(Box::new(Check::None), Box::new(is_atom.clone()));
+        let both = Check::And(vec![first.clone(), rest.clone()]);
+
+        for (ty, step, check, expected) in [
+            (Some(pair), TypePath::Rest, &rest, true),
+            (Some(pair), TypePath::Rest, &both, true),
+            (Some(pair), TypePath::Rest, &first, false),
+            (Some(pair), TypePath::Rest, &is_atom, false),
+            (Some(pair), TypePath::First, &first, false),
+            (Some(any), TypePath::First, &first, true),
+            (Some(any), TypePath::First, &rest, false),
+            (None, TypePath::First, &both, true),
+            (None, TypePath::First, &rest, false),
+        ] {
+            assert_eq!(
+                checks_opaque_value(&mut db.arena, ty, &[step], check),
+                expected,
+                "{ty:?} {step:?} {check:?}"
+            );
+        }
+
+        // What's in the rest can be anything, unlike the first
+        for (path, expected) in [
+            (&[][..], true),
+            (&[TypePath::First], false),
+            (&[TypePath::Rest], true),
+            (&[TypePath::Rest, TypePath::First], true),
+        ] {
+            assert_eq!(
+                contains_opaque_value(&mut db.arena, &db.builtins, pair, path, &|_, _| false),
+                expected,
+                "{path:?}"
             );
         }
     }
@@ -246,12 +464,17 @@ mod tests {
             })
         };
 
-        assert!(checks_opaque_value(&mut db.arena, opaque, &nested(3)));
+        assert!(checks_opaque_value(
+            &mut db.arena,
+            Some(opaque),
+            &[],
+            &nested(3)
+        ));
 
         let mut steps = |levels| {
             let check = nested(levels);
             let (is_opaque, steps) =
-                count_steps(|| checks_opaque_value(&mut db.arena, known, &check));
+                count_steps(|| checks_opaque_value(&mut db.arena, Some(known), &[], &check));
             assert!(!is_opaque);
             steps
         };
@@ -259,6 +482,14 @@ mod tests {
         // The number of ways to get to each level doesn't matter
         let (few, many) = (steps(8), steps(16));
         assert!(many < few * 3, "took {few} steps, then {many}");
+    }
+
+    fn contains_opaque(db: &mut Db, id: TypeId) -> bool {
+        contains_opaque_value(&mut db.arena, &db.builtins, id, &[], &|_, _| false)
+    }
+
+    fn is_function_at_path(db: &mut Db, id: TypeId, path: &[TypePath]) -> bool {
+        is_function_at(&mut db.arena, &db.builtins, id, path, &|_, _| false)
     }
 
     #[test]
@@ -276,16 +507,16 @@ mod tests {
 
         // The number of ways to get to an item doesn't matter
         let mut path = vec![TypePath::Rest; 32];
-        assert!(!is_function_at(&mut db.arena, items, &path));
+        assert!(!is_function_at_path(&mut db, items, &path));
         path.push(TypePath::First);
-        assert!(is_function_at(&mut db.arena, items, &path));
+        assert!(is_function_at_path(&mut db, items, &path));
 
         let pair = db.pair(function, any);
-        assert!(is_function_at(&mut db.arena, pair, &[TypePath::First]));
-        assert!(!is_function_at(&mut db.arena, pair, &[TypePath::Rest]));
-        assert!(!is_function_at(&mut db.arena, any, &[]));
+        assert!(is_function_at_path(&mut db, pair, &[TypePath::First]));
+        assert!(!is_function_at_path(&mut db, pair, &[TypePath::Rest]));
+        assert!(!is_function_at_path(&mut db, any, &[]));
         let either = db.union(&[function, pair]);
-        assert!(!is_function_at(&mut db.arena, either, &[TypePath::Rest]));
+        assert!(!is_function_at_path(&mut db, either, &[TypePath::Rest]));
 
         // A type that also allows any value doesn't say what's done with a function
         let generic = db.generic("T");
@@ -298,17 +529,106 @@ mod tests {
             ([int_pair, any], &[TypePath::First]),
         ] {
             let ty = db.union(&types);
-            assert!(!is_function_at(&mut db.arena, ty, path), "{}", db.name(ty));
+            assert!(!is_function_at_path(&mut db, ty, path), "{}", db.name(ty));
         }
         let or_int = db.union(&[function, int]);
-        assert!(is_function_at(&mut db.arena, or_int, &[]));
+        assert!(is_function_at_path(&mut db, or_int, &[]));
 
         // It isn't known what a type that's already been reported would have said
         let unresolved = db.builtins.unresolved;
-        assert!(is_function_at(&mut db.arena, unresolved, &[]));
-        assert!(is_function_at(&mut db.arena, unresolved, &[TypePath::Rest]));
-        assert!(!contains_opaque_value(&mut db.arena, unresolved));
-        assert!(contains_opaque_value(&mut db.arena, pair));
-        assert!(!contains_opaque_value(&mut db.arena, items));
+        assert!(is_function_at_path(&mut db, unresolved, &[]));
+        assert!(is_function_at_path(&mut db, unresolved, &[TypePath::Rest]));
+        assert!(!contains_opaque(&mut db, unresolved));
+        assert!(contains_opaque(&mut db, pair));
+        assert!(!contains_opaque(&mut db, items));
+    }
+    #[test]
+    fn type_that_spells_out_every_value_is_opaque() {
+        let mut db = Db::new();
+        let (int, bytes, bytes32, nil) = (
+            db.builtins.int,
+            db.builtins.bytes,
+            db.builtins.bytes32,
+            db.builtins.nil,
+        );
+        let function = db.function(&[int], int);
+
+        // type Tree = atom | (Tree, Tree);
+        let tree_of = |db: &mut Db, atoms: &[TypeId]| {
+            let tree = db.declare_alias("Tree", &[]);
+            let pair = db.pair(tree, tree);
+            let inner = db.union(&[atoms, &[pair]].concat());
+            db.define(tree, inner);
+            tree
+        };
+
+        for (atoms, expected) in [
+            (vec![bytes], true),
+            (vec![int], true),
+            (vec![function, bytes], true),
+            (vec![nil], false),
+            (vec![bytes32], false),
+            (vec![function], false),
+        ] {
+            let tree = tree_of(&mut db, &atoms);
+            let union = db.union(&[function, tree]);
+            let pair = db.pair(union, int);
+
+            for (ty, path) in [
+                (union, &[][..]),
+                (pair, &[TypePath::First]),
+                (union, &[TypePath::First]),
+            ] {
+                // Only the first two always have a function there
+                if path.is_empty() || ty == pair || atoms.contains(&function) {
+                    let name = db.name(ty);
+                    assert_eq!(is_function_at_path(&mut db, ty, path), !expected, "{name}");
+                }
+
+                let name = db.name(ty);
+                assert_eq!(contains_opaque(&mut db, ty), expected, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn other_variants_are_left_out() {
+        let mut db = Db::new();
+        let int = db.builtins.int;
+        let any = db.alloc(Type::Any);
+        let function = db.function(&[int], int);
+        let (with_function, with_any) = (db.pair(int, function), db.pair(int, any));
+        let call = db.strukt("Call", with_function);
+        let hash = db.strukt("Hash", with_any);
+        let either = db.union(&[call, hash]);
+        let pair = db.pair(either, int);
+
+        let semantic = |db: &Db, id: TypeId| match &db.arena[id] {
+            Type::Struct(ty) => ty.semantic,
+            _ => unreachable!(),
+        };
+        let (call, hash) = (semantic(&db, call), semantic(&db, hash));
+
+        let mut is_function = |ty, path: &[TypePath], at, other| {
+            is_function_at(&mut db.arena, &db.builtins, ty, path, &|depth, variant| {
+                depth == at && variant == other
+            })
+        };
+
+        assert!(is_function(either, &[TypePath::Rest], 0, hash));
+        assert!(!is_function(either, &[TypePath::Rest], 0, call));
+        assert!(!is_function(either, &[TypePath::Rest], 1, hash));
+        assert!(is_function(
+            pair,
+            &[TypePath::First, TypePath::Rest],
+            1,
+            hash
+        ));
+        assert!(!is_function(
+            pair,
+            &[TypePath::First, TypePath::Rest],
+            0,
+            hash
+        ));
     }
 }

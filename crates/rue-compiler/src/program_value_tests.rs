@@ -469,6 +469,60 @@ fn function_that_exposes_its_own_program_is_an_error() {
             "fn get() -> fn(x: Int) -> Bytes32 { puzzle }
             export fn puzzle(x: Int) -> Bytes32 { hash(get()) }",
         ),
+        (
+            "part of what it returns when it calls itself",
+            "export fn puzzle(x: Int) -> Any {
+                if x > 0 {
+                    let (_, program): (Int, Any) = (x, puzzle(x - 1));
+                    hash(program)
+                } else {
+                    puzzle
+                }
+            }",
+        ),
+        (
+            "a function in the solution",
+            "export fn puzzle(f: fn(value: Any) -> Bytes32) -> Bytes32 { f(puzzle) }",
+        ),
+        (
+            "a function in a struct in the solution",
+            "struct Solution { amount: Int, run: fn(amount: Int, ...rest: List<Any>) -> Bytes32 }
+            export fn puzzle(solution: Solution) -> Bytes32 {
+                let { run, amount } = solution;
+                run(amount, ...[amount, puzzle])
+            }",
+        ),
+        (
+            "a function that one in the solution returns",
+            "type Hash = fn(value: Any) -> Bytes32;
+            export fn puzzle(get_hash: fn() -> Hash) -> Bytes32 { get_hash()(puzzle) }",
+        ),
+        (
+            "a debug statement, if it's a part of its own program",
+            "fn apply(f: fn(x: Int) -> Int, x: Int) -> Int { f(x) }
+            export fn puzzle(x: Int) -> Int {
+                debug hash(puzzle);
+                if x > 0 { apply(puzzle, x - 1) } else { 0 }
+            }",
+        ),
+        (
+            "the message of an assert in a helper",
+            "fn apply(f: fn(x: Int) -> Int, x: Int) -> Int { assert x > 0, hash(f); f(x) }
+            export fn puzzle(x: Int) -> Int { if x > 0 { apply(puzzle, x - 1) } else { 0 } }",
+        ),
+        (
+            "a helper that's also given what isn't hashed",
+            "fn check(value: Any, is_hashed: Bool) -> Bytes32 {
+                if is_hashed { hash(value) } else { hash(nil) }
+            }
+            export fn puzzle(x: Int) -> Bytes32 { hash([check(x, false), check(puzzle, x > 0)]) }",
+        ),
+        (
+            "a value that a lambda captures",
+            "fn hash_later(value: Any) -> fn() -> Bytes32 { fn() => hash(value) }
+            fn run(f: fn() -> Bytes32) -> Bytes32 { f() }
+            export fn puzzle(x: Int) -> Bytes32 { hash([run(hash_later(x)), run(hash_later(puzzle))]) }",
+        ),
     ] {
         let errors = program_value_errors(source);
         let references = errors.len();
@@ -724,6 +778,102 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
             test fn hashes() { assert puzzle(1) == 2; assert hash(puzzle).length == 32; }",
         ),
         (
+            "a helper that returns part of its argument, for the function and what's hashed",
+            "fn second(pair: (Any, Any)) -> Any { let value = pair.rest; value }
+            fn apply(f: Any, x: Int) -> Int { unchecked_cast::<fn(x: Int) -> Int>(f)(x) }
+            export fn main(x: Int) -> Int {
+                if x > 0 { apply(second((x, main)), x) } else { hash(second((x, x))).length }
+            }",
+        ),
+        (
+            "a helper that goes through a list, for the function and what's hashed",
+            "fn map<T, U>(list: List<T>, f: fn(item: T) -> U) -> List<U> {
+                if list is nil { return nil; }
+                [f(list.first), ...map(list.rest, f)]
+            }
+            export fn main(x: Int, data: List<Any>) -> List<Any> {
+                if x > 0 {
+                    map([main, main], fn(f) => f(x - 1, data))
+                } else {
+                    map(data, fn(item) => hash(item))
+                }
+            }",
+        ),
+        (
+            "a helper that calls a function with a value, for the function and what's hashed",
+            "fn call<T, U>(f: fn(value: T) -> U, value: T) -> U { f(value) }
+            fn run(f: fn(x: Int) -> Int) -> Int { f(1) }
+            export fn main(x: Int) -> Int {
+                if x > 0 { call(run, main) } else { call(hash, x).length }
+            }",
+        ),
+        (
+            "a list that's built by recursion, for the function and what's hashed",
+            "fn repeat(count: Int, value: Any) -> List<Any> {
+                if count > 0 { [value, ...repeat(count - 1, value)] } else { [] }
+            }
+            fn call_first(functions: List<Any>, x: Int) -> Int {
+                if functions is nil { x } else { unchecked_cast::<fn(x: Int) -> Int>(functions.first)(x) }
+            }
+            export fn main(x: Int) -> Int {
+                if x > 0 { call_first(repeat(x, main), x - 1) } else { hash(repeat(x, x)).length }
+            }",
+        ),
+        (
+            "a lambda that captures the function, and another that captures what's hashed",
+            "fn wrap<T>(value: T) -> fn() -> T { fn() => value }
+            fn apply(f: fn(x: Int) -> Int, x: Int) -> Int { f(x) }
+            export fn main(x: Int) -> Int {
+                if x > 0 { apply(wrap(main)(), x - 1) } else { hash(wrap(x)()).length }
+            }",
+        ),
+        (
+            "a loop over the function, and another over what's hashed",
+            "export fn main(x: Int) -> List<Any> {
+                if x > 0 { for f in [main] { f(x - 1) } } else { for y in [x] { hash(y) } }
+            }",
+        ),
+        (
+            "a field that's matched, for a function that could be anywhere in it",
+            "enum Action { Run { value: Any, amount: Int }, Skip { amount: Int, value: Any } }
+            fn repeat(count: Int, value: Any) -> List<Any> {
+                if count > 0 { [value, ...repeat(count - 1, value)] } else { [] }
+            }
+            fn last(values: List<Any>, value: Any) -> Any {
+                if values is nil { value } else { last(values.rest, values.first) }
+            }
+            fn value_of(action: Action) -> Any {
+                match action {
+                    Action::Run { value, amount: _ } => value,
+                    Action::Skip { value, amount: _ } => value,
+                }
+            }
+            fn amount_of(job: (Int, Action)) -> Int {
+                match job.rest { Action::Run => 1, _ => job.first }
+            }
+            fn last_action(count: Int, action: Action, value: Any) -> Action {
+                if count > 0 {
+                    last_action(count - 1, Action::Skip { amount: count, value: action }, value)
+                } else {
+                    action
+                }
+            }
+            export fn main(x: Int) -> Int {
+                let value = value_of(Action::Run { value: last(repeat(x, main), nil), amount: x });
+                let action = last_action(x, Action::Run { value: main, amount: x }, main);
+                if amount_of((x, action)) > 0 {
+                    unchecked_cast::<fn(x: Int) -> Int>(value)(x - 1)
+                } else {
+                    x
+                }
+            }",
+        ),
+        (
+            "a function in the solution that says it's given a function",
+            "type Puzzle = fn(run: fn(puzzle: Puzzle) -> Int) -> Int;
+            export fn puzzle(run: fn(puzzle: Puzzle) -> Int) -> Int { run(puzzle) }",
+        ),
+        (
             "code that isn't built",
             "export fn puzzle(x: Int) -> Int { debug hash(puzzle); assert x > 0, hash(puzzle); x }",
         ),
@@ -773,6 +923,102 @@ export fn runtime_hash() -> Bytes32 {{
             );
         }
     }
+}
+
+/// A function's own program doesn't have what's only in a debug build of it, so it's still that
+/// program there.
+#[test]
+fn function_that_hashes_itself_in_a_debug_build_is_the_release_build() {
+    let source = format!(
+        "{TREE_HASH}
+fn fail(x: Int) {{
+    assert x > 0, hash(puzzle);
+}}
+
+export fn puzzle(x: Int) -> Int {{
+    fail(x);
+    x * 2
+}}
+"
+    );
+    let expected = build_hash(&source, CompilerOptions::default(), "puzzle");
+
+    let mut compiled = compile_with_options(&source, CompilerOptions::debug());
+    compiled.assert_no_errors();
+    let mut allocator = Allocator::new();
+    let program = export(&mut compiled, &mut allocator, "puzzle");
+
+    assert_eq!(
+        run_with_solution(&mut allocator, program, "(4)"),
+        Ok("8".to_string())
+    );
+    assert_eq!(
+        run_with_solution(&mut allocator, program, "(0)"),
+        Err(format!(
+            "(\"assertion failed at main.rue:11:5\" {expected})"
+        ))
+    );
+}
+
+/// Only so many calls of a function are told apart, but none of them are left out.
+#[test]
+fn functions_with_many_calls_are_followed() {
+    use std::fmt::Write;
+
+    // Each function calls the next one with its argument in either part of a pair
+    let mut nested = String::new();
+    for index in 0..16 {
+        let next = index + 1;
+        writeln!(
+            nested,
+            "fn wrap{index}(x: Int, value: Any) -> Any {{
+                if x > {index} {{ wrap{next}(x, (value, x)) }} else {{ wrap{next}(x, (x, value)) }}
+            }}"
+        )
+        .unwrap();
+    }
+
+    let puzzle = "export fn puzzle(x: Int) -> Any { wrap0(x, puzzle) }";
+    let last = "fn wrap16(x: Int, value: Any) -> Any";
+    assert_eq!(
+        program_value_errors(&format!("{nested}{last} {{ hash(value) }}{puzzle}")),
+        ["puzzle"]
+    );
+    assert!(program_value_errors(&format!("{nested}{last} {{ [x, value] }}{puzzle}")).is_empty());
+
+    // A list builder that's called with many functions, where the last of them is hashed
+    let mut many = "fn repeat(count: Int, value: Any) -> List<Any> {
+        if count > 0 { [value, ...repeat(count - 1, value)] } else { [] }
+    }
+    fn hash_last(x: Int) -> Bytes32 { hash(repeat(x, last)) }
+    export fn last(x: Int) -> Bytes32 { hash_last(x) }"
+        .to_string();
+    for index in 0..300 {
+        writeln!(
+            many,
+            "export fn puzzle{index}(x: Int) -> List<Any> {{ repeat(x, puzzle{index}) }}"
+        )
+        .unwrap();
+    }
+    assert_eq!(program_value_errors(&many), ["last"]);
+
+    // Lambdas that capture each other in so many ways that none of the calls are told apart
+    let mut lambdas = "type F = fn(value: Any) -> Any;".to_string();
+    for index in 0..8 {
+        let (next, other) = ((index + 1) % 8, (index + 3) % 8);
+        writeln!(
+            lambdas,
+            "fn wrap{index}(x: Int, f: F) -> F {{
+                if x == 0 {{ return f; }}
+                if x > 9 {{ return wrap{next}(x - 1, fn(value) => f((x, f(value)))); }}
+                wrap{other}(x - 1, fn(value) => (f(value), f))
+            }}"
+        )
+        .unwrap();
+    }
+    lambdas +=
+        "export fn main(x: Int) -> Bytes32 { hash(wrap0(x, fn(value) => (value, main))(x)) }";
+    assert_eq!(program_value_errors(&lambdas), ["main"]);
 }
 
 /// A function that's used as a value more than once is in the program once, like a constant
