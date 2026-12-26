@@ -38,6 +38,7 @@ use crate::{
     SyntaxItemKind, SyntaxMap,
     generic_guards::{
         GenericGuard, GenericGuards, GenericGuardsCheckpoint, Instantiation, PartialReference,
+        Remaining,
     },
     narrowed_with_references,
 };
@@ -1600,7 +1601,13 @@ impl Compiler {
             let mut raw = original;
 
             for (path, replacement) in paths {
-                ty = replace_type(&mut self.db, &builtins, ty, replacement, &path);
+                let narrowed = replace_type(&mut self.db, &builtins, ty, replacement, &path);
+
+                ty = if path.is_empty() {
+                    self.keep_remaining(ty, replacement, narrowed)
+                } else {
+                    narrowed
+                };
 
                 if has_raw {
                     raw = replace_type(&mut self.db, &builtins, raw, replacement, &path);
@@ -1641,7 +1648,34 @@ impl Compiler {
 
     pub fn merge_mappings(&mut self, a: &Mappings, b: &Mappings) -> Mappings {
         let builtins = self.builtins.types;
-        merge_mappings(&mut self.db, &builtins, a, b)
+        let mut merged = merge_mappings(&mut self.db, &builtins, a, b);
+
+        for (symbol, paths) in &mut merged {
+            for (path, ty) in paths {
+                let get = |mappings: &Mappings| mappings.get(symbol)?.get(path).copied();
+
+                if let (Some(a), Some(b)) = (get(a), get(b)) {
+                    *ty = self.keep_remaining(a, b, *ty);
+                }
+            }
+        }
+
+        merged
+    }
+
+    /// If a type is what's left once guards on a generic fail, the type that `base` is once it's
+    /// narrowed to it is also what they leave of `base` (see [`Self::subtract_type`]).
+    fn keep_remaining(&mut self, base: TypeId, remaining: TypeId, narrowed: TypeId) -> TypeId {
+        let mut left = base;
+
+        for to in self.generic_guards.subtracted(base, remaining) {
+            let ty = self.alloc_type(Type::Ref(narrowed));
+            self.generic_guards
+                .add_remaining(ty, Remaining { from: left, to });
+            left = ty;
+        }
+
+        if left == base { narrowed } else { left }
     }
 
     /// Enters a context where `return` statements exit to the given target. If the target
@@ -1964,6 +1998,7 @@ impl Compiler {
     /// arm at the given location fails. A struct with too many combinations of its fields left to
     /// narrow it by is merged instead, which is recorded for the `imprecise_narrowing` lint.
     pub fn subtract_type(&mut self, srcloc: &SrcLoc, from: TypeId, to: TypeId) -> TypeId {
+        let first_new = self.db.types().len();
         let subtracted =
             rue_types::subtract_detailed(self.db.types_mut(), &self.builtins.types, from, to);
 
@@ -1978,7 +2013,24 @@ impl Compiler {
                 });
         }
 
-        subtracted.type_id
+        if function_values(self.db.types_mut(), from)
+            .generics
+            .is_empty()
+        {
+            return subtracted.type_id;
+        }
+
+        // What's left can depend on what the generics are, so it's worked out again once they're
+        // known. That goes by the type, so it has to be a new one.
+        let remaining = if subtracted.type_id.index() < first_new {
+            self.alloc_type(Type::Ref(subtracted.type_id))
+        } else {
+            subtracted.type_id
+        };
+
+        self.generic_guards
+            .add_remaining(remaining, Remaining { from, to });
+        remaining
     }
 
     /// The check that a value of type `from` needs at runtime to tell whether it's a `to`, or

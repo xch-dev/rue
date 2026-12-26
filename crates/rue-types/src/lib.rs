@@ -36,8 +36,9 @@ pub use opaque::*;
 pub use regular::*;
 pub use scc::*;
 pub use stack::grow_stack;
+pub use steps::step;
 pub(crate) use steps::{
-    abandoned_pass, compare_memo_enabled, comparison_step_limit, fixpoint_budget, step,
+    abandoned_pass, compare_memo_enabled, comparison_step_limit, fixpoint_budget,
 };
 #[cfg(feature = "step-counter")]
 pub use steps::{
