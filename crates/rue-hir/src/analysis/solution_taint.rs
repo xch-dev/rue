@@ -174,12 +174,17 @@
 //! `malleable_condition`.
 //!
 //! Path-separated alternatives are tracked through `if` expressions, block exits, visible
-//! function calls and list literals (whose `first`/`rest` fields are recorded), so a bound
-//! value on one path doesn't silence an unbound one on another. They are not tracked through:
-//! field projections on a value that's one of several depending on the path (the fields aren't
-//! kept per alternative); opaque calls (a solution-chosen callee's result is judged from its
-//! merged taint); and loops (a loop's items are judged from the merged taint). Each of these
-//! can silence a finding that the merged-taint rule would report.
+//! function calls, list literals (built from the end like cons cells, with `first`/`rest`
+//! fields recorded), struct and pair construction, and binary operators, so a bound value on
+//! one path doesn't silence an unbound one on another. Alternatives are combined as a cross
+//! product at construction sites and joined (fields included) at `if` joins, capped with
+//! deduplication and a fail-closed fallback to one alternative per taint entry. They are not
+//! tracked through: field projections on a value returned by a helper with an early return
+//! (the fields aren't joined across return paths); opaque calls (a solution-chosen callee's
+//! result is split into one alternative per taint entry); loops over non-literal lists; ids
+//! chosen by an `if` or early return (judged as a whole); recursion (only the first iteration
+//! is checked); struct updates; and variadic parameters. Each of these can silence a finding
+//! that the merged-taint rule would report.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
