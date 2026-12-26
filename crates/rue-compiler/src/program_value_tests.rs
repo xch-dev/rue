@@ -608,6 +608,22 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
             }",
         ),
         (
+            "a cast of the function, and another of what's hashed",
+            "fn apply(f: fn(x: Int) -> Int, x: Int) -> Int { f(x) }
+            export fn main(x: Int, extra: Any) -> Int {
+                let f = unchecked_cast::<fn(x: Int) -> Int>(main);
+                if x > 0 { apply(f, x) } else { sha256(unchecked_cast::<Bytes>(extra)).length }
+            }",
+        ),
+        (
+            "a helper that returns its argument, for the function and what's hashed",
+            "fn id(value: Any) -> Any { value }
+            fn apply(f: Any, x: Int) -> Int { unchecked_cast::<fn(x: Int) -> Int>(f)(x) }
+            export fn main(x: Int, extra: Any) -> Int {
+                if x > 0 { apply(id(main), x) } else { hash(id(extra)).length }
+            }",
+        ),
+        (
             "what's next to a function in a struct",
             "struct Job { run: fn(x: Int, solution: Any) -> Int, solution: Any }
             fn exec(job: Job, x: Int) -> Int {

@@ -22,8 +22,9 @@
 //!
 //! The same code can be in more than one program, where a function's value is something else, so
 //! what's in a function's own program is followed separately (see [`Context`]). Every call to a
-//! function in the same program is followed together, and a value that's nested too deeply (which
-//! recursion can do) is only told apart from what's next to it by its type.
+//! function in the same program is followed together, unless all it does is return a parameter, and
+//! a value that's nested too deeply (which recursion can do) is only told apart from what's next to
+//! it by its type.
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,8 +35,8 @@ use rue_types::{
 };
 
 use crate::{
-    Database, FieldAccess, FieldKind, FunctionCall, FunctionKind, Hir, HirId, ParameterSymbol,
-    Statement, Symbol, SymbolId, UnaryOp,
+    Database, FieldAccess, FieldKind, FunctionCall, FunctionKind, FunctionSymbol, Hir, HirId,
+    ParameterSymbol, Statement, Symbol, SymbolId, UnaryOp,
     program_value::{find_value_references, is_candidate},
     reachable_body, reachable_statements,
 };
@@ -434,8 +435,17 @@ impl<'a> Flow<'a> {
         let arguments: Vec<Contents> = call.args.iter().map(|&arg| self.visit(code, arg)).collect();
 
         if let Hir::Reference(symbol) = *self.db.hir(self.db.without_casts(call.function))
-            && matches!(self.db.symbol(symbol), Symbol::Function(_))
+            && let Symbol::Function(function) = self.db.symbol(symbol)
         {
+            // It's the same as its argument, rather than what every call of it is given
+            if function.nil_terminated
+                && call.nil_terminated
+                && function.parameters.len() == arguments.len()
+                && let Some(index) = returned_parameter(self.db, function)
+            {
+                return arguments[index].clone();
+            }
+
             let callee = (code.0, symbol);
             self.pending.insert(callee);
             self.pass_arguments(callee, &arguments, call.nil_terminated);
@@ -755,6 +765,23 @@ impl Position {
             within: self.within,
         })
     }
+}
+
+/// The parameter that the function returns, if that's all it does, such as `unchecked_cast`.
+fn returned_parameter(db: &Database, function: &FunctionSymbol) -> Option<usize> {
+    let mut body = db.without_casts(function.body);
+
+    while let Hir::Block(block) = db.hir(body)
+        && block.statements.is_empty()
+    {
+        body = db.without_casts(block.body?);
+    }
+
+    let Hir::Reference(symbol) = db.hir(body) else {
+        return None;
+    };
+
+    function.parameters.iter().position(|p| p == symbol)
 }
 
 fn in_place(place: Place) -> Contents {
