@@ -173,6 +173,15 @@
 //! signature is reported; a recursion that swaps the announcer is caught only by
 //! `malleable_condition`.
 //!
+//! Path-separated alternatives are tracked through `if` expressions, block exits and visible
+//! function calls, so a bound value on one path doesn't silence an unbound one on another.
+//! They are not tracked through: field projections on a value that's one of several (the
+//! fields aren't kept per alternative); list element access (a list's items aren't recorded
+//! as `first`/`rest` fields); opaque calls (a solution-chosen callee's result is judged from
+//! its merged taint); loops (a loop's items are judged from the merged taint); and `unchecked_cast`
+//! around the preimage or the id (the cast isn't looked through when splitting the hash).
+//! Each of these can silence a finding that the merged-taint rule would report.
+//!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
 //!   branches of an `if` it controls) isn't tracked, only the data that flows into the fields
@@ -2996,27 +3005,59 @@ fn unbound_announcements(
             continue;
         }
         let chosen = |part: &Part| -> Option<Vec<(SymbolId, Vec<String>)>> {
-            if part.curried {
-                return None;
-            }
+            // Path-separated alternatives: a part is reported when ANY path holds solution
+            // data with no anchor on that path. Within one alternative (one path), an anchor
+            // binds the whole alternative — that's the accepted "one anchor binds the whole
+            // part" rule. Across alternatives (different paths), a bound value on one path
+            // doesn't silence an unbound one on another. When there are no alternatives (the
+            // value isn't one of several depending on the path), the merged taint is checked
+            // as a single alternative.
+            let single;
+            let alternatives: &[Alternative] = if part.alternatives.is_empty() {
+                single = Alternative {
+                    taint: part.taint.clone(),
+                    curried: part.curried,
+                };
+                std::slice::from_ref(&single)
+            } else {
+                &part.alternatives
+            };
             let mut flows = Vec::new();
-            for entry in &part.taint {
-                if bound_at(
-                    record.region,
-                    entry.parameter,
-                    &entry.path,
-                    &entry.loop_root,
-                    coverage,
-                    false,
-                ) {
-                    return None;
+            let mut any_unbound = false;
+            for alt in alternatives {
+                if alt.curried {
+                    continue;
                 }
-                // The tail of a struct that's updated isn't a field, so the struct is named
-                let path: Vec<String> = shown_path(&entry.path)
-                    .into_iter()
-                    .take_while(|name| !name.starts_with('{'))
-                    .collect();
-                flows.push((entry.parameter, path));
+                let mut alt_flows = Vec::new();
+                let mut has_anchor = false;
+                for entry in &alt.taint {
+                    if bound_at(
+                        record.region,
+                        entry.parameter,
+                        &entry.path,
+                        &entry.loop_root,
+                        coverage,
+                        false,
+                    ) {
+                        has_anchor = true;
+                        continue;
+                    }
+                    // The tail of a struct that's updated isn't a field, so the struct is named
+                    let path: Vec<String> = shown_path(&entry.path)
+                        .into_iter()
+                        .take_while(|name| !name.starts_with('{'))
+                        .collect();
+                    alt_flows.push((entry.parameter, path));
+                }
+                // An anchor anywhere in this path binds the whole path (accepted limit); only
+                // a path with solution data and no anchor is reported.
+                if !has_anchor && !alt_flows.is_empty() {
+                    any_unbound = true;
+                    flows.extend(alt_flows);
+                }
+            }
+            if !any_unbound {
+                return None;
             }
             flows.sort_by_key(|(parameter, path)| (parameter.index(), path.clone()));
             flows.dedup();
@@ -4075,12 +4116,24 @@ struct LoopRead {
     positions: Vec<Position>,
 }
 
+/// One path's worth of solution data in a value that's one of several depending on the path.
+/// A value carries one alternative per path, so a bound value on one path doesn't silence an
+/// unbound one on another (see the module docs, "Assertions about other spends").
+#[derive(Clone, Default)]
+struct Alternative {
+    taint: Taint,
+    curried: bool,
+}
+
 /// What a part of an assertion's first argument is built from.
 #[derive(Clone, Default)]
 struct Part {
     taint: Taint,
     /// Whether it derives from a `#[curried]` parameter of the entrypoint.
     curried: bool,
+    /// The path-separated alternatives: one per path the value can take. A part is reported
+    /// when any alternative holds solution data that isn't curried or pinned.
+    alternatives: Vec<Alternative>,
 }
 
 /// A field of a struct initializer in output position, whatever its value: if the struct turns
@@ -4367,6 +4420,30 @@ impl Walker<'_> {
             let part = &mut parts[usize::from(index > 0)];
             part.taint.extend(value.taint);
             part.curried |= value.curried;
+            // Leaves of one concatenation are on the same path: when every leaf carries a
+            // single alternative, merge them into one. When any leaf carries several (it's
+            // one of several values depending on the path), keep them separate — this is
+            // conservative (fail-closed): alternatives from different leaves are treated as
+            // different paths, which can only over-report.
+            if value.alternatives.len() == 1 && part.alternatives.len() <= 1 {
+                if part.alternatives.is_empty() {
+                    part.alternatives = value.alternatives;
+                } else {
+                    let existing = part.alternatives.pop().unwrap();
+                    let incoming = value.alternatives.into_iter().next().unwrap();
+                    part.alternatives.push(Alternative {
+                        taint: existing.taint.into_iter().chain(incoming.taint).collect(),
+                        curried: existing.curried || incoming.curried,
+                    });
+                }
+            } else {
+                part.alternatives.extend(value.alternatives);
+            }
+        }
+        for part in &mut parts {
+            if part.alternatives.len() > ALTERNATIVES_CAP {
+                part.alternatives.truncate(ALTERNATIVES_CAP);
+            }
         }
         Some(parts)
     }
@@ -4538,6 +4615,11 @@ impl Walker<'_> {
         }
         let outer_cut = std::mem::take(&mut self.cut_loops);
         let mut value = rue_types::grow_stack(|| self.value_of_inner(hir, env, depth));
+        // Default: a value that didn't explicitly set its alternatives isn't one of several
+        // depending on the path, so it carries a single alternative with its own taint.
+        if value.alternatives.is_empty() {
+            value.set_single_alternative();
+        }
         let cut = std::mem::replace(&mut self.cut_loops, outer_cut);
         self.cut_loops.extend(&cut);
         // The size of the taint sets is work too: a chain that doubles its entries each call
@@ -4795,6 +4877,15 @@ impl Walker<'_> {
                 value.taint = derived(then_value.taint);
                 value.taint.extend(derived(else_value.taint));
                 value.unknown = then_value.unknown || else_value.unknown;
+                // Path-separated alternatives: each branch keeps its own, so a bound value on
+                // one path doesn't silence an unbound one on the other.
+                value.alternatives = then_value.alternatives;
+                value.alternatives.extend(else_value.alternatives);
+                if value.alternatives.len() > ALTERNATIVES_CAP {
+                    value.alternatives.truncate(ALTERNATIVES_CAP);
+                    value.merge_alternatives();
+                    value.set_single_alternative();
+                }
             }
             Hir::Block(block) => {
                 value = self.block_value(block, env, depth);
@@ -4839,6 +4930,7 @@ impl Walker<'_> {
                         value.taint = body.taint;
                         value.unknown = body.unknown;
                         value.curried = body.curried;
+                        value.alternatives = body.alternatives;
                         // The result is exactly what the body constructs, so its resolved
                         // fields and its purity carry over: a call that returns a parameter
                         // unchanged keeps the parameter's path.
@@ -4911,6 +5003,7 @@ impl Walker<'_> {
                     value.curried = body.curried;
                     value.taint = derived(body.taint);
                     value.unknown = true;
+                    value.alternatives = body.alternatives;
                 }
             }
             // A guard's value is a Bool that doesn't carry the checked value's data.
@@ -5018,12 +5111,14 @@ impl Walker<'_> {
                     value.curried = joined(&value, &returned);
                     value.taint.extend(returned.taint.iter().cloned());
                     value.unknown |= returned.unknown;
+                    value.alternatives.extend(returned.alternatives);
                 }
                 Statement::If(statement) => {
                     let exits = self.exits_of(statement.then, env, depth);
                     value.curried = joined(&value, &exits);
                     value.taint.extend(derived(exits.taint));
                     value.unknown |= exits.unknown;
+                    value.alternatives.extend(exits.alternatives);
                     may_return |= control_may_return(self.db, statement.then);
                 }
                 Statement::Control(statement) => {
@@ -5031,6 +5126,7 @@ impl Walker<'_> {
                     value.curried = joined(&value, &exits);
                     value.taint.extend(derived(exits.taint));
                     value.unknown |= exits.unknown;
+                    value.alternatives.extend(exits.alternatives);
                     may_return |= statement.may_return;
                 }
                 _ => {}
@@ -5045,6 +5141,12 @@ impl Walker<'_> {
                 value.taint.extend(body_value.taint.iter().cloned());
             }
             value.unknown |= body_value.unknown;
+            value.alternatives.extend(body_value.alternatives);
+        }
+        if value.alternatives.len() > ALTERNATIVES_CAP {
+            value.alternatives.truncate(ALTERNATIVES_CAP);
+            value.merge_alternatives();
+            value.set_single_alternative();
         }
         value
     }
@@ -5062,18 +5164,21 @@ impl Walker<'_> {
                             value.curried = joined(&value, &returned);
                             value.taint.extend(returned.taint.iter().cloned());
                             value.unknown |= returned.unknown;
+                            value.alternatives.extend(returned.alternatives);
                         }
                         Statement::If(statement) => {
                             let exits = self.exits_of(statement.then, env, depth.saturating_sub(1));
                             value.curried = joined(&value, &exits);
                             value.taint.extend(exits.taint.iter().cloned());
                             value.unknown |= exits.unknown;
+                            value.alternatives.extend(exits.alternatives);
                         }
                         Statement::Control(statement) => {
                             let exits = self.exits_of(statement.hir, env, depth.saturating_sub(1));
                             value.curried = joined(&value, &exits);
                             value.taint.extend(exits.taint.iter().cloned());
                             value.unknown |= exits.unknown;
+                            value.alternatives.extend(exits.alternatives);
                         }
                         _ => {}
                     }
@@ -5085,9 +5190,15 @@ impl Walker<'_> {
                     value.curried = joined(&value, &exits);
                     value.taint.extend(exits.taint.iter().cloned());
                     value.unknown |= exits.unknown;
+                    value.alternatives.extend(exits.alternatives);
                 }
             }
             _ => {}
+        }
+        if value.alternatives.len() > ALTERNATIVES_CAP {
+            value.alternatives.truncate(ALTERNATIVES_CAP);
+            value.merge_alternatives();
+            value.set_single_alternative();
         }
         value
     }
@@ -5490,6 +5601,7 @@ impl Walker<'_> {
                         whole: Part {
                             taint: field_value.taint.clone(),
                             curried: field_value.curried,
+                            alternatives: field_value.alternatives.clone(),
                         },
                         parts,
                         region,
@@ -5569,6 +5681,7 @@ impl Walker<'_> {
                         whole: Part {
                             taint: tail_value.taint.clone(),
                             curried: tail_value.curried,
+                            alternatives: tail_value.alternatives.clone(),
                         },
                         parts: None,
                         region,
@@ -7927,6 +8040,12 @@ struct Value {
     /// Whether the value derives from a `#[curried]` parameter of the entrypoint: something that
     /// whoever provides the solution can't choose. Carried wherever `unknown` is.
     curried: bool,
+    /// The path-separated alternatives: one per path the value can take, each with its own
+    /// taint and curried flag. Used by `unbound_announcement` to tell "an anchor and a
+    /// solution value in the same hash" (bound, accepted) from "an anchor on one path and a
+    /// solution value on another" (reported). The merged `taint` and `curried` above are
+    /// kept for `malleable_condition`, which shares this walk.
+    alternatives: Vec<Alternative>,
     /// Whether the value is exactly a parameter or a chain of projections on one, so a
     /// further projection extends the path precisely. Construction, calls, operations and
     /// conditionals clear it: their results can't be named by a field path, so projecting
@@ -7935,6 +8054,37 @@ struct Value {
     /// The layout that the value is read as, if it's not the one that it was given: a field that's
     /// read from it is only the same one as another that's read as the same layout.
     view: Option<u64>,
+}
+
+/// The cap on how many alternatives a value can carry before they're merged into one (fail
+/// closed: the merged alternative holds all the taint, so nothing is missed, but a bound value
+/// on one path can silence an unbound one on another — documented as a limit).
+const ALTERNATIVES_CAP: usize = 64;
+
+impl Value {
+    /// The alternatives of a value that isn't one of several depending on the path: a single
+    /// alternative holding its own taint and curried flag.
+    fn single_alternative(&self) -> Vec<Alternative> {
+        vec![Alternative {
+            taint: self.taint.clone(),
+            curried: self.curried,
+        }]
+    }
+
+    /// Set the alternatives from the merged taint and curried flag, for values that aren't
+    /// one of several depending on the path.
+    fn set_single_alternative(&mut self) {
+        self.alternatives = self.single_alternative();
+    }
+
+    /// Merge the alternatives into the taint and curried flag, for consumers that don't
+    /// distinguish paths (`malleable_condition`).
+    fn merge_alternatives(&mut self) {
+        for alt in &self.alternatives {
+            self.taint.extend(alt.taint.iter().cloned());
+            self.curried |= alt.curried;
+        }
+    }
 }
 
 /// Separates a field's name in a path from the layout that it's read by (see `Value::view`).
