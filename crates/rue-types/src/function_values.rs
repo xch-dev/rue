@@ -1,6 +1,6 @@
 use id_arena::Arena;
 
-use crate::{FxHashSet, Type, TypeId, substitute};
+use crate::{Type, TypeId, substitute, walk_parts};
 
 /// What can be a function in a value of a type.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -15,26 +15,19 @@ pub struct FunctionValues {
 /// Finds what can be a function anywhere in a value of the type.
 pub fn function_values(arena: &mut Arena<Type>, id: TypeId) -> FunctionValues {
     let mut values = FunctionValues::default();
-    let mut stack = vec![substitute(arena, id)];
-    let mut visited = FxHashSet::default();
 
-    while let Some(id) = stack.pop() {
-        if !visited.insert(id) {
-            continue;
-        }
+    let id = substitute(arena, id);
 
-        match &arena[id] {
+    walk_parts(arena, id, |id, ty| {
+        match ty {
             Type::Function(_) => values.has_function = true,
             Type::Generic(_) => values.generics.push(id),
-            Type::Unresolved | Type::Never | Type::Any | Type::Atom(_) => {}
-            Type::Pair(pair) => stack.extend([pair.rest, pair.first]),
-            Type::Union(union) => stack.extend(union.types.iter().rev()),
-            Type::Struct(ty) => stack.push(ty.inner),
-            Type::Alias(alias) => stack.push(alias.inner),
-            &Type::Ref(inner) => stack.push(inner),
-            Type::Apply(_) => unreachable!("the type was substituted"),
+            _ => {}
         }
-    }
+
+        // Keeps going, since every generic is wanted
+        false
+    });
 
     values
 }

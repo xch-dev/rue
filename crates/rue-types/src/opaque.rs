@@ -31,8 +31,9 @@ pub fn may_contain_function(arena: &mut Arena<Type>, builtins: &BuiltinTypes, id
 }
 
 /// Goes through the types that each part of a value of the type can have, and what they're made
-/// of, until one is found that's looked for. The type has been substituted already.
-fn walk_parts(
+/// of, until one is found that's looked for. The type has been substituted already. The parameters
+/// and return type of a function aren't parts of it.
+pub(crate) fn walk_parts(
     arena: &Arena<Type>,
     id: TypeId,
     mut is_found: impl FnMut(TypeId, &Type) -> bool,
