@@ -328,6 +328,16 @@ fn function_that_exposes_its_own_program_is_an_error() {
             export fn puzzle(x: Int) -> Bytes32 { outer(puzzle) }",
         ),
         (
+            "a helper that returns its second argument",
+            "fn second(a: Any, b: Any) -> Any { b }
+            export fn puzzle(x: Int) -> Bytes32 { hash(second(x, puzzle)) }",
+        ),
+        (
+            "an argument that isn't used",
+            "fn second(a: Any, b: Any) -> Any { b }
+            export fn puzzle(x: Int) -> Any { second(hash(puzzle), x) }",
+        ),
+        (
             "a rest parameter",
             "fn hash_all(...values: List<Any>) -> Bytes32 { hash(values) }
             export fn puzzle(x: Int) -> Bytes32 { hash_all(...[puzzle]) }",
@@ -605,6 +615,14 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
             export fn count(x: Int) -> Int {
                 let f: fn(x: Int) -> Int = if x > 5 { count } else { other };
                 if x > 0 { f(x - 1) } else { 1 }
+            }",
+        ),
+        (
+            "a helper that returns another of its arguments",
+            "fn first(a: Any, b: Any) -> Any { a }
+            fn apply(f: fn(x: Int) -> Bytes32, x: Int) -> Bytes32 { f(x) }
+            export fn main(x: Int) -> Bytes32 {
+                if x > 0 { apply(main, x - 1) } else { hash(first(x, main)) }
             }",
         ),
         (
