@@ -34,13 +34,13 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
-    mem,
+    iter, mem,
     rc::Rc,
 };
 
 use indexmap::IndexSet;
 use rue_types::{
-    BuiltinTypes, Check, TypeId, TypePath, can_be_opaque, checks_opaque_value,
+    BuiltinTypes, Check, PathStep, TypeId, TypePath, can_be_opaque, checks_opaque_value,
     contains_opaque_value, extract_structs, function_types, is_function_at, may_contain_function,
     rules_out_function, substitute, types_at_path,
 };
@@ -125,7 +125,8 @@ fn evaluate_roots(
 /// as a value, and otherwise any other program.
 type Program = Option<SymbolId>;
 
-/// How many places in a value the same function can be before they aren't told apart anymore.
+/// How many places in a value the same function can be before the items of a list aren't told apart
+/// anymore, and then what's in different parts of the value.
 const MAX_POSITIONS: usize = 16;
 
 /// How deep in a value a function can be before it isn't told apart from what's next to it.
@@ -171,7 +172,8 @@ enum Source {
 /// Where something is in a value.
 #[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Position {
-    path: Vec<TypePath>,
+    /// There's always a first part after any number of rests.
+    path: Vec<PathStep>,
     /// Whether it could be anywhere in what's at the path, rather than being all of it.
     within: bool,
     /// The semantic types of the structs and enum variants that it's in, and how much of the path
@@ -849,14 +851,17 @@ impl<'a> Evaluator<'a> {
         let mut contents = Contents::default();
 
         for (source, position) in value.iter() {
+            let Some((position, inner)) = position.part(path) else {
+                continue;
+            };
+
             if let Source::Unknown(types) = source
-                && !position.within
-                && let Some(inner) = path.strip_prefix(position.path.as_slice())
+                && position == Position::default()
             {
                 let types = self.unknown_types[types].clone();
-                let types = types_at_path(self.db.types(), &types, inner);
+                let types = types_at_path(self.db.types(), &types, &steps(inner));
                 contents.extend(&self.unknown_of(types));
-            } else if let Some(position) = position.part(path) {
+            } else {
                 contents.insert(source, &position);
             }
         }
@@ -945,7 +950,7 @@ impl<'a> Evaluator<'a> {
         }?;
 
         let declared = self.substituted(declared);
-        let declared = types_at_path(self.db.types(), &[declared], &path);
+        let declared = types_at_path(self.db.types(), &[declared], &steps(&path));
         let narrowed = vec![self.substituted(narrowed)];
 
         (declared != narrowed).then(|| {
@@ -1345,7 +1350,7 @@ impl Position {
     /// Where the same thing is in a value that has this one at the path.
     fn at(&self, path: &[TypePath]) -> Self {
         Self {
-            path: [path, &self.path].concat(),
+            path: [steps(path), self.path.clone()].concat(),
             within: self.within,
             structs: self
                 .structs
@@ -1355,25 +1360,180 @@ impl Position {
         }
     }
 
-    /// Where the same thing is in the part of the value that's at the path, if it's in it.
-    fn part(&self, path: &[TypePath]) -> Option<Self> {
-        // A part of the function itself can only be read if its type is wrong, so it's treated as
-        // the function
-        let rest = match self.path.strip_prefix(path) {
-            Some(rest) => rest.to_vec(),
-            None if path.starts_with(&self.path) => Vec::new(),
-            None => return None,
-        };
+    /// Where the same thing is in the part of the value that's at the path, if it's in it. The rest
+    /// of the path is returned too if it leads to a part of the thing itself. If that's a function,
+    /// its type is wrong, so the part is treated as the function.
+    fn part<'a>(&self, path: &'a [TypePath]) -> Option<(Self, &'a [TypePath])> {
+        let mut index = 0;
+        let mut read = 0;
+        let mut is_after_rest = false;
 
-        Some(Self {
-            path: rest,
+        for &part in path {
+            match self.path.get(index) {
+                None => break,
+                Some(&step) if step == PathStep::Part(part) => {
+                    index += 1;
+                    is_after_rest = false;
+                }
+                Some(PathStep::Rests) if part == TypePath::Rest => is_after_rest = true,
+                Some(PathStep::Rests) => {
+                    index += 2;
+                    is_after_rest = false;
+                }
+                Some(PathStep::Part(_)) => return None,
+            }
+
+            read += 1;
+        }
+
+        let structs = self
+            .structs
+            .iter()
+            .filter(|&&(depth, _)| {
+                read == path.len() && (depth > index || depth == index && !is_after_rest)
+            })
+            .map(|&(depth, ty)| (depth - index, ty))
+            .collect();
+
+        let position = Self {
+            path: self.path[index..].to_vec(),
             within: self.within,
-            structs: self
+            structs,
+        };
+        Some((position, &path[read..]))
+    }
+
+    /// How many times the rest is taken before each first part on the path, and after the last of
+    /// them, and whether it can be more than that.
+    fn rests(&self) -> Vec<(usize, bool)> {
+        let mut rests = vec![(0, false)];
+
+        for step in &self.path {
+            let (count, is_more) = rests.last_mut().expect("it's never empty");
+
+            match step {
+                PathStep::Part(TypePath::First) => rests.push((0, false)),
+                PathStep::Part(TypePath::Rest) => *count += 1,
+                PathStep::Rests => *is_more = true,
+            }
+        }
+
+        rests
+    }
+
+    /// The structs, by how many first parts are before each of them, and how many steps after that.
+    fn structs_after_first(&self) -> Vec<(usize, usize, TypeId)> {
+        self.structs
+            .iter()
+            .map(|&(depth, ty)| {
+                let before = &self.path[..depth];
+                let is_first = |&step: &PathStep| step == PathStep::Part(TypePath::First);
+                let steps = before.iter().rev().take_while(|step| !is_first(step));
+                let firsts = before.iter().filter(|step| is_first(step));
+                (firsts.count(), steps.count(), ty)
+            })
+            .collect()
+    }
+
+    /// Whether everywhere that the other position could be is somewhere that this one could be,
+    /// which it always is for the ones that this one was merged from.
+    fn covers(&self, other: &Self) -> bool {
+        if !self.within && !self.path.contains(&PathStep::Rests) {
+            return self == other;
+        }
+
+        if other.within && !self.within {
+            return false;
+        }
+
+        let mut depth = 0;
+        let mut depths = vec![0];
+        let mut path = self.path.iter();
+
+        while let Some(step) = path.next() {
+            if *step == PathStep::Rests {
+                depth += other.path[depth..]
+                    .iter()
+                    .take_while(|&&step| step != PathStep::Part(TypePath::First))
+                    .count();
+                depths.push(depth);
+
+                let first = path.next();
+                debug_assert_eq!(first, Some(&PathStep::Part(TypePath::First)));
+
+                if depth == other.path.len() {
+                    return false;
+                }
+            } else if other.path.get(depth) != Some(step) {
+                return false;
+            }
+
+            depth += 1;
+            depths.push(depth);
+        }
+
+        (self.within || depth == other.path.len())
+            && self
                 .structs
                 .iter()
-                .filter_map(|&(depth, ty)| Some((depth.checked_sub(path.len())?, ty)))
-                .collect(),
-        })
+                .all(|&(depth, ty)| other.structs.contains(&(depths[depth], ty)))
+    }
+
+    /// Stops telling the items of a list apart, for positions that only differ by which item
+    /// they're in. Where they are in the item is kept.
+    fn merge_items(positions: &BTreeSet<Self>) -> BTreeSet<Self> {
+        let mut groups: BTreeMap<_, Vec<Vec<(usize, bool)>>> = BTreeMap::new();
+
+        for position in positions {
+            let rests = position.rests();
+            let structs = position.structs_after_first();
+            groups
+                .entry((rests.len(), position.within, structs))
+                .or_default()
+                .push(rests);
+        }
+
+        groups
+            .into_iter()
+            .map(|((len, within, structs), group)| {
+                let mut merged = Self {
+                    path: Vec::new(),
+                    within,
+                    structs: Vec::new(),
+                };
+
+                for index in 0..len {
+                    let rests = || group.iter().map(|rests| rests[index]);
+                    let count = rests().map(|(count, _)| count).min().unwrap_or_default();
+                    let is_more = rests().any(|other| other != (count, false));
+                    let is_last = index + 1 == len;
+
+                    for &(firsts, steps, ty) in &structs {
+                        // Past the steps that they all have, it isn't known where it is
+                        if firsts == index && steps <= count {
+                            merged.structs.push((merged.path.len() + steps, ty));
+                        }
+                    }
+
+                    merged
+                        .path
+                        .extend(iter::repeat_n(PathStep::Part(TypePath::Rest), count));
+
+                    if is_more && is_last {
+                        // It's a tail of the list
+                        merged.within = true;
+                    } else if is_more {
+                        merged.path.push(PathStep::Rests);
+                    }
+
+                    if !is_last {
+                        merged.path.push(PathStep::Part(TypePath::First));
+                    }
+                }
+
+                merged
+            })
+            .collect()
     }
 }
 
@@ -1413,38 +1573,58 @@ impl Contents {
             return true;
         }
 
+        // Most of them are usually the same, and both are in order
+        let mut own = self.0.iter().peekable();
+        let mut different = Vec::new();
+
+        for (source, positions) in others.0.iter() {
+            while own.next_if(|(other, _)| *other < source).is_some() {}
+
+            if own.peek() != Some(&(source, positions)) {
+                different.push((*source, positions));
+            }
+        }
+
         let mut has_changed = false;
 
-        for (source, position) in others.iter() {
-            has_changed |= self.insert(source, position);
+        for (source, positions) in different {
+            for position in positions {
+                has_changed |= self.insert(source, position);
+            }
         }
 
         has_changed
     }
 
     fn insert(&mut self, source: Source, position: &Position) -> bool {
-        let anywhere = Position::anywhere();
+        if let Some(positions) = self.0.get(&source)
+            && (positions.contains(&Position::anywhere())
+                || positions.contains(position)
+                || positions.iter().any(|other| other.covers(position)))
+        {
+            return false;
+        }
 
-        let count = match self.0.get(&source) {
-            Some(positions) if positions.contains(&anywhere) || positions.contains(position) => {
-                return false;
-            }
-            Some(positions) => positions.len(),
-            None => 0,
-        };
-
+        let is_too_deep = |position: &Position| position.path.len() > MAX_DEPTH;
         let positions = Rc::make_mut(&mut self.0).entry(source).or_default();
+        positions.insert(position.clone());
 
-        if *position == anywhere || position.path.len() > MAX_DEPTH || count >= MAX_POSITIONS {
-            *positions = BTreeSet::from([anywhere]);
-        } else {
-            positions.insert(position.clone());
+        if positions.len() > MAX_POSITIONS || is_too_deep(position) {
+            *positions = Position::merge_items(positions);
+        }
+
+        if positions.len() > MAX_POSITIONS
+            || positions.iter().any(is_too_deep)
+            || positions.contains(&Position::anywhere())
+        {
+            *positions = BTreeSet::from([Position::anywhere()]);
         }
 
         true
     }
 
-    /// Stops telling apart where something is if it's in more than one place, or deep in the value.
+    /// Stops telling apart where something is if it's in more than one place, other than different
+    /// items of a list, or deep in the value.
     fn simplify(&mut self) {
         let is_simple = |positions: &BTreeSet<Position>| {
             positions.len() == 1
@@ -1458,6 +1638,10 @@ impl Contents {
         }
 
         for positions in Rc::make_mut(&mut self.0).values_mut() {
+            if !is_simple(positions) {
+                *positions = Position::merge_items(positions);
+            }
+
             if !is_simple(positions) {
                 *positions = BTreeSet::from([Position::anywhere()]);
             }
@@ -1498,7 +1682,7 @@ impl Contents {
             return self.clone();
         }
 
-        self.map(|position| position.part(path))
+        self.map(|position| position.part(path).map(|(position, _)| position))
     }
 
     /// The contents of the struct or enum variant with the semantic type that has the fields.
@@ -1583,10 +1767,120 @@ fn item_path(index: usize, is_tail: bool) -> Vec<TypePath> {
     path
 }
 
+fn steps(path: &[TypePath]) -> Vec<PathStep> {
+    path.iter().copied().map(PathStep::Part).collect()
+}
+
 /// A check of what's at the path in a value.
 fn check_at(check: Check, path: &[TypePath]) -> Check {
     path.iter().rev().fold(check, |check, step| match step {
         TypePath::First => Check::Pair(Box::new(check), Box::new(Check::None)),
         TypePath::Rest => Check::Pair(Box::new(Check::None), Box::new(check)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A position from its steps: `f` for the first part, `r` for the rest and `*` for any number
+    /// of rests, and `.` at the end if it could be anywhere in what's there.
+    fn position(text: &str) -> Position {
+        let path = text.trim_end_matches('.');
+        Position {
+            path: path
+                .chars()
+                .map(|step| match step {
+                    'f' => PathStep::Part(TypePath::First),
+                    'r' => PathStep::Part(TypePath::Rest),
+                    _ => PathStep::Rests,
+                })
+                .collect(),
+            within: path != text,
+            structs: Vec::new(),
+        }
+    }
+
+    fn positions(texts: &[&str]) -> BTreeSet<Position> {
+        texts.iter().map(|text| position(text)).collect()
+    }
+
+    #[test]
+    fn items_of_lists_are_merged() {
+        for (from, to) in [
+            (&["f", "rf", "rrf"][..], &["*f"][..]),
+            (&["rf", "rrrf"], &["r*f"]),
+            (&["*f", "r*f"], &["*f"]),
+            // Where it is in the item is the same for all of them
+            (&["frrf", "rfrrf", "rrfrrf"], &["*frrf"]),
+            (&["fr", "rfr", "ff", "rff"], &["*fr", "*ff"]),
+            (&["rfrf", "rfrrf", "rrfrf"], &["r*fr*f"]),
+            // The function is a tail of the list
+            (&["r", "rr"], &["r."]),
+            (&["f", "ff"], &["f", "ff"]),
+        ] {
+            let merged = Position::merge_items(&positions(from));
+            assert_eq!(merged, positions(to), "{from:?}");
+
+            for position in &positions(from) {
+                assert!(
+                    merged.iter().any(|merged| merged.covers(position)),
+                    "{from:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn merged_positions_cover_only_what_they_could_be() {
+        for (merged, other, expected) in [
+            ("*f", "rrrf", true),
+            ("*f", "rrr", false),
+            ("*f", "rfr", false),
+            ("r*f", "f", false),
+            ("r*f", "rr*f", true),
+            ("*fr", "rrfr", true),
+            ("*fr", "rrff", false),
+            ("r.", "rrf", true),
+            ("r.", "f", false),
+            ("*f", "rf.", false),
+            (".", "*ff", true),
+        ] {
+            assert_eq!(
+                position(merged).covers(&position(other)),
+                expected,
+                "{merged} {other}"
+            );
+        }
+    }
+
+    #[test]
+    fn structs_are_kept_where_every_item_has_them() {
+        let mut db = Database::default();
+        let ty = db.types_mut().alloc(rue_types::Type::Any);
+        let in_struct = |text, depth| Position {
+            structs: vec![(depth, ty)],
+            ..position(text)
+        };
+
+        let items = BTreeSet::from([in_struct("frf", 1), in_struct("rfrf", 2)]);
+        assert_eq!(
+            Position::merge_items(&items),
+            BTreeSet::from([in_struct("*frf", 2)])
+        );
+        assert!(in_struct("*frf", 2).covers(&in_struct("rrfrf", 3)));
+        assert!(!in_struct("*frf", 2).covers(&in_struct("rrfrf", 2)));
+        assert!(position("*frf").covers(&in_struct("rrfrf", 3)));
+
+        // The part of an item is in the same struct, and the rest of the list isn't
+        let part = |position: Position, path: &[TypePath]| position.part(path).unwrap().0;
+        assert_eq!(
+            part(in_struct("*frf", 2), &[TypePath::Rest, TypePath::First]),
+            in_struct("rf", 0)
+        );
+        assert_eq!(
+            part(in_struct("*frf", 0), &[TypePath::Rest]),
+            position("*frf")
+        );
+    }
 }

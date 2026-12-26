@@ -1,4 +1,4 @@
-use std::ops::ControlFlow;
+use std::{hash::Hash, ops::ControlFlow};
 
 use id_arena::Arena;
 
@@ -7,6 +7,21 @@ use crate::{
     compare, extract_functions_substituted, extract_pairs_substituted, for_each_leaf, resolve_refs,
     substitute, union_of_parts, walk_leaves,
 };
+
+/// A step on the way to something in a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PathStep {
+    /// A part of a pair.
+    Part(TypePath),
+    /// The rest of a pair any number of times, including none, which leads to any item of a list.
+    Rests,
+}
+
+impl From<TypePath> for PathStep {
+    fn from(path: TypePath) -> Self {
+        Self::Part(path)
+    }
+}
 
 /// Whether a value of the type can have a function anywhere in it, including where the type
 /// doesn't say what the value is, such as in `Any` or a generic.
@@ -57,7 +72,7 @@ pub fn contains_opaque_value(
     arena: &mut Arena<Type>,
     builtins: &BuiltinTypes,
     id: TypeId,
-    path: &[TypePath],
+    path: &[PathStep],
     is_other_variant: &dyn Fn(usize, TypeId) -> bool,
 ) -> bool {
     let Some((types, is_opaque)) = types_at(arena, builtins, id, path, is_other_variant) else {
@@ -79,7 +94,7 @@ pub fn is_function_at(
     arena: &mut Arena<Type>,
     builtins: &BuiltinTypes,
     id: TypeId,
-    path: &[TypePath],
+    path: &[PathStep],
     is_other_variant: &dyn Fn(usize, TypeId) -> bool,
 ) -> bool {
     match types_at(arena, builtins, id, path, is_other_variant) {
@@ -96,7 +111,7 @@ fn types_at(
     arena: &mut Arena<Type>,
     builtins: &BuiltinTypes,
     id: TypeId,
-    path: &[TypePath],
+    path: &[PathStep],
     is_other_variant: &dyn Fn(usize, TypeId) -> bool,
 ) -> Option<(FxHashSet<TypeId>, bool)> {
     // A type that's recursive in several ways leads back to the same types at each step
@@ -114,7 +129,7 @@ fn types_at(
         is_opaque = is_opaque || allows_any_value(arena, builtins, &types);
 
         if let Some(&step) = path.get(depth) {
-            types = parts(arena, &types, step);
+            types = follow(types, step, |types, step| parts(arena, types, step));
         }
     }
 
@@ -190,29 +205,55 @@ fn parts(arena: &Arena<Type>, types: &FxHashSet<TypeId>, step: TypePath) -> FxHa
 
 /// The types that what's at the path in a value can have, given the types that the value can have,
 /// which have been substituted.
-pub fn types_at_path(arena: &Arena<Type>, types: &[TypeId], path: &[TypePath]) -> Vec<TypeId> {
-    path.iter().fold(types.to_vec(), |types, &step| {
-        part_types(arena, &types, step)
-    })
+pub fn types_at_path(arena: &Arena<Type>, types: &[TypeId], path: &[PathStep]) -> Vec<TypeId> {
+    let types = types.iter().copied().collect();
+    let types = path
+        .iter()
+        .fold(types, |types, &step| part_types(arena, types, step));
+
+    let mut types: Vec<TypeId> = types.into_iter().collect();
+    types.sort_unstable();
+    types
 }
 
 /// Like [`types_at_path`], for one step. A part of a value that can be anything can be anything
 /// too.
-fn part_types(arena: &Arena<Type>, types: &[TypeId], step: TypePath) -> Vec<TypeId> {
-    let types = types.iter().copied().collect();
-    let mut parts = parts(arena, &types, step);
+fn part_types(arena: &Arena<Type>, types: FxHashSet<TypeId>, step: PathStep) -> FxHashSet<TypeId> {
+    follow(types, step, |types, step| {
+        let mut parts = parts(arena, types, step);
 
-    for &ty in &types {
-        for_each_leaf(arena, ty, Walk::Leaves, |id, ty| {
-            if is_opaque_leaf(ty) {
-                parts.insert(id);
+        for &ty in types {
+            for_each_leaf(arena, ty, Walk::Leaves, |id, ty| {
+                if is_opaque_leaf(ty) {
+                    parts.insert(id);
+                }
+            });
+        }
+
+        parts
+    })
+}
+
+/// What the step leads to, given what each part leads to.
+fn follow<T: Copy + Eq + Hash>(
+    items: FxHashSet<T>,
+    step: PathStep,
+    parts: impl Fn(&FxHashSet<T>, TypePath) -> FxHashSet<T>,
+) -> FxHashSet<T> {
+    match step {
+        PathStep::Part(step) => parts(&items, step),
+        PathStep::Rests => {
+            let mut all = items.clone();
+            let mut added = items;
+
+            while !added.is_empty() {
+                added = parts(&added, TypePath::Rest);
+                added.retain(|&item| all.insert(item));
             }
-        });
-    }
 
-    let mut parts: Vec<TypeId> = parts.into_iter().collect();
-    parts.sort_unstable();
-    parts
+            all
+        }
+    }
 }
 
 /// The types of the functions that a value can be, or have anywhere in it, given the types that the
@@ -255,7 +296,7 @@ pub fn rules_out_function(
     builtins: &BuiltinTypes,
     declared: &[TypeId],
     narrowed: &[TypeId],
-    path: &[TypePath],
+    path: &[PathStep],
     is_anywhere: bool,
     structs: &[(usize, TypeId)],
 ) -> bool {
@@ -272,7 +313,7 @@ pub fn rules_out_function(
 
     // A field that has a function although its type says that it doesn't, which a cast that isn't
     // checked allows, isn't ruled out because the same part of another struct can be one
-    let mut types = declared.to_vec();
+    let mut types: FxHashSet<TypeId> = declared.iter().copied().collect();
 
     for depth in 0..=path.len() {
         for &(_, semantic) in structs.iter().filter(|&&(at, _)| at == depth) {
@@ -284,11 +325,11 @@ pub fn rules_out_function(
         }
 
         if let Some(&step) = path.get(depth) {
-            types = part_types(arena, &types, step);
+            types = part_types(arena, types, step);
         }
     }
 
-    let declared = types;
+    let declared: Vec<TypeId> = types.into_iter().collect();
     let narrowed = types_at_path(arena, narrowed, path);
     let is_opaque = can_be_opaque(arena, builtins, &declared, is_anywhere);
 
@@ -301,13 +342,17 @@ pub fn rules_out_function(
 }
 
 /// The types that are the struct with the semantic type.
-fn only_struct(arena: &Arena<Type>, types: &[TypeId], semantic: TypeId) -> Vec<TypeId> {
-    let mut structs = Vec::new();
+fn only_struct(
+    arena: &Arena<Type>,
+    types: &FxHashSet<TypeId>,
+    semantic: TypeId,
+) -> FxHashSet<TypeId> {
+    let mut structs = FxHashSet::default();
 
     for &ty in types {
         for_each_leaf(arena, ty, Walk::ToStructs, |id, ty| {
             if matches!(ty, Type::Struct(ty) if ty.semantic == semantic) {
-                structs.push(id);
+                structs.insert(id);
             }
         });
     }
@@ -322,7 +367,7 @@ fn can_be(
     semantic: TypeId,
     types: Vec<TypeId>,
 ) -> bool {
-    if !only_struct(arena, &types, semantic).is_empty() {
+    if !only_struct(arena, &types.iter().copied().collect(), semantic).is_empty() {
         return true;
     }
 
@@ -419,20 +464,22 @@ pub fn checks_opaque_value(
     arena: &mut Arena<Type>,
     builtins: &BuiltinTypes,
     id: Option<TypeId>,
-    path: &[TypePath],
+    path: &[PathStep],
     check: &Check,
 ) -> bool {
     let mut types = id.map(|id| FxHashSet::from_iter([substitute(arena, id)]));
-    let mut checks = vec![check];
+    let mut checks = FxHashSet::from_iter([check]);
 
     for &step in path {
         types = types
             .filter(|types| !is_opaque(arena, builtins, types))
-            .map(|types| parts(arena, &types, step));
-        checks = checks
-            .into_iter()
-            .flat_map(|check| parts_of_check(check, step))
-            .collect();
+            .map(|types| follow(types, step, |types, step| parts(arena, types, step)));
+        checks = follow(checks, step, |checks, step| {
+            checks
+                .iter()
+                .flat_map(|check| parts_of_check(check, step))
+                .collect()
+        });
     }
 
     checks.into_iter().any(|check| match &types {
@@ -508,6 +555,10 @@ mod tests {
     use crate::{AtomSemantic, count_steps, test_types::Db};
 
     use super::*;
+
+    const FIRST: PathStep = PathStep::Part(TypePath::First);
+    const REST: PathStep = PathStep::Part(TypePath::Rest);
+    const RESTS: PathStep = PathStep::Rests;
 
     #[test]
     fn functions_are_found_through_the_type() {
@@ -599,15 +650,15 @@ mod tests {
         let both = Check::And(vec![first.clone(), rest.clone()]);
 
         for (ty, step, check, expected) in [
-            (Some(pair), TypePath::Rest, &rest, true),
-            (Some(pair), TypePath::Rest, &both, true),
-            (Some(pair), TypePath::Rest, &first, false),
-            (Some(pair), TypePath::Rest, &is_atom, false),
-            (Some(pair), TypePath::First, &first, false),
-            (Some(any), TypePath::First, &first, true),
-            (Some(any), TypePath::First, &rest, false),
-            (None, TypePath::First, &both, true),
-            (None, TypePath::First, &rest, false),
+            (Some(pair), REST, &rest, true),
+            (Some(pair), REST, &both, true),
+            (Some(pair), REST, &first, false),
+            (Some(pair), REST, &is_atom, false),
+            (Some(pair), FIRST, &first, false),
+            (Some(any), FIRST, &first, true),
+            (Some(any), FIRST, &rest, false),
+            (None, FIRST, &both, true),
+            (None, FIRST, &rest, false),
         ] {
             assert_eq!(
                 checks_opaque_value(&mut db.arena, &db.builtins, ty, &[step], check),
@@ -619,9 +670,9 @@ mod tests {
         // What's in the rest can be anything, unlike the first
         for (path, expected) in [
             (&[][..], true),
-            (&[TypePath::First], false),
-            (&[TypePath::Rest], true),
-            (&[TypePath::Rest, TypePath::First], true),
+            (&[FIRST], false),
+            (&[REST], true),
+            (&[REST, FIRST], true),
         ] {
             assert_eq!(
                 contains_opaque_value(&mut db.arena, &db.builtins, pair, path, &|_, _| false),
@@ -684,7 +735,7 @@ mod tests {
         contains_opaque_value(&mut db.arena, &db.builtins, id, &[], &|_, _| false)
     }
 
-    fn is_function_at_path(db: &mut Db, id: TypeId, path: &[TypePath]) -> bool {
+    fn is_function_at_path(db: &mut Db, id: TypeId, path: &[PathStep]) -> bool {
         is_function_at(&mut db.arena, &db.builtins, id, path, &|_, _| false)
     }
 
@@ -702,17 +753,17 @@ mod tests {
         db.define(items, inner);
 
         // The number of ways to get to an item doesn't matter
-        let mut path = vec![TypePath::Rest; 32];
+        let mut path = vec![REST; 32];
         assert!(!is_function_at_path(&mut db, items, &path));
-        path.push(TypePath::First);
+        path.push(FIRST);
         assert!(is_function_at_path(&mut db, items, &path));
 
         let pair = db.pair(function, any);
-        assert!(is_function_at_path(&mut db, pair, &[TypePath::First]));
-        assert!(!is_function_at_path(&mut db, pair, &[TypePath::Rest]));
+        assert!(is_function_at_path(&mut db, pair, &[FIRST]));
+        assert!(!is_function_at_path(&mut db, pair, &[REST]));
         assert!(!is_function_at_path(&mut db, any, &[]));
         let either = db.union(&[function, pair]);
-        assert!(!is_function_at_path(&mut db, either, &[TypePath::Rest]));
+        assert!(!is_function_at_path(&mut db, either, &[REST]));
 
         // A type that also allows any value doesn't say what's done with a function
         let generic = db.generic("T");
@@ -721,8 +772,8 @@ mod tests {
         for (types, path) in [
             ([function, any], &[][..]),
             ([function, generic], &[]),
-            ([int_pair, any_pair], &[TypePath::First]),
-            ([int_pair, any], &[TypePath::First]),
+            ([int_pair, any_pair], &[FIRST]),
+            ([int_pair, any], &[FIRST]),
         ] {
             let ty = db.union(&types);
             assert!(!is_function_at_path(&mut db, ty, path), "{}", db.name(ty));
@@ -733,10 +784,57 @@ mod tests {
         // It isn't known what a type that's already been reported would have said
         let unresolved = db.builtins.unresolved;
         assert!(is_function_at_path(&mut db, unresolved, &[]));
-        assert!(is_function_at_path(&mut db, unresolved, &[TypePath::Rest]));
+        assert!(is_function_at_path(&mut db, unresolved, &[REST]));
         assert!(!contains_opaque(&mut db, unresolved));
         assert!(contains_opaque(&mut db, pair));
         assert!(!contains_opaque(&mut db, items));
+    }
+
+    #[test]
+    fn functions_are_found_in_any_item_of_a_list() {
+        let mut db = Db::new();
+        let (int, nil) = (db.builtins.int, db.builtins.nil);
+        let any = db.alloc(Type::Any);
+        let function = db.function(&[int], int);
+
+        // type Jobs = ((fn(Int) -> Int, Any), Jobs) | nil;
+        let job = db.pair(function, any);
+        let jobs = db.list(job);
+        let one = db.pair(any, nil);
+        let two = db.pair(function, one);
+
+        for (ty, path, expected) in [
+            (jobs, &[RESTS, FIRST, FIRST][..], true),
+            (jobs, &[RESTS, FIRST, REST], false),
+            (jobs, &[REST, RESTS, FIRST, FIRST], true),
+            (jobs, &[RESTS, FIRST], false),
+            // It could be the item that the type doesn't say anything about
+            (two, &[FIRST], true),
+            (two, &[RESTS, FIRST], false),
+        ] {
+            assert_eq!(is_function_at_path(&mut db, ty, path), expected, "{path:?}");
+        }
+
+        // The check only looks at the second part of the second item
+        let is_atom = Check::IsAtom {
+            can_be_truthy: true,
+        };
+        let second = |check| Check::Pair(Box::new(Check::None), Box::new(check));
+        let first = |check| Check::Pair(Box::new(check), Box::new(Check::None));
+        let check = second(first(second(is_atom)));
+
+        for (path, expected) in [
+            (&[RESTS, FIRST, REST][..], true),
+            (&[RESTS, FIRST, FIRST], false),
+            (&[REST, FIRST, REST], true),
+            (&[FIRST, REST], false),
+        ] {
+            assert_eq!(
+                checks_opaque_value(&mut db.arena, &db.builtins, None, path, &check),
+                expected,
+                "{path:?}"
+            );
+        }
     }
 
     #[test]
@@ -771,11 +869,7 @@ mod tests {
             let union = db.union(&[function, tree]);
             let pair = db.pair(union, int);
 
-            for (ty, path) in [
-                (union, &[][..]),
-                (pair, &[TypePath::First]),
-                (union, &[TypePath::First]),
-            ] {
+            for (ty, path) in [(union, &[][..]), (pair, &[FIRST]), (union, &[FIRST])] {
                 // Only the first two always have a function there
                 if path.is_empty() || ty == pair || atoms.contains(&function) {
                     let name = db.name(ty);
@@ -799,7 +893,7 @@ mod tests {
         let call = db.pair(int, function);
         let numbers = db.pair(int, int);
         let any_pair = db.pair(int, any);
-        let rest = &[TypePath::Rest][..];
+        let rest = &[REST][..];
 
         for (declared, narrowed, path, is_anywhere, expected) in [
             // The guard leaves a type without the part that the function is in, or another one
@@ -879,26 +973,16 @@ mod tests {
         };
         let (call, hash) = (semantic(&db, call), semantic(&db, hash));
 
-        let mut is_function = |ty, path: &[TypePath], at, other| {
+        let mut is_function = |ty, path: &[PathStep], at, other| {
             is_function_at(&mut db.arena, &db.builtins, ty, path, &|depth, variant| {
                 depth == at && variant == other
             })
         };
 
-        assert!(is_function(either, &[TypePath::Rest], 0, hash));
-        assert!(!is_function(either, &[TypePath::Rest], 0, call));
-        assert!(!is_function(either, &[TypePath::Rest], 1, hash));
-        assert!(is_function(
-            pair,
-            &[TypePath::First, TypePath::Rest],
-            1,
-            hash
-        ));
-        assert!(!is_function(
-            pair,
-            &[TypePath::First, TypePath::Rest],
-            0,
-            hash
-        ));
+        assert!(is_function(either, &[REST], 0, hash));
+        assert!(!is_function(either, &[REST], 0, call));
+        assert!(!is_function(either, &[REST], 1, hash));
+        assert!(is_function(pair, &[FIRST, REST], 1, hash));
+        assert!(!is_function(pair, &[FIRST, REST], 0, hash));
     }
 }

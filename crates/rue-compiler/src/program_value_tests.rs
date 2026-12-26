@@ -559,6 +559,30 @@ fn function_that_exposes_its_own_program_is_an_error() {
             }",
         ),
         (
+            "a field of structs in a list from a helper",
+            "struct Job { id: Int, value: Any, other: Any }
+            fn jobs(count: Int, value: Any) -> List<Job> {
+                if count > 0 {
+                    [Job { id: count, value, other: nil }, ...jobs(count - 1, value)]
+                } else {
+                    []
+                }
+            }
+            fn hash_all(jobs: List<Job>) -> List<Bytes32> {
+                if jobs is nil { [] } else { [hash(jobs.first.value), ...hash_all(jobs.rest)] }
+            }
+            export fn puzzle(x: Int) -> List<Bytes32> { hash_all(jobs(x, puzzle)) }",
+        ),
+        (
+            "one of the items of a list from a helper",
+            "fn repeat(count: Int, value: Any) -> List<Any> {
+                if count > 0 { [value, ...repeat(count - 1, value)] } else { [] }
+            }
+            export fn puzzle(x: Int) -> Bytes32 {
+                hash(unchecked_cast::<(Any, (Any, List<Any>))>(repeat(x, puzzle)).rest.first)
+            }",
+        ),
+        (
             "a variant with a type that spells out every value, next to one with a function",
             "type Tree = Bytes | (Tree, Tree);
             enum Action { Hash { value: Tree }, Run { value: fn(x: Int) -> Bytes32 } }
@@ -1100,6 +1124,47 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
                 let step = Step::Call { run: main };
                 exec(step, x - 1) + exec_matched(step, x - 1)
             }",
+        ),
+        (
+            "a list of structs from a helper, where another field is hashed",
+            "type Run = fn(x: Int, data: Any) -> Int;
+            struct Job { run: Run, id: Int, data: Any }
+            fn jobs(count: Int, run: Run, data: Any) -> List<Job> {
+                if count > 0 { [Job { run, id: count, data }, ...jobs(count - 1, run, data)] } else { [] }
+            }
+            fn run_all(jobs: List<Job>) -> Int {
+                if jobs is nil { return 0; }
+                let job = jobs.first;
+                job.run(job.id, job.data) + hash(job.data).length + run_all(jobs.rest)
+            }
+            export fn main(x: Int, data: Any) -> Int { run_all(jobs(x, main, data)) }",
+        ),
+        (
+            "a list of enum variants from a loop, where another one has a value that's hashed",
+            "enum Step { Call { run: fn(xs: List<Int>, data: Any) -> Int }, Hash { value: Any } }
+            fn exec(step: Step, data: Any) -> Int {
+                match step { Step::Call { run } => run([], data), Step::Hash { value } => hash(value).length }
+            }
+            export fn main(xs: List<Int>, data: Any) -> Int {
+                let steps = for x in xs {
+                    if x > 0 { Step::Call { run: main } as Step } else { Step::Hash { value: data } as Step }
+                };
+                for step in steps fold total = 0 { total + exec(step, data) }
+            }",
+        ),
+        (
+            "a list of pairs with the function and what's hashed",
+            "struct Tree { value: Any, children: List<Tree> }
+            type Visit = fn(tree: Tree) -> Int;
+            fn zip(trees: List<Tree>, f: Visit) -> List<(Tree, Visit)> {
+                if trees is nil { nil } else { [(trees.first, f), ...zip(trees.rest, f)] }
+            }
+            fn visit_all(pairs: List<(Tree, Visit)>) -> Int {
+                if pairs is nil { return 0; }
+                let (tree, visit) = pairs.first;
+                visit(tree) + hash(tree.value).length + visit_all(pairs.rest)
+            }
+            export fn main(tree: Tree) -> Int { visit_all(zip(tree.children, main)) }",
         ),
         (
             "a struct with the function, next to one that has another constant",

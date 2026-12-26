@@ -12,7 +12,7 @@ use crate::{
     reaches_non_contractive_cycle, step, stringify_substituted, substitute, walk_leaves,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[must_use]
 pub enum Check {
     None,
