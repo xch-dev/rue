@@ -12,9 +12,6 @@ use crate::{
     reaches_non_contractive_cycle, step, stringify_substituted, substitute, walk_leaves,
 };
 
-/// How many pairs deep into a value a check can go.
-pub(crate) const MAX_CHECK_DEPTH: usize = 25;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub enum Check {
@@ -341,6 +338,9 @@ fn check_each(
     ctx.memo.insert(key, result.clone());
     result
 }
+
+/// How many pairs deep into a value a check can go.
+pub(crate) const MAX_CHECK_DEPTH: usize = 25;
 
 fn check_each_impl(
     arena: &Arena<Type>,
