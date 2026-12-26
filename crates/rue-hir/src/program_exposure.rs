@@ -83,6 +83,11 @@ pub fn find_exposed_programs(
         next += 1;
     }
 
+    // Where the values go only matters if one of them could be reported, which is rare
+    if !flow.may_be_exposed {
+        return Vec::new();
+    }
+
     flow.solve();
     flow.exposed_programs()
 }
@@ -197,6 +202,8 @@ struct Flow<'a> {
     bindings: HashSet<(Context, SymbolId)>,
     /// Every reference to a function as a value, in the order they were found.
     references: IndexSet<HirId>,
+    /// Whether any of the values isn't the program that its function is built as.
+    may_be_exposed: bool,
     values: HashMap<Place, IndexMap<FunctionValue, IndexSet<Position>>>,
     edges: HashMap<Place, IndexSet<Edge>>,
     /// The calls to what's in the parts of each place.
@@ -214,6 +221,7 @@ impl<'a> Flow<'a> {
             uses_itself: HashMap::new(),
             bindings: HashSet::new(),
             references: IndexSet::new(),
+            may_be_exposed: false,
             values: HashMap::new(),
             edges: HashMap::new(),
             calls: HashMap::new(),
@@ -232,6 +240,12 @@ impl<'a> Flow<'a> {
     /// Whether the function's value is the program that the function is built as.
     fn is_own_program(&self, value: FunctionValue) -> bool {
         value.context != Some(value.function) && self.db.program_constant(value.function).is_some()
+    }
+
+    /// Whether something that depends on how the value is represented can tell that it isn't the
+    /// program that the function is built as.
+    fn may_expose(&self, value: FunctionValue) -> bool {
+        is_candidate(self.db, value.function) && !self.is_own_program(value)
     }
 
     /// The code that a call to the value evaluates.
@@ -487,6 +501,7 @@ impl<'a> Flow<'a> {
         };
 
         self.references.insert(reference);
+        self.may_be_exposed |= self.may_expose(value);
         let code = self.code_of(value);
         self.pending.insert(code);
 
@@ -638,7 +653,7 @@ impl<'a> Flow<'a> {
 
         for inspection in std::mem::take(&mut self.inspections) {
             for value in self.inspected_values(&inspection) {
-                if !is_candidate(self.db, value.function) || self.is_own_program(value) {
+                if !self.may_expose(value) {
                     continue;
                 }
 
