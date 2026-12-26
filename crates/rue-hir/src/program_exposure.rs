@@ -200,6 +200,23 @@ struct Shape {
     structs: Vec<(usize, usize, TypeId)>,
 }
 
+/// The rests with an index in a [`Shape`], which positions can be merged at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Level {
+    kind: LevelKind,
+    index: usize,
+}
+
+/// What rests lead to, from what loses the least by not telling it apart to what loses the most.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LevelKind {
+    Items,
+    /// The fields of a struct.
+    Fields,
+    /// The end of the path, which could be anywhere in the tail of a list after that.
+    Tail,
+}
+
 /// The functions that can be in a value, and where they are. The same contents are shared by the
 /// values that have them.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Hash)]
@@ -285,6 +302,7 @@ struct Evaluator<'a> {
     /// How many nodes have been evaluated, and how much was in their values.
     steps: usize,
     substituted: HashMap<TypeId, TypeId>,
+    structs: HashMap<TypeId, Option<TypeId>>,
     may_contain_function: HashMap<TypeId, bool>,
     /// The nodes that are narrowed, with the type that each of them is narrowed to.
     narrowing_ids: HashMap<(HirId, TypeId), Option<usize>>,
@@ -314,6 +332,7 @@ impl<'a> Evaluator<'a> {
             tells_calls_apart,
             steps: 0,
             substituted: HashMap::new(),
+            structs: HashMap::new(),
             may_contain_function: HashMap::new(),
             narrowing_ids: HashMap::new(),
             narrowings: Vec::new(),
@@ -407,6 +426,14 @@ impl<'a> Evaluator<'a> {
             .substituted
             .entry(ty)
             .or_insert_with(|| substitute(self.db.types_mut(), ty))
+    }
+
+    /// The semantic type of the struct or enum variant that the type is.
+    fn struct_of(&mut self, ty: TypeId) -> Option<TypeId> {
+        *self.structs.entry(ty).or_insert_with(|| {
+            let structs = extract_structs(self.db.types_mut(), ty)?;
+            Some(structs.first()?.semantic)
+        })
     }
 
     /// Like [`Self::unknown`], for types that have been substituted.
@@ -797,13 +824,10 @@ impl<'a> Evaluator<'a> {
                     self.visit_at(id, value, &path, &mut contents);
                 }
 
-                let structs = extract_structs(self.db.types_mut(), initializer.ty);
-
-                if let Some(ty) = structs.as_ref().and_then(|structs| structs.first()) {
-                    contents = contents.in_struct(ty.semantic);
+                match self.struct_of(initializer.ty) {
+                    Some(semantic) => contents.in_struct(semantic),
+                    None => contents,
                 }
-
-                contents
             }
             // Everything else depends on its operands, and evaluates to an atom, or to something
             // that's made of them
@@ -1284,21 +1308,26 @@ impl<'a> Evaluator<'a> {
                 .any(|(at, variant, all)| *at == depth && *variant != ty && all.contains(&ty))
         };
 
-        let types = self.db.types_mut();
-
         // A function that could be anywhere in what's at the path is only looked at where the type
         // doesn't say that it's a function, since that would be an error for a guard
         match inspection {
             Inspection::All => true,
             Inspection::Guard(ty, check) => {
                 let ty = ty.filter(|_| position.within);
+                let ty = ty.map(|ty| self.substituted(ty));
+                let types = self.db.types_mut();
                 checks_opaque_value(types, self.builtins, ty, &position.path, check)
             }
-            Inspection::Parameter(ty) if position.within => {
-                contains_opaque_value(types, self.builtins, ty, &position.path, &is_other_variant)
-            }
             Inspection::Parameter(ty) => {
-                !is_function_at(types, self.builtins, ty, &position.path, &is_other_variant)
+                let ty = self.substituted(ty);
+                let types = self.db.types_mut();
+                let path = &position.path;
+
+                if position.within {
+                    contains_opaque_value(types, self.builtins, ty, path, &is_other_variant)
+                } else {
+                    !is_function_at(types, self.builtins, ty, path, &is_other_variant)
+                }
             }
         }
     }
@@ -1560,13 +1589,19 @@ impl Position {
     }
 
     /// Stops telling the items of lists apart until there are few enough positions, if that's
-    /// possible. Lists can be in the items of others, and structs are lists of their fields too, so
-    /// this merges one level of them at a time if it can, starting with the one that it helps the
-    /// most for.
-    fn merge_items(positions: &mut BTreeSet<Self>, max: usize) {
-        while positions.len() > max {
+    /// possible. Lists can be in the items of others, so this merges one level of them at a time if
+    /// it can, starting with the one that it helps the most for.
+    ///
+    /// Structs are lists of their fields too. Those are only merged, and so are the tails of a list
+    /// or more than one level at once, if there are more than the maximum otherwise.
+    fn merge_items(positions: &mut BTreeSet<Self>, target: usize, max: usize) {
+        while positions.len() > target {
             let shapes: Vec<Shape> = positions.iter().map(Self::shape).collect();
             let level = most_mergeable(&shapes);
+
+            if positions.len() <= max && level.is_none_or(|level| level.kind != LevelKind::Items) {
+                return;
+            }
 
             // The ones that are the same other than the rests that are merged
             let mut groups: BTreeMap<Shape, (&Self, Rests)> = BTreeMap::new();
@@ -1577,7 +1612,7 @@ impl Position {
                 let len = rests.len();
 
                 for (index, rests) in kept.rests.iter_mut().enumerate() {
-                    if level.is_none_or(|level| level == (index + 1 == len, index)) {
+                    if level.is_none_or(|level| level.contains(index, len)) {
                         *rests = (0, false);
                     }
                 }
@@ -1599,7 +1634,11 @@ impl Position {
             let mut merged = BTreeSet::new();
 
             for (position, rests) in groups.into_values() {
-                Self::add(&mut merged, position.with_rests(&rests));
+                let position = position.with_rests(&rests);
+
+                if !position.is_covered(&merged) {
+                    Self::add(&mut merged, position);
+                }
             }
 
             if merged.len() == positions.len() {
@@ -1618,14 +1657,18 @@ impl Position {
         }
     }
 
-    /// Adds a position unless there's one that covers it, and returns whether it was added.
-    fn add(positions: &mut BTreeSet<Self>, mut position: Self) -> bool {
-        if positions.contains(&position) || positions.iter().any(|other| other.covers(&position)) {
-            return false;
-        }
+    /// Whether one of the positions covers this one.
+    fn is_covered(&self, positions: &BTreeSet<Self>) -> bool {
+        positions.contains(self) || positions.iter().any(|other| other.covers(self))
+    }
 
+    /// Adds a position that isn't covered by the others.
+    fn add(positions: &mut BTreeSet<Self>, mut position: Self) {
         // Adding to the front of a list that's been merged would never settle otherwise
-        while let Some(joined) = positions.iter().find_map(|other| position.join(other)) {
+        while let Some(joined) = positions
+            .iter()
+            .find_map(|other| position.join(other).or_else(|| other.join(&position)))
+        {
             position = joined;
         }
 
@@ -1633,31 +1676,42 @@ impl Position {
             positions.retain(|other| !position.covers(other));
         }
 
-        positions.insert(position)
+        positions.insert(position);
     }
 
-    /// The position that's exactly either of them, if one is an item of a list, and the other is
-    /// any of the items after that.
-    fn join(&self, other: &Self) -> Option<Self> {
-        if !self.has_rests() && !other.has_rests() {
+    /// The position that's exactly either of them, if this one is in an item of a list, and the
+    /// other is in the same place in any of the items after that: `f` and `r*f` are `*f`.
+    fn join(&self, after: &Self) -> Option<Self> {
+        if after.path.len() != self.path.len() + 2 || self.within != after.within {
             return None;
         }
 
-        let shape = self.shape();
-        let other = other.shape();
-        let index = shape.only_difference(&other)?;
-        let mut rests = shape.rests;
+        let (item, _) = iter::zip(&self.path, &after.path)
+            .enumerate()
+            .find(|(_, (step, after))| step != after)?;
 
-        rests[index] = match (rests[index], other.rests[index]) {
-            ((item, false), (after, true)) | ((after, true), (item, false))
-                if item + 1 == after =>
-            {
-                (item, true)
-            }
-            _ => return None,
+        let moved = |by: usize| {
+            self.structs
+                .iter()
+                .map(move |&(depth, ty)| (if depth > item { depth + by } else { depth }, ty))
         };
 
-        Some(self.with_rests(&rests))
+        if self.path[item] != PathStep::Part(TypePath::First)
+            || after.path[item..item + 2] != [PathStep::Part(TypePath::Rest), PathStep::Rests]
+            || self.path[item..] != after.path[item + 2..]
+            || !moved(2).eq(after.structs.iter().copied())
+        {
+            return None;
+        }
+
+        let mut path = self.path.clone();
+        path.insert(item, PathStep::Rests);
+
+        Some(Self {
+            path,
+            within: self.within,
+            structs: moved(1).collect(),
+        })
     }
 }
 
@@ -1678,27 +1732,40 @@ impl Shape {
     }
 }
 
-/// The index of the rests that the most positions can be merged for if only those are different,
-/// and whether they're at the end of the path. That's the last resort, since it loses where it is
-/// in the tail of a list.
-fn most_mergeable(shapes: &[Shape]) -> Option<(bool, usize)> {
-    let mut counts: BTreeMap<(bool, usize), usize> = BTreeMap::new();
+impl Level {
+    /// Whether it's the rests with the index on a path with this many of them.
+    fn contains(self, index: usize, len: usize) -> bool {
+        self.index == index && (self.kind == LevelKind::Tail) == (index + 1 == len)
+    }
+}
+
+/// The level that the most positions can be merged for if they're only different there, out of the
+/// ones where it loses the least.
+fn most_mergeable(shapes: &[Shape]) -> Option<Level> {
+    let mut counts: BTreeMap<Level, usize> = BTreeMap::new();
 
     for (position, shape) in shapes.iter().enumerate() {
-        let levels: BTreeSet<_> = shapes[..position]
+        let indices: BTreeSet<usize> = shapes[..position]
             .iter()
             .filter_map(|previous| shape.only_difference(previous))
-            .map(|index| (index + 1 == shape.rests.len(), index))
             .collect();
 
-        for level in levels {
-            *counts.entry(level).or_default() += 1;
+        for index in indices {
+            let kind = if index + 1 == shape.rests.len() {
+                LevelKind::Tail
+            } else if shape.structs.iter().any(|&(firsts, _, _)| firsts == index) {
+                LevelKind::Fields
+            } else {
+                LevelKind::Items
+            };
+
+            *counts.entry(Level { kind, index }).or_default() += 1;
         }
     }
 
     counts
         .into_iter()
-        .min_by_key(|&((is_tail, index), count)| (is_tail, Reverse(count), index))
+        .min_by_key(|&(level, count)| (level.kind, Reverse(count), level.index))
         .map(|(level, _)| level)
 }
 
@@ -1727,7 +1794,7 @@ impl Contents {
             .values()
             .map(|positions| {
                 let steps: usize = positions.iter().map(|p| 1 + p.path.len()).sum();
-                steps * (1 + positions.len() / 4)
+                steps * (1 + positions.len() / 8)
             })
             .sum()
     }
@@ -1770,8 +1837,7 @@ impl Contents {
         let position = position.shorten(MAX_DEPTH);
 
         if let Some(positions) = self.0.get(&source)
-            && (positions.contains(&position)
-                || positions.iter().any(|other| other.covers(&position)))
+            && position.is_covered(positions)
         {
             return false;
         }
@@ -1780,7 +1846,7 @@ impl Contents {
         Position::add(positions, position);
 
         if positions.len() > MAX_POSITIONS {
-            Position::merge_items(positions, MERGED_POSITIONS);
+            Position::merge_items(positions, MERGED_POSITIONS, MAX_POSITIONS);
         }
 
         if positions.len() > MAX_POSITIONS {
@@ -1806,7 +1872,7 @@ impl Contents {
 
         for positions in Rc::make_mut(&mut self.0).values_mut() {
             if !is_simple(positions) {
-                Position::merge_items(positions, 1);
+                Position::merge_items(positions, 1, 1);
             }
 
             if !is_simple(positions) {
@@ -1992,7 +2058,7 @@ mod tests {
 
     fn merged(positions: &BTreeSet<Position>, max: usize) -> BTreeSet<Position> {
         let mut merged = positions.clone();
-        Position::merge_items(&mut merged, max);
+        Position::merge_items(&mut merged, max, max);
 
         for position in positions {
             assert!(
@@ -2119,6 +2185,22 @@ mod tests {
         };
         let items = BTreeSet::from([nested("frff", 1), nested("rfrff", 2)]);
         assert_eq!(merged(&items, 1), BTreeSet::from([nested("*frff", 2)]));
+
+        // Items are merged rather than the fields of the structs in them, even if there are more
+        let fields = ["ff", "frf", "frrf", "rff", "rfrf", "rfrrf"].map(|text| {
+            let item = text.find('f').expect("it's in an item") + 1;
+            in_struct(text, item)
+        });
+        let items = ["*ff", "*frf", "*frrf"].map(|text| in_struct(text, 2));
+        assert_eq!(merged(&fields.into(), 3), items.into());
+
+        // One item, and any of the ones after it
+        for (item, after, joined) in [(1, 3, 2), (0, 0, 0)] {
+            let item = in_struct("frf", item);
+            let after = in_struct("r*frf", after);
+            assert_eq!(item.join(&after), Some(in_struct("*frf", joined)));
+        }
+        assert_eq!(in_struct("frf", 1).join(&in_struct("r*frf", 0)), None);
 
         // The part of an item is in the same struct, and the rest of the list isn't
         let part = |position: Position, path: &[TypePath]| position.part(path).unwrap().0;

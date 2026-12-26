@@ -1298,6 +1298,63 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
             }",
         ),
         (
+            "a few items that have the function in many fields, next to what's hashed",
+            "type Run = fn(x: Int) -> Int;
+            struct Table { a: Run, b: Run, c: Run, d: Run, e: Run, f: Run, data: Any }
+            fn run_all(tables: List<Table>) -> Int {
+                if tables is nil { return 0; }
+                let table = tables.first;
+                table.a(1) + table.f(2) + hash(table.data).length + run_all(tables.rest)
+            }
+            export fn main(x: Int) -> Int {
+                let run: Run = main;
+                run_all([
+                    Table { a: run, b: run, c: run, d: run, e: run, f: run, data: 1 },
+                    Table { a: run, b: run, c: run, d: run, e: run, f: run, data: x },
+                    Table { a: run, b: run, c: run, d: run, e: run, f: run, data: (x, x) },
+                ])
+            }",
+        ),
+        (
+            "an interpreter that can call the function or hash data",
+            "type Run = fn(x: Int, data: Any) -> Int;
+            enum Op { Push { value: Any }, Call { run: Run, x: Int }, Hash {}, Jump { ops: List<Op> } }
+            struct Vm { stack: List<Any>, ops: List<Op>, frames: List<List<Op>>, total: Int }
+            fn exec(vm: Vm, fuel: Int) -> Int {
+                let stack = vm.stack;
+                let ops = vm.ops;
+                let frames = vm.frames;
+                let total = vm.total;
+                if fuel <= 0 { return total; }
+                if ops is nil {
+                    if frames is nil { return total; }
+                    return exec(Vm { stack, ops: frames.first, frames: frames.rest, total }, fuel - 1);
+                }
+                let rest = ops.rest;
+                let next = match ops.first {
+                    Op::Push { value } => Vm { stack: [value, ...stack], ops: rest, frames, total },
+                    Op::Call { run, x } => Vm { stack, ops: rest, frames, total: total + run(x, 1) },
+                    Op::Hash => {
+                        assert !(stack is nil);
+                        Vm { stack: [hash(stack.first), ...stack.rest], ops: rest, frames, total }
+                    },
+                    Op::Jump { ops: target } => {
+                        Vm { stack, ops: target, frames: [rest, ...frames], total }
+                    },
+                };
+                exec(next, fuel - 1)
+            }
+            export fn main(x: Int, data: Any) -> Int {
+                let ops = [
+                    Op::Push { value: data },
+                    Op::Hash {},
+                    Op::Call { run: main, x },
+                    Op::Jump { ops: [Op::Call { run: main, x: 1 }] },
+                ];
+                exec(Vm { stack: nil, ops, frames: nil, total: 0 }, x)
+            }",
+        ),
+        (
             "code that isn't built",
             "export fn puzzle(x: Int) -> Int { debug hash(puzzle); assert x > 0, hash(puzzle); x }",
         ),

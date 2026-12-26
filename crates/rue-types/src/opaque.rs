@@ -66,8 +66,8 @@ fn walk_parts(
 }
 
 /// Whether there's a part of what's at the path in a value of the type that the type doesn't say
-/// anything about, since it allows any value there. The variants are the same as for
-/// [`is_function_at`].
+/// anything about, since it allows any value there. The type has been substituted, and the variants
+/// are the same as for [`is_function_at`].
 pub fn contains_opaque_value(
     arena: &mut Arena<Type>,
     builtins: &BuiltinTypes,
@@ -85,7 +85,8 @@ pub fn contains_opaque_value(
 
 /// Whether the type says that what's at the path in a value of it can be a function. A type that
 /// allows any value there too, such as `(fn() -> Int) | Any`, doesn't say what's done with one. One
-/// that couldn't be resolved, which has already been reported, could have said so.
+/// that couldn't be resolved, which has already been reported, could have said so. The type has been
+/// substituted.
 ///
 /// If it's known which variant of an enum the value is after some of the steps, the structs that
 /// `is_other_variant` returns true for there, which are looked up by their semantic type, aren't
@@ -115,7 +116,7 @@ fn types_at(
     is_other_variant: &dyn Fn(usize, TypeId) -> bool,
 ) -> Option<(FxHashSet<TypeId>, bool)> {
     // A type that's recursive in several ways leads back to the same types at each step
-    let mut types = FxHashSet::from_iter([substitute(arena, id)]);
+    let mut types = FxHashSet::from_iter([id]);
     let mut is_opaque = false;
 
     for depth in 0..=path.len() {
@@ -459,7 +460,8 @@ fn has_leaf(arena: &Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) -> bool) ->
 /// Whether the check looks at something in what's at the path in a value of the type that the type
 /// doesn't say anything about, since it's `Any` or a generic there, so it can be a function.
 /// Checking a part that's known to be a function is an error instead (see
-/// [`crate::CheckError::FunctionType`]). If the type isn't known, that's anything it looks at.
+/// [`crate::CheckError::FunctionType`]). If the type, which has been substituted, isn't known,
+/// that's anything it looks at.
 pub fn checks_opaque_value(
     arena: &mut Arena<Type>,
     builtins: &BuiltinTypes,
@@ -467,7 +469,7 @@ pub fn checks_opaque_value(
     path: &[PathStep],
     check: &Check,
 ) -> bool {
-    let mut types = id.map(|id| FxHashSet::from_iter([substitute(arena, id)]));
+    let mut types = id.map(|id| FxHashSet::from_iter([id]));
     let mut checks = FxHashSet::from_iter([check]);
 
     for &step in path {
@@ -732,10 +734,12 @@ mod tests {
     }
 
     fn contains_opaque(db: &mut Db, id: TypeId) -> bool {
+        let id = substitute(&mut db.arena, id);
         contains_opaque_value(&mut db.arena, &db.builtins, id, &[], &|_, _| false)
     }
 
     fn is_function_at_path(db: &mut Db, id: TypeId, path: &[PathStep]) -> bool {
+        let id = substitute(&mut db.arena, id);
         is_function_at(&mut db.arena, &db.builtins, id, path, &|_, _| false)
     }
 
