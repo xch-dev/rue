@@ -157,13 +157,3 @@ fn same_struct_without_the_field(value: Split) -> Int {
 
     0
 }
-
-// Checking one part of a pair doesn't narrow the others, so the rest could still be either type. A
-// guard on the whole pair does (see `whole_pair` in `union_pair_fields.rue`).
-fn narrowed_by_part(value: (0, (Int, Int)) | (1, Point)) -> Int {
-    if value.first is 0 {
-        return value.rest.first;
-    }
-
-    0
-}

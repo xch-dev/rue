@@ -4,7 +4,28 @@ use rue_types::{BuiltinTypes, TypeId};
 
 use crate::{Database, HirId, SymbolId, TypePath};
 
-pub type Mappings = HashMap<SymbolId, HashMap<Vec<TypePath>, TypeId>>;
+pub type Mappings = HashMap<SymbolId, HashMap<Vec<TypePath>, Narrowing>>;
+
+/// What's known about a part of a value, such as after a type guard on it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Narrowing {
+    /// The type that the part is.
+    pub ty: TypeId,
+    /// The types that the part isn't, from the guards on it that failed. `ty` is already what's
+    /// left of the part without them, but the part can be of a union, and what's left of it in one
+    /// member can be ruled out in another: after `value.first is nil` failed for a
+    /// `(Int, Point) | (nil, Bytes32)`, the first is still an `Int`, which `nil` is too.
+    pub not: Vec<TypeId>,
+}
+
+impl Narrowing {
+    pub fn new(ty: TypeId) -> Self {
+        Self {
+            ty,
+            not: Vec::new(),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 #[must_use]
@@ -72,11 +93,21 @@ impl SymbolPath {
 
     /// The narrowing of the value at this path to the type, such as by a type guard.
     pub fn narrowed_to(&self, ty: TypeId) -> Mappings {
-        let mut paths = HashMap::new();
-        paths.insert(self.path.clone(), ty);
-        let mut mappings = HashMap::new();
-        mappings.insert(self.symbol, paths);
-        mappings
+        self.narrowed(Narrowing::new(ty))
+    }
+
+    /// The narrowing of the value at this path to what's left of its type once it's known not to be
+    /// a `not`, such as by a type guard that failed.
+    pub fn narrowed_from(&self, not: TypeId, left: TypeId) -> Mappings {
+        self.narrowed(Narrowing {
+            ty: left,
+            not: vec![not],
+        })
+    }
+
+    fn narrowed(&self, narrowing: Narrowing) -> Mappings {
+        let paths = HashMap::from([(self.path.clone(), narrowing)]);
+        HashMap::from([(self.symbol, paths)])
     }
 }
 
@@ -93,16 +124,21 @@ pub fn merge_mappings(
     let mut map = a.clone();
 
     for (&symbol, mappings) in b {
-        for (path, &ty) in mappings {
+        for (path, narrowing) in mappings {
             let paths = map.entry(symbol).or_default();
 
-            let ty = if let Some(&existing) = paths.get(path) {
-                rue_types::intersect(db.types_mut(), builtins, existing, ty)
-            } else {
-                ty
+            let Some(existing) = paths.get_mut(path) else {
+                paths.insert(path.clone(), narrowing.clone());
+                continue;
             };
 
-            paths.insert(path.clone(), ty);
+            existing.ty = rue_types::intersect(db.types_mut(), builtins, existing.ty, narrowing.ty);
+
+            for &not in &narrowing.not {
+                if !existing.not.contains(&not) {
+                    existing.not.push(not);
+                }
+            }
         }
     }
 
@@ -120,7 +156,9 @@ mod tests {
     fn mappings(entries: &[(SymbolId, Vec<TypePath>, TypeId)]) -> Mappings {
         let mut map = Mappings::new();
         for (symbol, path, ty) in entries {
-            map.entry(*symbol).or_default().insert(path.clone(), *ty);
+            map.entry(*symbol)
+                .or_default()
+                .insert(path.clone(), Narrowing::new(*ty));
         }
         map
     }
@@ -146,9 +184,9 @@ mod tests {
 
         assert_eq!(merged.len(), 2);
         assert_eq!(merged[&x].len(), 2);
-        assert_eq!(merged[&x][&vec![]], builtins.int);
-        assert_eq!(merged[&x][&vec![TypePath::First]], builtins.nil);
-        assert_eq!(merged[&y][&vec![]], builtins.bytes32);
+        assert_eq!(merged[&x][&vec![]].ty, builtins.int);
+        assert_eq!(merged[&x][&vec![TypePath::First]].ty, builtins.nil);
+        assert_eq!(merged[&y][&vec![]].ty, builtins.bytes32);
     }
 
     #[test]
@@ -157,10 +195,10 @@ mod tests {
 
         let left = mappings(&[(x, vec![], builtins.int)]);
         let merged = merge_mappings(&mut db, &builtins, &left, &Mappings::new());
-        assert_eq!(merged[&x][&vec![]], builtins.int);
+        assert_eq!(merged[&x][&vec![]].ty, builtins.int);
 
         let merged = merge_mappings(&mut db, &builtins, &Mappings::new(), &left);
-        assert_eq!(merged[&x][&vec![]], builtins.int);
+        assert_eq!(merged[&x][&vec![]].ty, builtins.int);
     }
 
     #[test]
@@ -176,7 +214,7 @@ mod tests {
         let right = mappings(&[(x, vec![], not_bytes32)]);
         let merged = merge_mappings(&mut db, &builtins, &left, &right);
 
-        let ty = merged[&x][&vec![]];
+        let ty = merged[&x][&vec![]].ty;
         assert_eq!(rue_types::stringify(db.types_mut(), ty), "(Int, Int)");
     }
 
@@ -193,11 +231,11 @@ mod tests {
         let left = mappings(&[(x, vec![TypePath::Rest], builtins.bytes32)]);
         let right = mappings(&[(x, vec![TypePath::Rest], atom_or_nil)]);
         assert_eq!(
-            merge_mappings(&mut db, &builtins, &left, &right)[&x][&vec![TypePath::Rest]],
+            merge_mappings(&mut db, &builtins, &left, &right)[&x][&vec![TypePath::Rest]].ty,
             builtins.bytes32
         );
         assert_eq!(
-            merge_mappings(&mut db, &builtins, &right, &left)[&x][&vec![TypePath::Rest]],
+            merge_mappings(&mut db, &builtins, &right, &left)[&x][&vec![TypePath::Rest]].ty,
             builtins.bytes32
         );
     }
@@ -212,6 +250,6 @@ mod tests {
         let right = mappings(&[(x, vec![], pair)]);
         let merged = merge_mappings(&mut db, &builtins, &left, &right);
 
-        assert_eq!(merged[&x][&vec![]], builtins.never);
+        assert_eq!(merged[&x][&vec![]].ty, builtins.never);
     }
 }

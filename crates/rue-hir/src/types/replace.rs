@@ -1,12 +1,16 @@
 use std::collections::HashMap;
 
-use rue_types::{Alias, BuiltinTypes, Pair, Type, TypeId, Union};
+use rue_types::{Alias, BuiltinTypes, Pair, Type, TypeId};
 
-use crate::{Database, TypePath};
+use crate::{Database, Narrowing, TypePath};
 
-/// Narrows the type at the given path within `from`, given that the value at that path is known
-/// to be of type `to`. The type at the path becomes the intersection of its current type and `to`,
-/// so that narrowing which has already been applied isn't lost.
+/// Narrows the type at the given path within `from`, given what's known about the value at that
+/// path. The type at the path becomes the intersection of its current type and the one it's known to
+/// be, so that narrowing which has already been applied isn't lost.
+///
+/// A member of a union that can't have such a value at the path is left out, which narrows the other
+/// parts of the value too. If none of them can, they're all kept, so that the other parts still have
+/// a type in code that's never reached.
 ///
 /// A type that's reached more than once by the same steps, such as in a union that repeats a type
 /// at each level, is only narrowed once. Otherwise the work, and the result, would double at each
@@ -15,23 +19,45 @@ pub fn replace_type(
     db: &mut Database,
     builtins: &BuiltinTypes,
     from: TypeId,
-    to: TypeId,
+    to: &Narrowing,
     path: &[TypePath],
 ) -> TypeId {
-    replace_type_impl(db, builtins, &mut HashMap::new(), from, to, path)
+    // A guard on the whole value has no other parts to narrow
+    if path.is_empty() {
+        return rue_types::intersect(db.types_mut(), builtins, from, to.ty);
+    }
+
+    replace_type_impl(db, builtins, &mut HashMap::new(), from, to, path).ty
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Replaced {
+    ty: TypeId,
+    part: Part,
+}
+
+/// What's left of the type at the path. For a union, it's the last of these that a member has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    /// There's an atom on the way there, which is left as it is.
+    Missing,
+    /// It can't have a value, so neither can the type that it's a part of.
+    Impossible,
+    /// It can have a value.
+    Possible,
 }
 
 /// The narrowed types, keyed by the type and how much of the path was left when it was reached.
-type ReplaceMemo = HashMap<(TypeId, usize), TypeId>;
+type ReplaceMemo = HashMap<(TypeId, usize), Replaced>;
 
 fn replace_type_impl(
     db: &mut Database,
     builtins: &BuiltinTypes,
     memo: &mut ReplaceMemo,
     from: TypeId,
-    to: TypeId,
+    to: &Narrowing,
     path: &[TypePath],
-) -> TypeId {
+) -> Replaced {
     let key = (from, path.len());
 
     if let Some(&result) = memo.get(&key) {
@@ -51,54 +77,96 @@ fn replace_type_inner(
     builtins: &BuiltinTypes,
     memo: &mut ReplaceMemo,
     from: TypeId,
-    to: TypeId,
+    to: &Narrowing,
     path: &[TypePath],
-) -> TypeId {
+) -> Replaced {
     let Some(next) = path.first().copied() else {
-        return rue_types::intersect(db.types_mut(), builtins, from, to);
+        let ty = rue_types::intersect(db.types_mut(), builtins, from, to.ty);
+
+        let mut impossible = rue_types::is_uninhabited(db.types_mut(), ty);
+
+        // This starts from the type before the intersection, which is only what it's intersected
+        // with if that's a type parameter
+        let mut left = from;
+
+        for &not in &to.not {
+            if impossible {
+                break;
+            }
+            left = rue_types::subtract(db.types_mut(), builtins, left, not);
+            impossible = rue_types::is_uninhabited(db.types_mut(), left);
+        }
+
+        let part = if impossible {
+            Part::Impossible
+        } else {
+            Part::Possible
+        };
+
+        return Replaced { ty, part };
     };
 
-    match db.ty(from).clone() {
-        Type::Unresolved
-        | Type::Generic(_)
-        | Type::Atom(..)
-        | Type::Function(_)
-        | Type::Never
-        | Type::Any => from,
-        Type::Ref(id) => replace_type_impl(db, builtins, memo, id, to, path),
+    let (ty, part) = match db.ty(from).clone() {
+        Type::Unresolved | Type::Generic(_) | Type::Function(_) | Type::Any => {
+            (from, Part::Possible)
+        }
+        Type::Atom(_) => (from, Part::Missing),
+        Type::Never => (from, Part::Impossible),
+        Type::Ref(id) => return replace_type_impl(db, builtins, memo, id, to, path),
         // The instantiated type is narrowed, rather than the generic definition
         Type::Apply(_) => {
             let from = rue_types::substitute(db.types_mut(), from);
-            replace_type_impl(db, builtins, memo, from, to, path)
+            return replace_type_impl(db, builtins, memo, from, to, path);
         }
         Type::Alias(alias) => {
             let inner = replace_type_impl(db, builtins, memo, alias.inner, to, path);
-            db.alloc_type(Type::Alias(Alias { inner, ..alias }))
+            let ty = Type::Alias(Alias {
+                inner: inner.ty,
+                ..alias
+            });
+            (db.alloc_type(ty), inner.part)
         }
         Type::Struct(ty) => {
             let inner = replace_type_impl(db, builtins, memo, ty.inner, to, path);
-            let ty = ty.narrow(db.types_mut(), builtins, inner);
-            db.alloc_type(Type::Struct(ty))
+            let ty = ty.narrow(db.types_mut(), builtins, inner.ty);
+            (db.alloc_type(Type::Struct(ty)), inner.part)
         }
         Type::Union(ty) => {
-            let mut new_variants = Vec::with_capacity(ty.types.len());
-            for variant in ty.types {
-                let variant = replace_type_impl(db, builtins, memo, variant, to, path);
-                new_variants.push(variant);
-            }
-            db.alloc_type(Type::Union(Union::new(new_variants)))
+            let variants: Vec<_> = ty
+                .types
+                .into_iter()
+                .map(|variant| replace_type_impl(db, builtins, memo, variant, to, path))
+                .collect();
+
+            let part = variants
+                .iter()
+                .map(|variant| variant.part)
+                .max()
+                .unwrap_or(Part::Missing);
+
+            let types = variants
+                .iter()
+                .filter(|variant| variant.part == part || variant.part == Part::Missing)
+                .map(|variant| variant.ty)
+                .collect();
+
+            (rue_types::union_of_parts(db.types_mut(), types), part)
         }
         Type::Pair(pair) => match next {
             TypePath::First => {
                 let first = replace_type_impl(db, builtins, memo, pair.first, to, &path[1..]);
-                db.alloc_type(Type::Pair(Pair::new(first, pair.rest)))
+                let ty = Type::Pair(Pair::new(first.ty, pair.rest));
+                (db.alloc_type(ty), first.part)
             }
             TypePath::Rest => {
                 let rest = replace_type_impl(db, builtins, memo, pair.rest, to, &path[1..]);
-                db.alloc_type(Type::Pair(Pair::new(pair.first, rest)))
+                let ty = Type::Pair(Pair::new(pair.first, rest.ty));
+                (db.alloc_type(ty), rest.part)
             }
         },
-    }
+    };
+
+    Replaced { ty, part }
 }
 
 #[cfg(test)]
@@ -106,7 +174,9 @@ mod tests {
     use std::collections::HashMap;
 
     use indexmap::IndexSet;
-    use rue_types::{Alias, Apply, BuiltinTypes, Generic, Pair, Struct, Type, TypeId, Union};
+    use rue_types::{
+        Alias, Apply, BuiltinTypes, FunctionType, Generic, Pair, Struct, Type, TypeId, Union,
+    };
 
     use super::*;
 
@@ -131,7 +201,13 @@ mod tests {
         }
 
         fn replace(&mut self, from: TypeId, to: TypeId, path: &[TypePath]) -> TypeId {
-            replace_type(&mut self.db, &self.builtins, from, to, path)
+            replace_type(
+                &mut self.db,
+                &self.builtins,
+                from,
+                &Narrowing::new(to),
+                path,
+            )
         }
 
         fn name(&mut self, ty: TypeId) -> String {
@@ -200,6 +276,86 @@ mod tests {
 
         let ty = ctx.replace(from, b.bytes32, &[TypePath::First]);
         assert_eq!(ctx.name(ty), "(Bytes32, Int) | (Bytes32, nil) | nil");
+    }
+
+    #[test]
+    fn test_replace_impossible_members() {
+        let mut ctx = Ctx::new();
+        let b = ctx.builtins;
+
+        // Only one of the pairs can have a pair in its first part, so the rest is narrowed too
+        let any_pair = ctx.pair(b.permissive_any, b.permissive_any);
+        let ints = ctx.pair(b.int, b.int);
+        let atom = ctx.pair(b.bytes32, b.int);
+        let pair = ctx.pair(ints, b.nil);
+        let from = ctx.union(vec![atom, pair]);
+        let ty = ctx.replace(from, any_pair, &[TypePath::First]);
+        assert_eq!(ctx.name(ty), "((Int, Int), nil)");
+
+        // It doesn't matter how deep the part or the union is
+        let outer = ctx.pair(from, b.bytes32);
+        let other = ctx.pair(atom, b.public_key);
+        let nested = ctx.union(vec![outer, other]);
+        let path = [TypePath::First, TypePath::First];
+        let ty = ctx.replace(nested, any_pair, &path);
+        assert_eq!(ctx.name(ty), "(((Int, Int), nil), Bytes32)");
+
+        // If none of them can, the code is never reached, and the other parts keep their types
+        let ty = ctx.replace(from, b.public_key, &[TypePath::First]);
+        assert_eq!(ctx.name(ty), "(Never, Int) | (Never, nil)");
+
+        // Even if there's an atom, which doesn't have the part
+        let optional = ctx.union(vec![from, b.nil, b.never]);
+        let ty = ctx.replace(optional, b.public_key, &[TypePath::First]);
+        assert_eq!(ctx.name(ty), "(Never, Int) | (Never, nil) | nil | Never");
+
+        let ty = ctx.replace(optional, any_pair, &[TypePath::First]);
+        assert_eq!(ctx.name(ty), "((Int, Int), nil) | nil");
+
+        // Nothing is known about the parts of these, so they're never ruled out
+        let generic = ctx.db.alloc_type(Type::Generic(Generic { name: None }));
+        let function = ctx.db.alloc_type(Type::Function(FunctionType {
+            generics: Vec::new(),
+            params: Vec::new(),
+            nil_terminated: true,
+            ret: b.int,
+        }));
+        for unknown in [generic, function, b.permissive_any] {
+            let from = ctx.union(vec![atom, pair, unknown]);
+            let ty = ctx.replace(from, any_pair, &[TypePath::First]);
+            let expected = ctx.union(vec![pair, unknown]);
+            assert_eq!(ctx.name(ty), ctx.name(expected));
+        }
+    }
+
+    #[test]
+    fn test_replace_after_failed_guards() {
+        let mut ctx = Ctx::new();
+        let b = ctx.builtins;
+
+        // What's left of the first part is an `Int`, which `nil` and `Bytes32` are too, but they
+        // aren't what's left of it in the other pairs
+        let int = ctx.pair(b.int, b.int);
+        let nil = ctx.pair(b.nil, b.public_key);
+        let hash = ctx.pair(b.bytes32, b.nil);
+        let from = ctx.union(vec![int, nil, hash]);
+
+        let mut replace = |ty, not: &[TypeId]| {
+            let not = not.to_vec();
+            let path = [TypePath::First];
+            let narrowing = Narrowing { ty, not };
+            let ty = replace_type(&mut ctx.db, &ctx.builtins, from, &narrowing, &path);
+            ctx.name(ty)
+        };
+
+        assert_eq!(replace(b.int, &[b.nil]), "(Int, Int) | (Bytes32, nil)");
+        assert_eq!(replace(b.int, &[b.nil, b.bytes32]), "(Int, Int)");
+
+        // None of them are left, so they're all kept
+        assert_eq!(
+            replace(b.int, &[b.int]),
+            "(Int, Int) | (nil, PublicKey) | (Bytes32, nil)"
+        );
     }
 
     #[test]

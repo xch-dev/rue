@@ -35,7 +35,7 @@ pub fn compile_guard_expr(ctx: &mut Compiler, guard: &AstGuardExpr) -> Value {
         let then_map = reference.narrowed_to(ty);
         let else_map = constraint
             .else_id
-            .map(|else_id| reference.narrowed_to(else_id))
+            .map(|else_id| reference.narrowed_from(ty, else_id))
             .unwrap_or_default();
 
         value = value.with_mappings(then_map, else_map);

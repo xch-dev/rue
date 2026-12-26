@@ -18,8 +18,8 @@ use rue_diagnostic::{
 };
 use rue_hir::{
     Builtins, Constraint, Database, DatabaseCheckpoint, Declaration, HirId, ImportId, ImportUser,
-    Item, Items, Mappings, Namespace, Scope, ScopeId, Symbol, SymbolId, TypePath, Value,
-    merge_mappings, replace_type,
+    Item, Items, Mappings, Namespace, Scope, ScopeId, Symbol, SymbolId, Value, merge_mappings,
+    replace_type,
 };
 use rue_lexer::{Lexer, TokenKind};
 use rue_lint::{
@@ -1541,11 +1541,7 @@ impl Compiler {
         }
     }
 
-    pub fn push_mappings(
-        &mut self,
-        mappings: HashMap<SymbolId, HashMap<Vec<TypePath>, TypeId>>,
-        start: TextSize,
-    ) -> usize {
+    pub fn push_mappings(&mut self, mappings: Mappings, start: TextSize) -> usize {
         let scope = self.alloc_child_scope();
 
         let builtins = self.builtins.types;
@@ -1554,7 +1550,9 @@ impl Compiler {
             let mut ty = self.symbol_type(symbol);
 
             let mut paths = paths.into_iter().collect::<Vec<_>>();
-            paths.sort_by_key(|(path, _)| (Reverse(path.len()), path.last().copied()));
+            // The order is always the same, since the members of a union that one path rules out can
+            // depend on the ones that are left by the paths before it
+            paths.sort_by(|(a, _), (b, _)| (Reverse(a.len()), a).cmp(&(Reverse(b.len()), b)));
 
             // The same narrowing of the parts that keep the references of untyped lambda
             // parameters' types, for a value that was narrowed before (see
@@ -1563,11 +1561,11 @@ impl Compiler {
             let has_raw = original != ty;
             let mut raw = original;
 
-            for (path, replacement) in paths {
-                ty = replace_type(&mut self.db, &builtins, ty, replacement, &path);
+            for (path, narrowing) in paths {
+                ty = replace_type(&mut self.db, &builtins, ty, &narrowing, &path);
 
                 if has_raw {
-                    raw = replace_type(&mut self.db, &builtins, raw, replacement, &path);
+                    raw = replace_type(&mut self.db, &builtins, raw, &narrowing, &path);
                 }
             }
 

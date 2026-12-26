@@ -381,3 +381,47 @@ fn guards_cannot_check_function_or_generic_types() {
         ["3:13 FunctionTypeCheck", "3:33 GenericTypeCheck"]
     );
 }
+
+#[test]
+fn guards_on_one_part_narrow_the_others() {
+    let x = "x: (0, Int) | (1, Bytes32) | (2, nil)";
+
+    assert_eq!(
+        x_types(x, "Any", "if x.first is 0 { x } else { x }"),
+        [
+            "`x`: (0, Int) | (1, Bytes32) | (2, nil)",
+            "`x`: (0, Int)",
+            "`x`: (1, Bytes32) | (2, nil)"
+        ]
+    );
+
+    // A failed `&&` could be because of either operand, so nothing is ruled out
+    assert_eq!(
+        x_types(
+            x,
+            "Any",
+            "if x.first is 1 && x.rest is Bytes32 { nil } else { x }"
+        )
+        .last()
+        .unwrap(),
+        "`x`: (0, Int) | (1, Bytes32) | (2, nil)"
+    );
+}
+
+/// The guards contradict each other, so what's left depends on which one is applied first. That
+/// has to be the same each time, or the program would only compile some of the time.
+#[test]
+fn guards_on_several_parts_are_applied_in_order() {
+    for _ in 0..20 {
+        assert_eq!(
+            x_types(
+                "x: ((0, 1), (6, Int)) | ((1, 1), (5, Bytes32))",
+                "Any",
+                "if (x.first.first is 0) & (x.rest.first is 5) { x } else { nil }",
+            )
+            .last()
+            .unwrap(),
+            "`x`: ((0, 1), (Never, Int))"
+        );
+    }
+}

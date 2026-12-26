@@ -1,0 +1,17 @@
+// Once a guard on one part has narrowed another, that one doesn't need to be checked anymore, so the
+// check is left out and reported, like it is after a guard on the whole value
+
+export fn main(value: (0, (Int, Int)) | (1, Bytes32), other: (0, Int) | (1, (Int, Int))) -> Int {
+    if other.first is 0 && other.rest is Int {
+        return 10;
+    }
+
+    if value.first is 0 {
+        return match value.rest {
+            (Int, Int) => 1,
+            Bytes32 => 2,
+        };
+    }
+
+    3
+}
