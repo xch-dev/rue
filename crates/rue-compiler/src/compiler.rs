@@ -30,7 +30,8 @@ use rue_lir::ClvmTarget;
 use rue_options::CompilerOptions;
 use rue_parser::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
 use rue_types::{
-    CallSolver, Check, CheckError, Comparison, Inference, TooComplex, Type, TypeId, function_values,
+    CallSolver, Check, CheckError, Comparison, Inference, TooComplex, Type, TypeId,
+    function_values, step,
 };
 
 use crate::{
@@ -1663,19 +1664,39 @@ impl Compiler {
         merged
     }
 
-    /// If a type is what's left once guards on a generic fail, the type that `base` is once it's
-    /// narrowed to it is also what they leave of `base` (see [`Self::subtract_type`]).
-    fn keep_remaining(&mut self, base: TypeId, remaining: TypeId, narrowed: TypeId) -> TypeId {
-        let mut left = base;
+    /// The type that a value has once a condition narrows it to `first` and then another one to
+    /// `second`, which is `narrowed`. If guards on a generic have to fail for that, it's also known
+    /// to be what they leave (see [`Self::subtract_type`]).
+    fn keep_remaining(&mut self, first: TypeId, second: TypeId, narrowed: TypeId) -> TypeId {
+        // The second one is usually worked out from the first one, so it has everything that was
+        // subtracted before it, but the operands of `|` are both worked out from the same type
+        let Some(subtracted) = self.generic_guards.subtracted_since(first, second) else {
+            return self.with_remaining_of(second, narrowed);
+        };
 
-        for to in self.generic_guards.subtracted(base, remaining) {
+        let mut left = self.with_remaining_of(first, narrowed);
+
+        for to in subtracted {
+            step();
             let ty = self.alloc_type(Type::Ref(narrowed));
             self.generic_guards
                 .add_remaining(ty, Remaining { from: left, to });
             left = ty;
         }
 
-        if left == base { narrowed } else { left }
+        left
+    }
+
+    /// The same type, but known to be what's left of another one if the other type is (see
+    /// [`Self::subtract_type`]).
+    pub(crate) fn with_remaining_of(&mut self, remaining: TypeId, ty: TypeId) -> TypeId {
+        let Some(remaining) = self.generic_guards.remaining(remaining) else {
+            return ty;
+        };
+
+        let ty = self.alloc_type(Type::Ref(ty));
+        self.generic_guards.add_remaining(ty, remaining);
+        ty
     }
 
     /// Enters a context where `return` statements exit to the given target. If the target

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::iter;
 use std::ops::Range;
 
 use indexmap::{IndexMap, IndexSet};
@@ -179,20 +180,36 @@ impl GenericGuards {
         self.remaining.insert(ty, remaining);
     }
 
-    /// The types that were subtracted to get to one from the other, or from the type that it was at
-    /// first if that isn't on the way, in order.
-    pub fn subtracted(&self, base: TypeId, mut ty: TypeId) -> Vec<TypeId> {
-        let mut subtracted = Vec::new();
+    /// How the type was worked out, if it's what's left of another one.
+    pub fn remaining(&self, ty: TypeId) -> Option<Remaining> {
+        self.remaining.get(&ty).copied()
+    }
 
-        while ty != base
-            && let Some(remaining) = self.remaining.get(&ty)
-        {
-            subtracted.push(remaining.to);
+    /// How the type and each of the ones before it was worked out, from the last to the first.
+    fn steps(&self, mut ty: TypeId) -> impl Iterator<Item = Remaining> {
+        iter::from_fn(move || {
+            let remaining = self.remaining(ty)?;
             ty = remaining.from;
+            Some(remaining)
+        })
+    }
+
+    /// If both types are what's left of the same one, the types that were only subtracted to get to
+    /// the second one, in order.
+    pub fn subtracted_since(&self, first: TypeId, second: TypeId) -> Option<Vec<TypeId>> {
+        if self.steps(first).last()?.from != self.steps(second).last()?.from {
+            return None;
         }
 
+        let before: HashSet<TypeId> = self.steps(first).map(|step| step.to).collect();
+        let mut subtracted: Vec<_> = self
+            .steps(second)
+            .map(|step| step.to)
+            .filter(|to| !before.contains(to))
+            .collect();
+
         subtracted.reverse();
-        subtracted
+        Some(subtracted)
     }
 
     pub fn partial_reference(&self, ty: TypeId) -> Option<&PartialReference> {
@@ -302,7 +319,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
         let mut types = Vec::new();
 
         for (&generic, &ty) in generics {
-            let inner = generics_of(ctx, &remaining, ty);
+            let inner = function_values(ctx.types_mut(), ty).generics;
             types.push((generic, ty, inner));
 
             let ty = unwrap_semantic(ctx.types_mut(), ty, true);
@@ -784,17 +801,15 @@ impl Checker<'_> {
             // A generic that's passed on as it is stays the same type, so that calls which only do
             // that are followed once
             let own = resolve_refs(ctx.types_mut(), ty);
-            let is_remaining = self.remaining.contains_key(&ty);
 
             let ty = if mappings.is_empty() {
                 ty
             } else if let &[(inner, ty)] = mappings.as_slice()
                 && inner == own
-                && !is_remaining
             {
                 ty
             } else if allow_new_types {
-                let ty = self.remaining(ctx, ty, &mappings);
+                let ty = self.substitute(ctx, ty, &mappings);
                 new_types.push(ty);
                 ty
             } else {
