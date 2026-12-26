@@ -498,6 +498,8 @@ pub(crate) fn compile_lambda(
         function.ret = substitute_with_mappings(ctx.types_mut(), function.ret, &mappings);
     }
 
+    ctx.add_lambda_generics(&vars);
+
     let range = expr.syntax().text_range();
     ctx.push_scope(scope, range.start());
 
