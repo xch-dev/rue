@@ -4449,6 +4449,43 @@ mod subtraction {
     }
 
     #[test]
+    fn long_types_are_split_by_a_recursive_target() {
+        let mut db = Db::new();
+        let (int, nil) = (db.builtins.int, db.builtins.nil);
+
+        // type Ints = nil | (Int, Ints);
+        let ints = db.declare_alias("Ints", &[]);
+        let rest = db.pair(int, ints);
+        let inner = db.union(&[nil, rest]);
+        db.define(ints, inner);
+
+        // type Row = (Int, (Int, .. (Int | (Int, Int), nil)));
+        // type Node = (Int, (Int, .. (Int | (Node, Int), nil)));
+        let int_pair = db.pair(int, int);
+        let node = db.declare_alias("Node", &[]);
+        let node_pair = db.pair(node, int);
+
+        let of = |db: &mut Db, last| {
+            let end = db.pair(last, nil);
+            (0..100).fold(end, |rest, _| db.pair(int, rest))
+        };
+        let last = db.union(&[int, int_pair]);
+        let row = of(&mut db, last);
+        let last = db.union(&[int, node_pair]);
+        let inner = of(&mut db, last);
+        db.define(node, inner);
+
+        // It's a list of integers unless the last value is the pair. Every level goes back to the
+        // same target, but the types end or repeat on their own.
+        for (ty, pair) in [(row, int_pair), (node, node_pair)] {
+            let left = subtract(&mut db.arena, &db.builtins, ty, ints);
+            let expected = of(&mut db, pair);
+            assert_eq!(db.cmp(left, expected), Comparison::Assign);
+            assert_eq!(db.cmp(expected, left), Comparison::Assign);
+        }
+    }
+
+    #[test]
     fn splits_any() {
         let mut db = Db::new();
         let BuiltinTypes {

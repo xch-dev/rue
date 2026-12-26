@@ -5,7 +5,8 @@ use crate::{
     Alias, BuiltinTypes, Comparison, ComparisonContext, FieldShape, FxHashMap, FxHashSet,
     IntersectContext, Pair, Struct, Type, TypeId, Union, Walk, compare_impl,
     extract_pairs_substituted, for_each_leaf, grow_stack, intersect_substituted, reachable,
-    reaches_non_contractive_cycle, step, stringify_substituted, substitute, union_of_parts,
+    reaches_cycle, reaches_non_contractive_cycle, step, stringify_substituted, substitute,
+    union_of_parts,
 };
 
 pub fn subtract(
@@ -74,13 +75,18 @@ fn subtract_impl(
     lhs_id: TypeId,
     rhs_id: TypeId,
 ) -> Subtracted {
-    let mut cx = Subtraction::default();
+    let first_new = arena.len();
+    let mut cx = Subtraction {
+        first_new,
+        ..Subtraction::default()
+    };
     let mut left = remaining(arena, builtins, &mut cx, lhs_id, rhs_id);
 
     // The pairs that were split before the limit would make the type much larger, but hardly any
     // narrower, so only the variants that are covered as a whole are removed
     if cx.gave_up {
         cx = Subtraction {
+            first_new,
             gave_up: true,
             ..Subtraction::default()
         };
@@ -134,7 +140,10 @@ struct Subtraction {
     merged_structs: Vec<MergedStruct>,
     /// Shared by every intersection, for the same reason.
     intersection: IntersectContext,
-    /// How many of the subtractions in progress are of each target.
+    /// The index of the first type that was made by this subtraction.
+    first_new: usize,
+    /// How many of the subtractions in progress are of each target, from a type that was made by
+    /// this subtraction.
     targets: FxHashMap<TypeId, usize>,
     /// Whether a target was repeated more than `MAX_REPEATS` times, so pairs aren't split anymore.
     gave_up: bool,
@@ -191,13 +200,16 @@ enum Part {
 /// of the type. Past this, the remaining pairs are kept whole, which is only wider than it could be.
 pub(crate) const MAX_SPLIT_PAIRS: usize = 16;
 
-/// How many of the subtractions in progress can be of the same target. The pairs that a pair is
-/// split into have new types as their parts, so for types that are recursive through each other, a
-/// part can lead back to the same target with a new, larger type each time, and never end. Past
-/// this, pairs are kept whole, which is only wider than it could be.
+/// How many of the subtractions in progress can be of the same target, from new types that are
+/// recursive. The pairs that a pair is split into have new types as their parts, so for types that
+/// are recursive through each other, a part can lead back to the same target with a new, larger
+/// type each time, and never end. Past this, pairs are kept whole, which is only wider than it
+/// could be.
 ///
-/// The targets are all parts of the original one, so a subtraction that never ends has to come back
-/// to one of them, while a type that isn't recursive never does, however deep it is.
+/// Only a subtraction that never ends needs this. The targets are all parts of the original one, so
+/// it comes back to one of them over and over, each time from another type. Those have to be new,
+/// since there are only so many parts of the original type, and recursive, since each step into a
+/// type that isn't gets closer to its end.
 const MAX_REPEATS: usize = 16;
 
 /// Subtracts `rhs_id` from `lhs_id`, by removing or narrowing each of its variants, and rebuilding
@@ -225,7 +237,12 @@ fn remaining_inner(
     step();
 
     cx.stack.insert((lhs_id, rhs_id));
-    *cx.targets.entry(rhs_id).or_default() += 1;
+
+    let is_new = lhs_id.index() >= cx.first_new;
+
+    if is_new {
+        *cx.targets.entry(rhs_id).or_default() += 1;
+    }
 
     let mut rhs_pairs = None;
     let mut changed = false;
@@ -255,7 +272,10 @@ fn remaining_inner(
     }
 
     cx.stack.remove(&(lhs_id, rhs_id));
-    *cx.targets.entry(rhs_id).or_default() -= 1;
+
+    if is_new {
+        *cx.targets.entry(rhs_id).or_default() -= 1;
+    }
 
     if !changed {
         return Part::Unchanged;
@@ -394,10 +414,12 @@ fn subtract_part(
     lhs_id: TypeId,
     rhs_id: TypeId,
 ) -> Part {
-    cx.gave_up |= cx
-        .targets
-        .get(&rhs_id)
-        .is_some_and(|&count| count >= MAX_REPEATS);
+    cx.gave_up |= lhs_id.index() >= cx.first_new
+        && cx
+            .targets
+            .get(&rhs_id)
+            .is_some_and(|&count| count >= MAX_REPEATS)
+        && reaches_cycle(arena, lhs_id);
 
     if cx.gave_up || cx.stack.contains(&(lhs_id, rhs_id)) {
         return Part::Unchanged;
