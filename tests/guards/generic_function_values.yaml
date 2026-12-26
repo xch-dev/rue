@@ -83,3 +83,17 @@ tests:
   runtime_cost: 15607
   byte_cost: 2796000
   total_cost: 2811607
+- name: ruled_out_by_another_generic
+  program: (a (i (= (+ (a (q 2 (i (a (i 4 () (q 32 (l 6))) 1) (q . 6) (q 1 . 100)) 1) (c (c (q 1 . 2) (q . 2)) 1)) (q . 5)) (q . 105)) () (q 8)) 1)
+  debug_program: (a (q 2 (i (= (+ (a 2 (c () (q . 5))) (a 2 (c (c (q . 1) (q . 2)) (c (q . 2) (c (c (q . 1) (q . 2)) (c (q . 1) ())))))) (q . 105)) () (q 8 (q . "assertion failed at generic_function_values.rue:163:5"))) 1) (c (q 2 (i (a (i (a (i (not (l (f 1))) (q 9 (f 1) ()) ()) 1) (q 32 (l (r 1))) ()) 1) (q 6 1) (q 1 . 100)) 1) ()))
+  output: ()
+  runtime_cost: 2048
+  byte_cost: 1260000
+  total_cost: 1262048
+- name: ruled_out_through_another_function
+  program: (a (i (a (q 2 (i (l 2) (q 2 (i 4 () (q 2 (i (l 6) () (q 9 6 (q . 3))) 1)) 1) ()) 1) (c (c (q 1 . 2) (q . 2)) 1)) (q 8) ()) 1)
+  debug_program: (a (q 2 (i (not (a 4 (c 6 (c (c (q . 1) (q . 2)) (c (q . 2) (c (c (q . 1) (q . 2)) (c (q . 1) ()))))))) (q 2 (i (a 4 (c 6 (c () (q . 3)))) () (q 8 (q . "assertion failed at generic_function_values.rue:176:5"))) 1) (q 8 (q . "assertion failed at generic_function_values.rue:175:5"))) 1) (c (c (q 2 2 (c 5 7)) (q 2 (i (l 1) (q 2 (i (a (i (not (l (f 1))) (q 9 (f 1) ()) ()) 1) (q 2 (i (not (l (r 1))) (q 9 (r 1) (q . 3)) ()) 1) ()) 1) ()) 1)) ()))
+  output: ()
+  runtime_cost: 1204
+  byte_cost: 1308000
+  total_cost: 1309204
