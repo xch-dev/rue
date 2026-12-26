@@ -13,7 +13,7 @@ use rue_diagnostic::{Source, SourceKind};
 use rue_hir::{Declaration, FunctionKind, Item, Namespace, ScopeId, Symbol, SymbolId};
 use rue_lexer::{Lexer, TokenKind};
 use rue_parser::{SyntaxKind, SyntaxToken, T};
-use rue_types::{DISCRIMINANT_FIELD, Type, TypeId, Union};
+use rue_types::{DISCRIMINANT_FIELD, Struct, Type, TypeId, Union};
 use tower_lsp_server::ls_types::{
     CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionList, Documentation,
     Location, MarkupContent, MarkupKind, Position,
@@ -542,7 +542,18 @@ impl Cache {
                 fields.swap_remove(position);
             }
 
-            let semantic = rue_types::unwrap_semantic(self.ctx.types_mut(), ty, true);
+            let mut semantic = rue_types::unwrap_semantic(self.ctx.types_mut(), ty, true);
+
+            // A union of instances of the same struct has its fields, each of which is the union
+            // of the field in each of them
+            if matches!(self.ctx.ty(semantic), Type::Union(_))
+                && let Some(structs) = rue_types::extract_structs(self.ctx.types_mut(), semantic)
+            {
+                let inners = structs.iter().map(|ty| ty.inner).collect();
+                let inner = rue_types::union_of_parts(self.ctx.types_mut(), inners);
+                let ty = structs[0].clone();
+                semantic = self.ctx.alloc_type(Type::Struct(Struct { inner, ..ty }));
+            }
 
             let mut fields = IndexMap::new();
 

@@ -229,6 +229,29 @@ fn main(value: Transfer | Mint) -> Int {
 }
 
 #[test]
+fn test_complete_union_of_struct_instances() {
+    // Both are the same struct, so it has the struct's fields
+    check(
+        r#"
+struct Node<T> {
+    item: T,
+    other: Int,
+    ...rest: List<Int>,
+}
+
+fn main(value: Node<Int> | Node<Bytes32>) -> List<Int> {
+    value.$0
+}
+"#,
+        expect![[r#"
+            item [Field] Int | Bytes32
+            other [Field] Int
+            rest [Field] List<Int>
+        "#]],
+    );
+}
+
+#[test]
 fn test_complete_atom_fields() {
     check(
         r#"
