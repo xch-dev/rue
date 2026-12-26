@@ -1355,6 +1355,35 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
             }",
         ),
         (
+            "a struct with the function next to a list of them",
+            "type Run = fn(x: Int) -> Int;
+            struct Task { run: Run, on_done: Run, on_fail: Run, data: Any }
+            struct State { waiting: List<Task>, current: Task }
+            fn step(state: State) -> Int {
+                let current = state.current;
+                let waiting = state.waiting;
+                let total = current.run(1) + current.on_done(2) + hash(current.data).length;
+                if waiting is nil { return total; }
+                total + step(State { waiting: waiting.rest, current: waiting.first })
+            }
+            export fn main(x: Int) -> Int {
+                let run: Run = main;
+                let task = Task { run, on_done: run, on_fail: run, data: x };
+                step(State { waiting: [task, task, task, task, task], current: task })
+            }",
+        ),
+        (
+            "a list at the end of a struct, after what's hashed",
+            "type Run = fn(x: Int) -> Int;
+            struct State { data: Any, ...done: List<Run> }
+            fn step(state: State, waiting: List<Run>) -> Int {
+                if waiting is nil { return hash(state.data).length; }
+                let run = waiting.first;
+                run(1) + step(State { data: state.data, done: [run, ...state.done] }, waiting.rest)
+            }
+            export fn main(x: Int) -> Int { step(State { data: x, done: [] }, [main]) }",
+        ),
+        (
             "code that isn't built",
             "export fn puzzle(x: Int) -> Int { debug hash(puzzle); assert x > 0, hash(puzzle); x }",
         ),

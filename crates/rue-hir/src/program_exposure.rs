@@ -1568,7 +1568,8 @@ impl Position {
     }
 
     /// Makes the path short enough to follow. If it's deep because it's far along a list, it's in
-    /// any item of that list instead.
+    /// any of the later items of that list instead. The first ones are left out, since they're the
+    /// other fields if the list is at the end of a struct.
     fn shorten(&self, max: usize) -> Self {
         let mut position = self.clone();
 
@@ -1578,7 +1579,7 @@ impl Position {
 
             // The first of the longest ones
             match items.iter_mut().rev().max_by_key(|(count, _)| *count) {
-                Some(longest) if longest.0 > 1 => *longest = (0, true),
+                Some(longest) if *longest > (1, false) => *longest = (longest.0 / 2, true),
                 _ => return Self::anywhere(),
             }
 
@@ -1609,11 +1610,10 @@ impl Position {
             for (position, shape) in positions.iter().zip(shapes) {
                 let rests = shape.rests.clone();
                 let mut kept = shape;
-                let len = rests.len();
 
-                for (index, rests) in kept.rests.iter_mut().enumerate() {
-                    if level.is_none_or(|level| level.contains(index, len)) {
-                        *rests = (0, false);
+                for index in 0..rests.len() {
+                    if level.is_none_or(|level| level == kept.level(index)) {
+                        kept.rests[index] = (0, false);
                     }
                 }
 
@@ -1716,6 +1716,18 @@ impl Position {
 }
 
 impl Shape {
+    fn level(&self, index: usize) -> Level {
+        let kind = if index + 1 == self.rests.len() {
+            LevelKind::Tail
+        } else if self.structs.iter().any(|&(firsts, _, _)| firsts == index) {
+            LevelKind::Fields
+        } else {
+            LevelKind::Items
+        };
+
+        Level { kind, index }
+    }
+
     /// The index of the only rests that aren't the same, if the positions are the same otherwise.
     fn only_difference(&self, other: &Self) -> Option<usize> {
         if self.rests.len() != other.rests.len()
@@ -1732,13 +1744,6 @@ impl Shape {
     }
 }
 
-impl Level {
-    /// Whether it's the rests with the index on a path with this many of them.
-    fn contains(self, index: usize, len: usize) -> bool {
-        self.index == index && (self.kind == LevelKind::Tail) == (index + 1 == len)
-    }
-}
-
 /// The level that the most positions can be merged for if they're only different there, out of the
 /// ones where it loses the least.
 fn most_mergeable(shapes: &[Shape]) -> Option<Level> {
@@ -1751,15 +1756,7 @@ fn most_mergeable(shapes: &[Shape]) -> Option<Level> {
             .collect();
 
         for index in indices {
-            let kind = if index + 1 == shape.rests.len() {
-                LevelKind::Tail
-            } else if shape.structs.iter().any(|&(firsts, _, _)| firsts == index) {
-                LevelKind::Fields
-            } else {
-                LevelKind::Items
-            };
-
-            *counts.entry(Level { kind, index }).or_default() += 1;
+            *counts.entry(shape.level(index)).or_default() += 1;
         }
     }
 
@@ -2125,11 +2122,11 @@ mod tests {
     fn deep_positions_are_shortened() {
         for (from, max, to) in [
             ("rrrf", 4, "rrrf"),
-            ("rrrrf", 4, "*f"),
-            ("frrrrfrf", 6, "f*frf"),
+            ("rrrrf", 4, "rr*f"),
+            ("frrrrfrf", 6, "fr*frf"),
             ("rrfrrrf", 4, "*f*f"),
-            ("rr*frrr", 6, "*frrr"),
-            ("rrrfr.", 4, "*fr."),
+            ("rr*frrr", 6, "r*frrr"),
+            ("rrrfr.", 4, "r*fr."),
             // It isn't deep because of a list
             ("fffff", 4, "."),
             ("rrrrr", 4, "."),
@@ -2193,6 +2190,14 @@ mod tests {
         });
         let items = ["*ff", "*frf", "*frrf"].map(|text| in_struct(text, 2));
         assert_eq!(merged(&fields.into(), 3), items.into());
+
+        // The fields of a struct next to the list aren't in its items
+        let mut positions = positions(&["ff", "frf", "frrf"]);
+        positions.extend(["rfff", "rffrf"].map(|text| in_struct(text, 2)));
+        let mut expected = positions.clone();
+        expected.retain(|position| !position.structs.is_empty());
+        expected.insert(position("f*f"));
+        assert_eq!(merged(&positions, 3), expected);
 
         // One item, and any of the ones after it
         for (item, after, joined) in [(1, 3, 2), (0, 0, 0)] {
