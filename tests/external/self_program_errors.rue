@@ -1,0 +1,42 @@
+// An external function can inspect its arguments, so a function can't pass itself to one, unless
+// the parameter says that it's a function, which is expected to only be called
+
+extern fn hash_any(value: Any) -> Bytes32 from "./tree_hash.hex";
+
+extern fn hash_function(value: fn(amount: Int) -> Bytes32) -> Bytes32 from "./tree_hash.hex";
+
+// This also allows any value, so it doesn't say that a function is only called
+#[allow(redundant_union_member)]
+extern fn hash_either(value: (fn(amount: Int) -> Bytes32) | Any) -> Bytes32 from "./tree_hash.hex";
+
+// Only the type is reported, since it could have been a function
+extern fn hash_unknown(value: Unknown) -> Bytes32 from "./tree_hash.hex";
+
+fn main() -> List<Bytes32> {
+    [puzzle(1), through_value(1), typed(1), misspelled(1), either(1), hash_any(other)]
+}
+
+fn puzzle(_amount: Int) -> Bytes32 {
+    hash_any(puzzle)
+}
+
+fn through_value(_amount: Int) -> Bytes32 {
+    let hash = hash_any;
+    hash(through_value)
+}
+
+fn typed(_amount: Int) -> Bytes32 {
+    hash_function(typed)
+}
+
+fn either(_amount: Int) -> Bytes32 {
+    hash_either(either)
+}
+
+fn misspelled(_amount: Int) -> Bytes32 {
+    hash_unknown(misspelled)
+}
+
+fn other(amount: Int) -> Int {
+    amount
+}
