@@ -38,12 +38,11 @@ use std::{
     rc::Rc,
 };
 
-use id_arena::Arena;
 use indexmap::IndexSet;
 use rue_types::{
-    BuiltinTypes, Check, Type, TypeId, TypePath, can_be_opaque, can_be_struct, checks_opaque_value,
+    BuiltinTypes, Check, TypeId, TypePath, can_be_opaque, checks_opaque_value,
     contains_opaque_value, extract_structs, function_types, is_function_at, may_contain_function,
-    part_types, rules_out_function, substitute,
+    rules_out_function, substitute, types_at_path,
 };
 
 use crate::{
@@ -175,8 +174,9 @@ struct Position {
     path: Vec<TypePath>,
     /// Whether it could be anywhere in what's at the path, rather than being all of it.
     within: bool,
-    /// The enum variants that it's in, and how much of the path leads to each of them.
-    variants: Vec<(usize, TypeId)>,
+    /// The semantic types of the structs and enum variants that it's in, and how much of the path
+    /// leads to each of them.
+    structs: Vec<(usize, TypeId)>,
 }
 
 /// The functions that can be in a value, and where they are. The same contents are shared by the
@@ -246,6 +246,16 @@ enum Inspection<'a> {
     Parameter(TypeId),
 }
 
+/// What a guard shows about the value of a node.
+#[derive(Debug)]
+struct Narrowing {
+    /// The substituted types that the value can have without the guard, and with it.
+    declared: Vec<TypeId>,
+    narrowed: Vec<TypeId>,
+    /// Whether a function can't be at each of the positions that have been looked at.
+    is_ruled_out: HashMap<Position, bool>,
+}
+
 struct Evaluator<'a> {
     db: &'a mut Database,
     builtins: &'a BuiltinTypes,
@@ -255,6 +265,9 @@ struct Evaluator<'a> {
     steps: usize,
     substituted: HashMap<TypeId, TypeId>,
     may_contain_function: HashMap<TypeId, bool>,
+    /// The nodes that are narrowed, with the type that each of them is narrowed to.
+    narrowing_ids: HashMap<(HirId, TypeId), Option<usize>>,
+    narrowings: Vec<Narrowing>,
     /// The types that each source from outside of the program can have. They've been substituted.
     unknown_types: IndexSet<Vec<TypeId>>,
     calls: Vec<Call>,
@@ -281,6 +294,8 @@ impl<'a> Evaluator<'a> {
             steps: 0,
             substituted: HashMap::new(),
             may_contain_function: HashMap::new(),
+            narrowing_ids: HashMap::new(),
+            narrowings: Vec::new(),
             unknown_types: IndexSet::new(),
             calls: Vec::new(),
             call_ids: HashMap::new(),
@@ -387,7 +402,7 @@ impl<'a> Evaluator<'a> {
         *self
             .may_contain_function
             .entry(ty)
-            .or_insert_with(|| may_contain_function(self.db.types_mut(), ty))
+            .or_insert_with(|| may_contain_function(self.db.types_mut(), self.builtins, ty))
     }
 
     /// The call with the key, or the merged one that it's a part of. It's been evaluated, unless
@@ -645,7 +660,7 @@ impl<'a> Evaluator<'a> {
         let contents = self.visit(id, value.hir);
 
         // The type of a value or field that's bound by a pattern is only recorded in its binding
-        let mut contents = self.narrow(contents, self.type_of(value.hir), Some(value.ty));
+        let mut contents = self.narrow(contents, value.hir, Some(value.ty));
 
         if is_part(self.db.hir(value.hir)) {
             self.apply_type(&mut contents, Some(value.ty));
@@ -673,7 +688,7 @@ impl<'a> Evaluator<'a> {
         match self.db.hir(hir).clone() {
             Hir::Reference(symbol) => {
                 let contents = self.visit_symbol(id, hir, symbol);
-                self.narrow(contents, self.declared_type(hir), self.db.hir_type(hir))
+                self.narrow(contents, hir, self.db.hir_type(hir))
             }
             Hir::Lambda(function) => {
                 let key = &self.calls[id.0].key;
@@ -761,10 +776,10 @@ impl<'a> Evaluator<'a> {
                     self.visit_at(id, value, &path, &mut contents);
                 }
 
-                if !contents.is_empty()
-                    && let Some(variant) = self.variant_of(initializer.ty)
-                {
-                    contents = contents.in_variant(variant);
+                let structs = extract_structs(self.db.types_mut(), initializer.ty);
+
+                if let Some(ty) = structs.as_ref().and_then(|structs| structs.first()) {
+                    contents = contents.in_struct(ty.semantic);
                 }
 
                 contents
@@ -819,7 +834,7 @@ impl<'a> Evaluator<'a> {
         let value = self.visit(id, value);
         let contents = self.part_of(&value, path);
         let ty = self.db.hir_type(hir);
-        let mut contents = self.narrow(contents, self.declared_type(hir), ty);
+        let mut contents = self.narrow(contents, hir, ty);
         self.apply_type(&mut contents, ty);
         contents
     }
@@ -839,7 +854,7 @@ impl<'a> Evaluator<'a> {
                 && let Some(inner) = path.strip_prefix(position.path.as_slice())
             {
                 let types = self.unknown_types[types].clone();
-                let types = types_at_path(self.db.types(), types, inner);
+                let types = types_at_path(self.db.types(), &types, inner);
                 contents.extend(&self.unknown_of(types));
             } else if let Some(position) = position.part(path) {
                 contents.insert(source, &position);
@@ -860,48 +875,87 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Leaves out the functions that the type a value is narrowed to rules out, such as the ones in
-    /// the other variants of an enum, given its type before that and the path to it in that. A type
-    /// that already said that there isn't a function where there's one can only be from a cast that
-    /// isn't checked, so that isn't relied on.
-    fn narrow(
-        &mut self,
-        contents: Contents,
-        declared: Option<(TypeId, Vec<TypePath>)>,
-        narrowed: Option<TypeId>,
-    ) -> Contents {
-        let Some(((declared, path), narrowed)) = declared.zip(narrowed) else {
+    /// Leaves out the functions in the node's value that the type it's narrowed to rules out, such
+    /// as the ones in the other variants of an enum. A type that already said that there isn't a
+    /// function where there's one can only be from a cast that isn't checked, so that isn't relied
+    /// on.
+    fn narrow(&mut self, contents: Contents, hir: HirId, narrowed: Option<TypeId>) -> Contents {
+        let Some(narrowed) = narrowed.filter(|_| !contents.is_empty()) else {
             return contents;
         };
 
-        if contents.is_empty() || (declared == narrowed && path.is_empty()) {
+        // It's the same each time that the node is evaluated
+        let index = if let Some(&index) = self.narrowing_ids.get(&(hir, narrowed)) {
+            index
+        } else {
+            let index = self.add_narrowing(hir, narrowed);
+            self.narrowing_ids.insert((hir, narrowed), index);
+            index
+        };
+        let Some(index) = index else {
             return contents;
-        }
-
-        let declared = self.substituted(declared);
-        let declared = types_at_path(self.db.types(), vec![declared], &path);
-        let narrowed = vec![self.substituted(narrowed)];
-
-        if declared == narrowed {
-            return contents;
-        }
+        };
 
         let mut kept = Contents::default();
 
         for (source, position) in contents.iter() {
-            let arena = self.db.types();
+            let narrowing = &mut self.narrowings[index];
 
             if let Source::Unknown(types) = source
                 && *position == Position::default()
-                && self.unknown_types[types] == declared
+                && self.unknown_types[types] == narrowing.declared
             {
-                kept.extend(&self.unknown_of(narrowed.clone()));
-            } else if !position.is_ruled_out(arena, &declared, &narrowed) {
+                let types = narrowing.narrowed.clone();
+                kept.extend(&self.unknown_of(types));
+                continue;
+            }
+
+            let is_ruled_out = if let Some(&is_ruled_out) = narrowing.is_ruled_out.get(position) {
+                is_ruled_out
+            } else {
+                let is_ruled_out = rules_out_function(
+                    self.db.types_mut(),
+                    self.builtins,
+                    &narrowing.declared,
+                    &narrowing.narrowed,
+                    &position.path,
+                    position.within,
+                    &position.structs,
+                );
+                narrowing
+                    .is_ruled_out
+                    .insert(position.clone(), is_ruled_out);
+                is_ruled_out
+            };
+
+            if !is_ruled_out {
                 kept.insert(source, position);
             }
         }
 
         kept
+    }
+
+    /// The types that the node's value has before and after it's narrowed, if it is.
+    fn add_narrowing(&mut self, hir: HirId, narrowed: TypeId) -> Option<usize> {
+        let (declared, path) = if self.db.hir_type(hir) == Some(narrowed) {
+            self.declared_type(hir)
+        } else {
+            self.type_of(hir)
+        }?;
+
+        let declared = self.substituted(declared);
+        let declared = types_at_path(self.db.types(), &[declared], &path);
+        let narrowed = vec![self.substituted(narrowed)];
+
+        (declared != narrowed).then(|| {
+            self.narrowings.push(Narrowing {
+                declared,
+                narrowed,
+                is_ruled_out: HashMap::new(),
+            });
+            self.narrowings.len() - 1
+        })
     }
 
     /// The type of the node, or if it isn't recorded, which it isn't for the guards of a `match` or
@@ -936,15 +990,6 @@ impl<'a> Evaluator<'a> {
 
         let (ty, outer) = self.type_of(value)?;
         Some((ty, [outer, path].concat()))
-    }
-
-    /// The enum variant that the type is, if it's one.
-    fn variant_of(&mut self, ty: TypeId) -> Option<TypeId> {
-        let semantic = extract_structs(self.db.types_mut(), ty)?.first()?.semantic;
-
-        self.db
-            .enum_of(Declaration::Type(semantic))
-            .map(|_| semantic)
     }
 
     fn visit_call(&mut self, id: CallId, call: &FunctionCall) -> Contents {
@@ -1002,7 +1047,8 @@ impl<'a> Evaluator<'a> {
         let mut functions = function_types(self.db.types(), &types, is_within);
 
         // It's only known what it's called as if it can be something else, such as `Any`
-        if (functions.is_empty() || can_be_opaque(self.db.types(), &types, is_within))
+        if (functions.is_empty()
+            || can_be_opaque(self.db.types_mut(), self.builtins, &types, is_within))
             && let Some(ty) = self.db.hir_type(call.function)
         {
             let ty = self.substituted(ty);
@@ -1067,7 +1113,7 @@ impl<'a> Evaluator<'a> {
             // function. It can be anything if the type doesn't say what's done with this one.
             let is_any = self.is_inspected(position, Inspection::Parameter(ty));
             let arena = self.db.types();
-            let types = types_at_path(arena, vec![ty], &position.path);
+            let types = types_at_path(arena, &[ty], &position.path);
             let return_types = function_types(arena, &types, position.within)
                 .into_iter()
                 .map(|function| function.ret)
@@ -1201,7 +1247,7 @@ impl<'a> Evaluator<'a> {
     fn is_inspected(&mut self, position: &Position, inspection: Inspection<'_>) -> bool {
         // A value that's one variant of an enum isn't any of the others
         let variants: Vec<(usize, TypeId, Vec<TypeId>)> = position
-            .variants
+            .structs
             .iter()
             .filter_map(|&(depth, variant)| {
                 let ty = self.db.enum_of(Declaration::Type(variant))?;
@@ -1222,7 +1268,7 @@ impl<'a> Evaluator<'a> {
             Inspection::All => true,
             Inspection::Guard(ty, check) => {
                 let ty = ty.filter(|_| position.within);
-                checks_opaque_value(types, ty, &position.path, check)
+                checks_opaque_value(types, self.builtins, ty, &position.path, check)
             }
             Inspection::Parameter(ty) if position.within => {
                 contains_opaque_value(types, self.builtins, ty, &position.path, &is_other_variant)
@@ -1296,34 +1342,15 @@ impl Position {
         }
     }
 
-    /// Whether a value with a function there can't have the narrowed types, although it can have
-    /// the declared ones.
-    fn is_ruled_out(&self, arena: &Arena<Type>, declared: &[TypeId], narrowed: &[TypeId]) -> bool {
-        let at = |types: &[TypeId], depth: usize| {
-            types_at_path(arena, types.to_vec(), &self.path[..depth])
-        };
-        let depth = self.path.len();
-
-        rules_out_function(
-            arena,
-            &at(declared, depth),
-            &at(narrowed, depth),
-            self.within,
-        ) || self.variants.iter().any(|&(depth, variant)| {
-            can_be_struct(arena, &at(declared, depth), variant)
-                && !can_be_struct(arena, &at(narrowed, depth), variant)
-        })
-    }
-
     /// Where the same thing is in a value that has this one at the path.
     fn at(&self, path: &[TypePath]) -> Self {
         Self {
             path: [path, &self.path].concat(),
             within: self.within,
-            variants: self
-                .variants
+            structs: self
+                .structs
                 .iter()
-                .map(|&(depth, variant)| (depth + path.len(), variant))
+                .map(|&(depth, ty)| (depth + path.len(), ty))
                 .collect(),
         }
     }
@@ -1341,10 +1368,10 @@ impl Position {
         Some(Self {
             path: rest,
             within: self.within,
-            variants: self
-                .variants
+            structs: self
+                .structs
                 .iter()
-                .filter_map(|&(depth, variant)| Some((depth.checked_sub(path.len())?, variant)))
+                .filter_map(|&(depth, ty)| Some((depth.checked_sub(path.len())?, ty)))
                 .collect(),
         })
     }
@@ -1474,11 +1501,11 @@ impl Contents {
         self.map(|position| position.part(path))
     }
 
-    /// The contents of the value if it's the variant of an enum.
-    fn in_variant(&self, variant: TypeId) -> Self {
+    /// The contents of the struct or enum variant with the semantic type that has the fields.
+    fn in_struct(&self, semantic: TypeId) -> Self {
         self.map(|position| {
             let mut position = position.clone();
-            position.variants.push((0, variant));
+            position.structs.push((0, semantic));
             Some(position)
         })
     }
@@ -1498,13 +1525,6 @@ impl Contents {
             })
             .collect()
     }
-}
-
-/// The types that what's at the path in a value can have, given the types that the value can have,
-/// which have been substituted.
-fn types_at_path(arena: &Arena<Type>, types: Vec<TypeId>, path: &[TypePath]) -> Vec<TypeId> {
-    path.iter()
-        .fold(types, |types, &step| part_types(arena, &types, step))
 }
 
 /// The index of the parameter that each argument of a call is passed as, and the path to it in the

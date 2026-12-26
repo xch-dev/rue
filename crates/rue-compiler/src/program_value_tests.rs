@@ -559,6 +559,81 @@ fn function_that_exposes_its_own_program_is_an_error() {
             }",
         ),
         (
+            "a variant with a type that spells out every value, next to one with a function",
+            "type Tree = Bytes | (Tree, Tree);
+            enum Action { Hash { value: Tree }, Run { value: fn(x: Int) -> Bytes32 } }
+            fn run(action: Action) -> Bytes32 {
+                match action { Action::Hash { value } => hash(value), Action::Run { value } => value(1) }
+            }
+            export fn puzzle(x: Int) -> Bytes32 {
+                run(if x > 5 {
+                    Action::Run { value: puzzle }
+                } else {
+                    Action::Hash { value: puzzle as Any as Tree }
+                })
+            }",
+        ),
+        (
+            "a variant with a cast that isn't checked, next to one with a function",
+            "enum Action { Hash { value: Int }, Run { value: fn(x: Int) -> Bytes32 } }
+            fn run(action: Action) -> Bytes32 {
+                match action { Action::Hash { value } => hash(value), Action::Run { value } => value(1) }
+            }
+            export fn puzzle(x: Int) -> Bytes32 {
+                run(Action::Hash { value: unchecked_cast::<Int>(puzzle) })
+            }",
+        ),
+        (
+            "a list from a helper in a value that was checked",
+            "fn repeat(count: Int, value: Any) -> List<Any> {
+                if count > 0 { [value, ...repeat(count - 1, value)] } else { [] }
+            }
+            export fn puzzle(x: Int) -> Bytes32 {
+                let value: Any = (x, repeat(x, puzzle));
+                if value is Bytes { return hash(value); }
+                hash(value.rest)
+            }",
+        ),
+        (
+            "a guard on a list from a helper in a value that was checked",
+            "fn repeat(count: Int, value: Any) -> List<Any> {
+                if count > 0 { [value, ...repeat(count - 1, value)] } else { [] }
+            }
+            export fn puzzle(x: Int) -> Bool {
+                let value: Any = (x, repeat(x, puzzle));
+                if value is Bytes { return false; }
+                let list = value.rest;
+                if list is Bytes { return true; }
+                list.first is Bytes
+            }",
+        ),
+        (
+            "a value in the solution that's checked and then cast to a function",
+            "export fn puzzle(run: Any) -> Bytes32 {
+                if run is Bytes { return hash(run); }
+                unchecked_cast::<fn(value: Any) -> Bytes32>(run)(puzzle)
+            }",
+        ),
+        (
+            "a part of a value in the solution that's matched and then cast to a function",
+            "enum Solution { Delegate { run: Any, solution: Any }, Spend { amount: Int } }
+            export fn puzzle(solution: Solution) -> Bytes32 {
+                match solution {
+                    Solution::Delegate { run, solution: _ } if !(run is Bytes) => {
+                        unchecked_cast::<fn(value: Any) -> Bytes32>(run)(puzzle)
+                    }
+                    _ => hash(nil),
+                }
+            }",
+        ),
+        (
+            "a value in the solution whose type spells out every value",
+            "type Tree = Bytes | (Tree, Tree);
+            export fn puzzle(run: Tree) -> Bytes32 {
+                unchecked_cast::<fn(value: Any) -> Bytes32>(run)(puzzle)
+            }",
+        ),
+        (
             "a field of an enum variant in the solution that's cast to a function",
             "type Puzzle = fn(action: Action) -> Any;
             enum Action { Call { f: Any }, Run { f: fn(puzzle: Puzzle) -> Int } }
@@ -1025,6 +1100,15 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
                 let step = Step::Call { run: main };
                 exec(step, x - 1) + exec_matched(step, x - 1)
             }",
+        ),
+        (
+            "a struct with the function, next to one that has another constant",
+            "struct Call { kind = 1, run: fn(x: Int) -> Int }
+            struct Hash { kind = 2, value: Any }
+            fn exec(step: Call | Hash, x: Int) -> Int {
+                match step { Call { run } => run(x), Hash { value } => hash(value).length }
+            }
+            export fn main(x: Int) -> Int { exec(Call { run: main }, x - 1) + exec(Hash { value: x }, x) }",
         ),
         (
             "a union with the function in a part that a guard rules out",

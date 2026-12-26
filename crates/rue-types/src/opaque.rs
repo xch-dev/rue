@@ -3,27 +3,16 @@ use std::ops::ControlFlow;
 use id_arena::Arena;
 
 use crate::{
-    BuiltinTypes, Check, Comparison, FunctionType, FxHashSet, Type, TypeId, TypePath, Walk,
+    BuiltinTypes, Check, Comparison, FunctionType, FxHashSet, Type, TypeId, TypePath, Walk, check,
     compare, extract_functions_substituted, extract_pairs_substituted, for_each_leaf, resolve_refs,
     substitute, union_of_parts, walk_leaves,
 };
 
 /// Whether a value of the type can have a function anywhere in it, including where the type
 /// doesn't say what the value is, such as in `Any` or a generic.
-pub fn may_contain_function(arena: &mut Arena<Type>, id: TypeId) -> bool {
-    contains_leaf(arena, id, |ty| {
-        matches!(
-            ty,
-            Type::Function(_) | Type::Any | Type::Generic(_) | Type::Unresolved
-        )
-    })
-}
-
-/// Whether the type of any part of a value of the type, that isn't made of other types itself, is
-/// one that's looked for.
-fn contains_leaf(arena: &mut Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) -> bool) -> bool {
+pub fn may_contain_function(arena: &mut Arena<Type>, builtins: &BuiltinTypes, id: TypeId) -> bool {
     let id = substitute(arena, id);
-    walk_parts(arena, id, |_, ty| is_leaf(ty))
+    can_be_function(arena, &[id], true) || can_be_opaque(arena, builtins, &[id], true)
 }
 
 /// Goes through the types that each part of a value of the type can have, and what they're made
@@ -75,21 +64,8 @@ pub fn contains_opaque_value(
         return false;
     };
 
-    let mut unions = Vec::new();
-
-    is_opaque
-        || types.iter().any(|&ty| {
-            walk_parts(arena, ty, |id, ty| {
-                if matches!(ty, Type::Union(_)) {
-                    unions.push(id);
-                }
-
-                is_opaque_leaf(ty)
-            })
-        })
-        || unions
-            .into_iter()
-            .any(|union| allows_any_value(arena, builtins, &FxHashSet::from_iter([union])))
+    let types: Vec<TypeId> = types.into_iter().collect();
+    is_opaque || can_be_opaque(arena, builtins, &types, true)
 }
 
 /// Whether the type says that what's at the path in a value of it can be a function. A type that
@@ -212,9 +188,17 @@ fn parts(arena: &Arena<Type>, types: &FxHashSet<TypeId>, step: TypePath) -> FxHa
         .collect()
 }
 
-/// The types that a part of a value can have, given the types that the value can have, which have
-/// been substituted. A part of a value that can be anything can be anything too.
-pub fn part_types(arena: &Arena<Type>, types: &[TypeId], step: TypePath) -> Vec<TypeId> {
+/// The types that what's at the path in a value can have, given the types that the value can have,
+/// which have been substituted.
+pub fn types_at_path(arena: &Arena<Type>, types: &[TypeId], path: &[TypePath]) -> Vec<TypeId> {
+    path.iter().fold(types.to_vec(), |types, &step| {
+        part_types(arena, &types, step)
+    })
+}
+
+/// Like [`types_at_path`], for one step. A part of a value that can be anything can be anything
+/// too.
+fn part_types(arena: &Arena<Type>, types: &[TypeId], step: TypePath) -> Vec<TypeId> {
     let types = types.iter().copied().collect();
     let mut parts = parts(arena, &types, step);
 
@@ -260,33 +244,135 @@ pub fn function_types(
     functions
 }
 
-/// Whether a value that's a function, or has one anywhere in it, can't have the narrowed types,
-/// which a guard has shown that it has, although it can have the declared ones. All of them have
-/// been substituted.
+/// Whether a guard rules out that there's a function at the path in a value, or anywhere in what's
+/// there: a value with one can have the declared types, but not the narrowed ones, which the guard
+/// has shown that it has. All of them have been substituted.
+///
+/// The structs that the function is in are known by how much of the path leads to each of them and
+/// their semantic types.
 pub fn rules_out_function(
-    arena: &Arena<Type>,
+    arena: &mut Arena<Type>,
+    builtins: &BuiltinTypes,
     declared: &[TypeId],
     narrowed: &[TypeId],
+    path: &[TypePath],
+    is_anywhere: bool,
+    structs: &[(usize, TypeId)],
+) -> bool {
+    for &(depth, semantic) in structs {
+        let [declared, narrowed] =
+            [declared, narrowed].map(|types| types_at_path(arena, types, &path[..depth]));
+
+        if can_be(arena, builtins, semantic, declared)
+            && !can_be(arena, builtins, semantic, narrowed)
+        {
+            return true;
+        }
+    }
+
+    // A field that has a function although its type says that it doesn't, which a cast that isn't
+    // checked allows, isn't ruled out because the same part of another struct can be one
+    let mut types = declared.to_vec();
+
+    for depth in 0..=path.len() {
+        for &(_, semantic) in structs.iter().filter(|&&(at, _)| at == depth) {
+            let kept = only_struct(arena, &types, semantic);
+
+            if !kept.is_empty() {
+                types = kept;
+            }
+        }
+
+        if let Some(&step) = path.get(depth) {
+            types = part_types(arena, &types, step);
+        }
+    }
+
+    let declared = types;
+    let narrowed = types_at_path(arena, narrowed, path);
+    let is_opaque = can_be_opaque(arena, builtins, &declared, is_anywhere);
+
+    (is_opaque || can_be_function(arena, &declared, is_anywhere))
+        && !can_be_function(arena, &narrowed, is_anywhere)
+        && !can_be_opaque(arena, builtins, &narrowed, is_anywhere)
+        // What's only known to be a pair can still be a function, which is built as one
+        && !(is_opaque
+            && has_leaf_in(arena, &narrowed, is_anywhere, |ty| matches!(ty, Type::Pair(_))))
+}
+
+/// The types that are the struct with the semantic type.
+fn only_struct(arena: &Arena<Type>, types: &[TypeId], semantic: TypeId) -> Vec<TypeId> {
+    let mut structs = Vec::new();
+
+    for &ty in types {
+        for_each_leaf(arena, ty, Walk::ToStructs, |id, ty| {
+            if matches!(ty, Type::Struct(ty) if ty.semantic == semantic) {
+                structs.push(id);
+            }
+        });
+    }
+
+    structs
+}
+
+/// Whether a value with the semantic type of a struct can have any of the types.
+fn can_be(
+    arena: &mut Arena<Type>,
+    builtins: &BuiltinTypes,
+    semantic: TypeId,
+    types: Vec<TypeId>,
+) -> bool {
+    if !only_struct(arena, &types, semantic).is_empty() {
+        return true;
+    }
+
+    let union = union_of_parts(arena, types);
+    !matches!(
+        check(arena, builtins, semantic, union),
+        Ok(Check::Impossible)
+    )
+}
+
+/// Whether a value that can have any of the types can be a function, or have one anywhere in it,
+/// other than where the type doesn't say what the value is.
+fn can_be_function(arena: &Arena<Type>, types: &[TypeId], is_anywhere: bool) -> bool {
+    has_leaf_in(arena, types, is_anywhere, |ty| {
+        matches!(ty, Type::Function(_) | Type::Unresolved)
+    })
+}
+
+/// Whether a value that can have any of the types can be any value, or have a part that can be. The
+/// types have been substituted.
+pub fn can_be_opaque(
+    arena: &mut Arena<Type>,
+    builtins: &BuiltinTypes,
+    types: &[TypeId],
     is_anywhere: bool,
 ) -> bool {
-    let is_opaque = can_be_opaque(arena, declared, is_anywhere);
-    let is_function = |ty: &Type| matches!(ty, Type::Function(_) | Type::Unresolved);
+    if allows_any_value(arena, builtins, &types.iter().copied().collect()) {
+        return true;
+    }
 
-    (is_opaque || can_be(arena, declared, is_anywhere, is_function))
-        && !can_be(arena, narrowed, is_anywhere, |ty| {
-            // A function that's `Any` is still one if it's narrowed to a pair, which it's built as
-            is_function(ty) || is_opaque_leaf(ty) || is_opaque && matches!(ty, Type::Pair(_))
+    if !is_anywhere {
+        return false;
+    }
+
+    let mut unions = Vec::new();
+
+    types.iter().any(|&ty| {
+        walk_parts(arena, ty, |id, ty| {
+            if matches!(ty, Type::Union(_)) {
+                unions.push(id);
+            }
+
+            is_opaque_leaf(ty)
         })
+    }) || unions
+        .into_iter()
+        .any(|union| allows_any_value(arena, builtins, &FxHashSet::from_iter([union])))
 }
 
-/// Whether a value can be something that the type doesn't say anything about, since it's `Any` or a
-/// generic, or have that anywhere in it, given the types that it can have, which have been
-/// substituted.
-pub fn can_be_opaque(arena: &Arena<Type>, types: &[TypeId], is_anywhere: bool) -> bool {
-    can_be(arena, types, is_anywhere, is_opaque_leaf)
-}
-
-fn can_be(
+fn has_leaf_in(
     arena: &Arena<Type>,
     types: &[TypeId],
     is_anywhere: bool,
@@ -298,19 +384,6 @@ fn can_be(
         } else {
             has_leaf(arena, ty, &is_leaf)
         }
-    })
-}
-
-/// Whether a value can be the struct with the semantic type, given the types that it can have,
-/// which have been substituted. Types that aren't structs don't say that it isn't.
-pub fn can_be_struct(arena: &Arena<Type>, types: &[TypeId], semantic: TypeId) -> bool {
-    types.iter().any(|&ty| {
-        walk_leaves(arena, ty, Walk::ToStructs, |_, ty| match ty {
-            Type::Never => ControlFlow::Continue(()),
-            Type::Struct(ty) if ty.semantic != semantic => ControlFlow::Continue(()),
-            _ => ControlFlow::Break(()),
-        })
-        .is_break()
     })
 }
 
@@ -344,6 +417,7 @@ fn has_leaf(arena: &Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) -> bool) ->
 /// [`crate::CheckError::FunctionType`]). If the type isn't known, that's anything it looks at.
 pub fn checks_opaque_value(
     arena: &mut Arena<Type>,
+    builtins: &BuiltinTypes,
     id: Option<TypeId>,
     path: &[TypePath],
     check: &Check,
@@ -353,7 +427,7 @@ pub fn checks_opaque_value(
 
     for &step in path {
         types = types
-            .filter(|types| !is_opaque(arena, types))
+            .filter(|types| !is_opaque(arena, builtins, types))
             .map(|types| parts(arena, &types, step));
         checks = checks
             .into_iter()
@@ -362,7 +436,7 @@ pub fn checks_opaque_value(
     }
 
     checks.into_iter().any(|check| match &types {
-        Some(types) => checks_opaque_part(arena, types, check),
+        Some(types) => checks_opaque_part(arena, builtins, types, check),
         None => checks_anything(check),
     })
 }
@@ -398,30 +472,40 @@ fn checks_anything(check: &Check) -> bool {
 /// Like [`checks_opaque_value`], for a part that can have any of the types. They're kept in a set,
 /// since a type that's recursive in several ways leads back to the same types at each level of the
 /// check, and going through each of them separately would double the work at each level.
-fn checks_opaque_part(arena: &Arena<Type>, types: &FxHashSet<TypeId>, check: &Check) -> bool {
+fn checks_opaque_part(
+    arena: &mut Arena<Type>,
+    builtins: &BuiltinTypes,
+    types: &FxHashSet<TypeId>,
+    check: &Check,
+) -> bool {
     match check {
         Check::None | Check::Impossible => false,
         Check::And(checks) | Check::Or(checks) => checks
             .iter()
-            .any(|check| checks_opaque_part(arena, types, check)),
-        Check::IsAtom { .. } | Check::IsPair { .. } | Check::Atom(_) => is_opaque(arena, types),
+            .any(|check| checks_opaque_part(arena, builtins, types, check)),
+        Check::IsAtom { .. } | Check::IsPair { .. } | Check::Atom(_) => {
+            is_opaque(arena, builtins, types)
+        }
         Check::Pair(first, rest) => {
-            is_opaque(arena, types)
-                || checks_opaque_part(arena, &parts(arena, types, TypePath::First), first)
-                || checks_opaque_part(arena, &parts(arena, types, TypePath::Rest), rest)
+            is_opaque(arena, builtins, types)
+                || [(TypePath::First, first), (TypePath::Rest, rest)]
+                    .into_iter()
+                    .any(|(step, check)| {
+                        let types = parts(arena, types, step);
+                        checks_opaque_part(arena, builtins, &types, check)
+                    })
         }
     }
 }
 
-fn is_opaque(arena: &Arena<Type>, types: &FxHashSet<TypeId>) -> bool {
-    has_any_leaf(arena, types, |ty| {
-        is_opaque_leaf(ty) || matches!(ty, Type::Unresolved)
-    })
+fn is_opaque(arena: &mut Arena<Type>, builtins: &BuiltinTypes, types: &FxHashSet<TypeId>) -> bool {
+    has_any_leaf(arena, types, |ty| matches!(ty, Type::Unresolved))
+        || allows_any_value(arena, builtins, types)
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{count_steps, test_types::Db};
+    use crate::{AtomSemantic, count_steps, test_types::Db};
 
     use super::*;
 
@@ -447,11 +531,19 @@ mod tests {
         let with_functions = db.strukt("B", functions);
 
         for ty in [int, nil, ints, with_ints] {
-            assert!(!may_contain_function(&mut db.arena, ty), "{}", db.name(ty));
+            assert!(
+                !may_contain_function(&mut db.arena, &db.builtins, ty),
+                "{}",
+                db.name(ty)
+            );
         }
 
         for ty in [function, generic, any, functions, with_functions] {
-            assert!(may_contain_function(&mut db.arena, ty), "{}", db.name(ty));
+            assert!(
+                may_contain_function(&mut db.arena, &db.builtins, ty),
+                "{}",
+                db.name(ty)
+            );
         }
     }
 
@@ -484,7 +576,7 @@ mod tests {
             (generic_pair, &rest, false),
         ] {
             assert_eq!(
-                checks_opaque_value(&mut db.arena, Some(ty), &[], check),
+                checks_opaque_value(&mut db.arena, &db.builtins, Some(ty), &[], check),
                 expected,
                 "{} {check:?}",
                 db.name(ty)
@@ -518,7 +610,7 @@ mod tests {
             (None, TypePath::First, &rest, false),
         ] {
             assert_eq!(
-                checks_opaque_value(&mut db.arena, ty, &[step], check),
+                checks_opaque_value(&mut db.arena, &db.builtins, ty, &[step], check),
                 expected,
                 "{ty:?} {step:?} {check:?}"
             );
@@ -568,6 +660,7 @@ mod tests {
 
         assert!(checks_opaque_value(
             &mut db.arena,
+            &db.builtins,
             Some(opaque),
             &[],
             &nested(3)
@@ -575,8 +668,9 @@ mod tests {
 
         let mut steps = |levels| {
             let check = nested(levels);
-            let (is_opaque, steps) =
-                count_steps(|| checks_opaque_value(&mut db.arena, Some(known), &[], &check));
+            let (is_opaque, steps) = count_steps(|| {
+                checks_opaque_value(&mut db.arena, &db.builtins, Some(known), &[], &check)
+            });
             assert!(!is_opaque);
             steps
         };
@@ -691,6 +785,79 @@ mod tests {
                 let name = db.name(ty);
                 assert_eq!(contains_opaque(&mut db, ty), expected, "{name}");
             }
+        }
+    }
+
+    #[test]
+    fn guards_rule_out_functions() {
+        let mut db = Db::new();
+        let (int, bytes) = (db.builtins.int, db.builtins.bytes);
+        let any = db.alloc(Type::Any);
+        let tree = db.builtins.recursive_any;
+        let trees = db.builtins.recursive_any_pair;
+        let function = db.function(&[int], int);
+        let call = db.pair(int, function);
+        let numbers = db.pair(int, int);
+        let any_pair = db.pair(int, any);
+        let rest = &[TypePath::Rest][..];
+
+        for (declared, narrowed, path, is_anywhere, expected) in [
+            // The guard leaves a type without the part that the function is in, or another one
+            (vec![call, int], int, rest, false, true),
+            (vec![call, int], int, &[], true, true),
+            (vec![call, numbers], numbers, rest, false, true),
+            (vec![call, int], call, rest, false, false),
+            // The type already said that it wasn't a function, so a cast that isn't checked did
+            (vec![numbers, int], int, &[], false, false),
+            (vec![numbers, bytes], numbers, rest, false, false),
+            // Something that can be any value is a pair if it's a function
+            (vec![any], bytes, &[], false, true),
+            (vec![any], trees, &[], false, false),
+            (vec![any], trees, rest, false, false),
+            (vec![any], trees, &[], true, false),
+            (vec![any], numbers, rest, false, true),
+            (vec![any_pair, bytes], any_pair, rest, false, false),
+            // It doesn't matter whether it's `Any` or a type that spells out every value
+            (vec![tree], bytes, &[], false, true),
+            (vec![tree], trees, &[], true, false),
+            (vec![tree, function], tree, &[], false, false),
+        ] {
+            assert_eq!(
+                rules_out_function(
+                    &mut db.arena,
+                    &db.builtins,
+                    &declared,
+                    &[narrowed],
+                    path,
+                    is_anywhere,
+                    &[]
+                ),
+                expected,
+                "{} {path:?} {is_anywhere}",
+                db.name(narrowed)
+            );
+        }
+
+        // A struct that can't be the other one isn't there once the value is known to be the other,
+        // even if both of them have a function there
+        let [one, two] = [1, 2].map(|kind| {
+            let kind = db.literal(AtomSemantic::Int, &[kind]);
+            let fields = db.pair(kind, function);
+            db.strukt("S", fields)
+        });
+        for (narrowed, expected) in [(one, false), (two, true)] {
+            assert_eq!(
+                rules_out_function(
+                    &mut db.arena,
+                    &db.builtins,
+                    &[one, two],
+                    &[narrowed],
+                    rest,
+                    false,
+                    &[(0, one)]
+                ),
+                expected
+            );
         }
     }
 
