@@ -3,7 +3,7 @@ use log::{Level, log_enabled, trace};
 
 use crate::{
     Alias, BuiltinTypes, Comparison, ComparisonContext, FieldShape, FxHashMap, FxHashSet,
-    IntersectContext, Pair, Struct, Type, TypeId, Union, Walk, compare_impl,
+    IntersectContext, MAX_CHECK_DEPTH, Pair, Struct, Type, TypeId, Union, Walk, compare_impl,
     extract_pairs_substituted, for_each_leaf, grow_stack, intersect_substituted, reachable,
     reaches_cycle, reaches_non_contractive_cycle, step, stringify_substituted, substitute,
     union_of_parts,
@@ -209,8 +209,9 @@ pub(crate) const MAX_SPLIT_PAIRS: usize = 16;
 /// Only a subtraction that never ends needs this. The targets are all parts of the original one, so
 /// it comes back to one of them over and over, each time from another type. Those have to be new,
 /// since there are only so many parts of the original type, and recursive, since each step into a
-/// type that isn't gets closer to its end.
-const MAX_REPEATS: usize = 16;
+/// type that isn't gets closer to its end. Each step goes as deep into the type as a check does, so
+/// this is how deep a check can go.
+const MAX_REPEATS: usize = MAX_CHECK_DEPTH;
 
 /// Subtracts `rhs_id` from `lhs_id`, by removing or narrowing each of its variants, and rebuilding
 /// the aliases, structs and unions they're in around what's left of them (see `Rebuild`).
@@ -348,13 +349,18 @@ fn split_pair(
                         continue;
                     }
 
-                    let first_left = subtract_part(arena, builtins, cx, first, rhs.first);
-                    let rest_left = subtract_part(arena, builtins, cx, rest, rhs.rest);
-
                     // If either part is unchanged by its subtraction, the two pairs would cover
                     // the whole pair again
-                    if matches!(first_left, Part::Unchanged) || matches!(rest_left, Part::Unchanged)
-                    {
+                    let first_left = subtract_part(arena, builtins, cx, first, rhs.first);
+
+                    if matches!(first_left, Part::Unchanged) {
+                        next.push((first, rest));
+                        continue;
+                    }
+
+                    let rest_left = subtract_part(arena, builtins, cx, rest, rhs.rest);
+
+                    if matches!(rest_left, Part::Unchanged) {
                         next.push((first, rest));
                         continue;
                     }

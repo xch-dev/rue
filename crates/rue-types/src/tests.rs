@@ -4486,6 +4486,44 @@ mod subtraction {
     }
 
     #[test]
+    fn long_types_are_split_by_several_recursive_targets() {
+        let mut db = Db::new();
+        let (int, nil, bytes32) = (db.builtins.int, db.builtins.nil, db.builtins.bytes32);
+        let [one, ..] = literals(&mut db);
+
+        // type List<Item> = nil | (Item, List<Item>);
+        let [ints, ones, hashes] = [int, one, bytes32].map(|item| {
+            let list = db.declare_alias("List", &[]);
+            let rest = db.pair(item, list);
+            let inner = db.union(&[nil, rest]);
+            db.define(list, inner);
+            list
+        });
+
+        // type Node = (Int, (Int, .. (Int | (Node, Int), nil)));
+        let node = db.declare_alias("Node", &[]);
+        let node_pair = db.pair(node, int);
+
+        let of = |db: &mut Db, last| {
+            let end = db.pair(last, nil);
+            (0..22).fold(end, |rest, _| db.pair(int, rest))
+        };
+        let last = db.union(&[int, node_pair]);
+        let inner = of(&mut db, last);
+        db.define(node, inner);
+
+        // Subtracting the first list makes each level a new type, and the second one goes through
+        // all of those
+        for targets in [[ints, hashes], [hashes, ints], [ones, ints]] {
+            let target = db.union(&targets);
+            let left = subtract(&mut db.arena, &db.builtins, node, target);
+            let expected = of(&mut db, node_pair);
+            assert_eq!(db.cmp(left, expected), Comparison::Assign);
+            assert_eq!(db.cmp(expected, left), Comparison::Assign);
+        }
+    }
+
+    #[test]
     fn splits_any() {
         let mut db = Db::new();
         let BuiltinTypes {

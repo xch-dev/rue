@@ -12,6 +12,9 @@ use crate::{
     reaches_non_contractive_cycle, step, stringify_substituted, substitute, walk_leaves,
 };
 
+/// How many pairs deep into a value a check can go.
+pub(crate) const MAX_CHECK_DEPTH: usize = 25;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub enum Check {
@@ -360,7 +363,7 @@ fn check_each_impl_inner(
 ) -> Result<Check, CheckError> {
     step();
 
-    if depth > 25 {
+    if depth > MAX_CHECK_DEPTH {
         return Err(CheckError::DepthExceeded);
     }
 
