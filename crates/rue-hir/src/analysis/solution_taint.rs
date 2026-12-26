@@ -161,13 +161,17 @@
 //!
 //! Known limits, on top of the general ones below: an id with no solution data is never reported;
 //! one anchor binds the whole part; an id chosen by an `if` or read back out of a struct field is
-//! judged as a whole; the first operand is taken as the announcer without a length check; a
-//! curried function vouches for its result; `ReceiveMessage` and the creating side are not
-//! examined; only struct initializers of a condition variant are examined; a trusted announcer
-//! vouching for a solution value is reported (fail-closed); unmarked puzzles warn on nearly every
-//! assertion; in-program checks do not bind; a pin that a loop or recursion reaches on another
-//! path does not bind uses in the body; a helper reached with several arguments is judged per
-//! call; curried values captured by a fold's state are not carried.
+//! judged as a whole; the first operand is taken as the announcer without a length check (an
+//! empty literal prefix counts as the announcer); a curried function vouches for its result;
+//! `ReceiveMessage` and the creating side are not examined; only struct initializers of a
+//! condition variant are examined; a trusted announcer vouching for a solution value is reported
+//! (fail-closed); unmarked puzzles warn on nearly every assertion; in-program checks do not bind;
+//! a pin that a loop or recursion reaches on another path does not bind uses in the body; a
+//! helper reached with several arguments is judged per call; curried values captured by a fold's
+//! state are not carried. Fail-closed, accepted: a constant in a `coinid` puzzle-hash slot is
+//! reported where a `#[curried]` value is not; an id that's itself the message of a trusted
+//! signature is reported; a recursion that swaps the announcer is caught only by
+//! `malleable_condition`.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -490,8 +494,6 @@ pub struct PassthroughCondition {
     pub srcloc: SrcLoc,
 }
 
-/// The findings of one walk over an entrypoint: the malleable conditions and the conditions
-/// passed through, so the two lints that report them share the analysis.
 /// Which part of what a condition asserts about another spend is built from the solution alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum UnboundPart {
@@ -521,6 +523,9 @@ pub struct UnboundAnnouncement {
     pub srcloc: SrcLoc,
 }
 
+/// The findings of one walk over an entrypoint: the malleable conditions, the conditions
+/// passed through, and the unbound announcements, so the lints that report them share the
+/// analysis.
 #[derive(Debug, Clone, Default)]
 pub struct SolutionFlows {
     pub unbound: Vec<UnboundAnnouncement>,
@@ -4335,6 +4340,15 @@ impl Reached {
     }
 }
 
+/// Whether what's one of two values, depending on the path, is anchored: each path has to be
+/// curried or free of solution data. A curried value on one path must not silence an attacker
+/// value on another.
+fn joined(a: &Value, b: &Value) -> bool {
+    (a.curried || a.taint.is_empty())
+        && (b.curried || b.taint.is_empty())
+        && (a.curried || b.curried)
+}
+
 impl Walker<'_> {
     /// The announcer and the message of an announcement id that's written as
     /// `sha256(announcer + message)`: what's hashed first, and everything that's hashed after it.
@@ -4342,9 +4356,11 @@ impl Walker<'_> {
     /// without statements that leave them, arguments and visible functions. `None` if the value
     /// isn't written that way, such as one that an `if` chooses or that comes from the solution.
     fn preimage_parts(&mut self, hir: HirId, env: &Env) -> Option<[Part; 2]> {
-        let (operand, operand_env) = self.hashed_operand(hir, env, CALLEE_DEPTH)?;
+        // A deeper depth than CALLEE_DEPTH: the preimage may be built through several helpers.
+        const PREIMAGE_DEPTH: usize = 32;
+        let (operand, operand_env) = self.hashed_operand(hir, env, PREIMAGE_DEPTH)?;
         let mut leaves = Vec::new();
-        self.concat_leaves(operand, &operand_env, CALLEE_DEPTH, &mut leaves);
+        self.concat_leaves(operand, &operand_env, PREIMAGE_DEPTH, &mut leaves);
         let mut parts = [Part::default(), Part::default()];
         for (index, (leaf, leaf_env)) in leaves.into_iter().enumerate() {
             let value = self.value_of(leaf, &leaf_env, FIELDS_DEPTH);
@@ -4373,12 +4389,18 @@ impl Walker<'_> {
                 Some((expression.result.unwrap_or(expression.value), env.to_vec()))
             }
             Hir::Block(block) => {
-                let leaves = block.reachable_statements().iter().any(|statement| {
-                    matches!(
-                        statement,
-                        Statement::Return(..) | Statement::If(..) | Statement::Control(..)
-                    )
-                });
+                // A block whose statements can return a value is not the same value as its
+                // body: the returned value may differ. An `if` that only raises (assert-style)
+                // doesn't return, so it's looked through.
+                let leaves = block
+                    .reachable_statements()
+                    .iter()
+                    .any(|statement| match statement {
+                        Statement::Return(..) => true,
+                        Statement::If(s) => control_may_return(self.db, s.then),
+                        Statement::Control(s) => s.may_return,
+                        _ => false,
+                    });
                 if leaves {
                     return None;
                 }
@@ -4416,7 +4438,8 @@ impl Walker<'_> {
     }
 
     /// The values that are concatenated into a value, in order. One that isn't a concatenation
-    /// is a single leaf.
+    /// is a single leaf. Looks through bindings, casts, constants, visible function calls and
+    /// blocks without control flow, so a preimage built inside a helper is still split.
     fn concat_leaves(
         &mut self,
         hir: HirId,
@@ -4424,27 +4447,67 @@ impl Walker<'_> {
         depth: usize,
         leaves: &mut Vec<(HirId, Vec<Rc<Frame>>)>,
     ) {
-        if depth > 0 {
-            if let Hir::Binary(BinaryOp::Concat, left, right) = self.db.hir(hir) {
-                let (left, right) = (*left, *right);
-                self.concat_leaves(left, env, depth - 1, leaves);
-                self.concat_leaves(right, env, depth - 1, leaves);
-                return;
+        // Iterative with an explicit stack: a long concatenation chain must not overflow the
+        // call stack, and each level looks through calls and bindings for a concatenation.
+        let mut stack = vec![(hir, env.to_vec(), depth)];
+        while let Some((hir, env, depth)) = stack.pop() {
+            if leaves.len() >= 512 {
+                // Fail closed: too many leaves to split reliably; treat the rest as one leaf.
+                leaves.push((hir, env));
+                continue;
             }
-            // Looked through only if there's a concatenation behind it
-            let mut cursor = (hir, env.to_vec());
-            for _ in 0..depth {
-                let Some(next) = self.same_value(cursor.0, &cursor.1) else {
+            let mut cursor = (hir, env);
+            let mut remaining = depth;
+            loop {
+                if let Hir::Binary(BinaryOp::Concat, left, right) = self.db.hir(cursor.0) {
+                    stack.push((*right, cursor.1.clone(), remaining));
+                    stack.push((*left, cursor.1.clone(), remaining));
+                    break;
+                }
+                if remaining == 0 {
+                    leaves.push(cursor);
+                    break;
+                }
+                remaining -= 1;
+                let next = if let Hir::FunctionCall(call) = self.db.hir(cursor.0) {
+                    match self.visible_callee(call.function, &cursor.1, CALLEE_DEPTH) {
+                        Some((symbol, function, mut callee_env))
+                            if !is_unchecked_cast(self.db, &function)
+                                && !self.visiting.contains(&symbol) =>
+                        {
+                            // A structural hash (the standard library's `tree_hash`) is not a
+                            // concatenation of its arguments: looking inside it would split the
+                            // preimage at the hash's internal structure, not at the announcement
+                            // id's. Treat it as a single leaf.
+                            let structural_hash = function
+                                .name
+                                .as_ref()
+                                .is_some_and(|name| name.text() == "tree_hash")
+                                && self.db.hir_srcloc(function.body).is_some_and(|srcloc| {
+                                    matches!(srcloc.source.kind, SourceKind::Std(_))
+                                });
+                            if structural_hash {
+                                None
+                            } else {
+                                let frame = self.value_frame(
+                                    cursor.0, symbol, &function, &call.args, &cursor.1,
+                                );
+                                callee_env.push(frame);
+                                Some((function.body, callee_env))
+                            }
+                        }
+                        _ => None,
+                    }
+                } else {
+                    self.same_value(cursor.0, &cursor.1)
+                };
+                let Some(next) = next else {
+                    leaves.push(cursor);
                     break;
                 };
                 cursor = next;
-                if matches!(self.db.hir(cursor.0), Hir::Binary(BinaryOp::Concat, ..)) {
-                    self.concat_leaves(cursor.0, &cursor.1, depth - 1, leaves);
-                    return;
-                }
             }
         }
-        leaves.push((hir, env.to_vec()));
     }
 
     /// The value of a node: its taint, its fields resolved through constructors and bindings
@@ -4580,7 +4643,9 @@ impl Walker<'_> {
             });
         }
         value.unknown = base.unknown;
-        value.curried = base.curried;
+        // A field only inherits the base's curried flag when the base carries no solution data
+        // at all: a curried sibling must not vouch for an unrelated solution-chosen field.
+        value.curried = base.curried && base.taint.is_empty();
         value.pure = precise;
         value.view = base.view;
     }
@@ -4678,7 +4743,9 @@ impl Walker<'_> {
                         });
                     }
                     value.unknown = base.unknown;
-                    value.curried = base.curried;
+                    // A field only inherits the base's curried flag when the base carries no
+                    // solution data at all (see `project`).
+                    value.curried = base.curried && base.taint.is_empty();
                     value.pure = precise && structural;
                 }
             }
@@ -4723,13 +4790,11 @@ impl Walker<'_> {
             // on the condition, so the derivation isn't structural (see the module docs).
             Hir::If(_, then, else_, _) => {
                 let then_value = self.value_of(*then, env, depth.saturating_sub(1));
-                value.taint = derived(then_value.taint);
-                value.unknown = then_value.unknown;
-                value.curried = then_value.curried;
                 let else_value = self.value_of(*else_, env, depth.saturating_sub(1));
+                value.curried = joined(&then_value, &else_value);
+                value.taint = derived(then_value.taint);
                 value.taint.extend(derived(else_value.taint));
-                value.unknown |= else_value.unknown;
-                value.curried |= else_value.curried;
+                value.unknown = then_value.unknown || else_value.unknown;
             }
             Hir::Block(block) => {
                 value = self.block_value(block, env, depth);
@@ -4820,13 +4885,17 @@ impl Walker<'_> {
                     // clean. It derives from the arguments and from the callee expression
                     // itself, non-structurally — the callee may be a helper's parameter holding
                     // an entrypoint parameter, or a lambda capturing solution data.
+                    // A callee that carries solution data vouches for nothing: it can ignore its
+                    // arguments, so no curried argument or callee binds the result.
+                    let mut any_arg_curried = false;
                     for &arg in &call.args {
                         let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
-                        value.curried |= arg_value.curried;
+                        any_arg_curried |= arg_value.curried;
                         value.taint.extend(derived(arg_value.taint));
                     }
                     let callee_value = self.value_of(call.function, env, FIELDS_DEPTH);
-                    value.curried |= callee_value.curried;
+                    value.curried =
+                        callee_value.taint.is_empty() && (callee_value.curried || any_arg_curried);
                     value.taint.extend(derived(callee_value.taint));
                     value.unknown = true;
                 }
@@ -4946,22 +5015,22 @@ impl Walker<'_> {
             match statement {
                 Statement::Return(hir, _) => {
                     let returned = self.value_of(*hir, env, depth);
+                    value.curried = joined(&value, &returned);
                     value.taint.extend(returned.taint.iter().cloned());
                     value.unknown |= returned.unknown;
-                    value.curried |= returned.curried;
                 }
                 Statement::If(statement) => {
                     let exits = self.exits_of(statement.then, env, depth);
+                    value.curried = joined(&value, &exits);
                     value.taint.extend(derived(exits.taint));
                     value.unknown |= exits.unknown;
-                    value.curried |= exits.curried;
                     may_return |= control_may_return(self.db, statement.then);
                 }
                 Statement::Control(statement) => {
                     let exits = self.exits_of(statement.hir, env, depth);
+                    value.curried = joined(&value, &exits);
                     value.taint.extend(derived(exits.taint));
                     value.unknown |= exits.unknown;
-                    value.curried |= exits.curried;
                     may_return |= statement.may_return;
                 }
                 _ => {}
@@ -4969,13 +5038,13 @@ impl Walker<'_> {
         }
         if let Some(body) = block.reachable_body() {
             let body_value = self.value_of(body, env, depth);
+            value.curried = joined(&value, &body_value);
             if may_return {
                 value.taint.extend(derived(body_value.taint));
             } else {
                 value.taint.extend(body_value.taint.iter().cloned());
             }
             value.unknown |= body_value.unknown;
-            value.curried |= body_value.curried;
         }
         value
     }
@@ -4990,21 +5059,21 @@ impl Walker<'_> {
                     match statement {
                         Statement::Return(hir, _) => {
                             let returned = self.value_of(*hir, env, depth.saturating_sub(1));
+                            value.curried = joined(&value, &returned);
                             value.taint.extend(returned.taint.iter().cloned());
                             value.unknown |= returned.unknown;
-                            value.curried |= returned.curried;
                         }
                         Statement::If(statement) => {
                             let exits = self.exits_of(statement.then, env, depth.saturating_sub(1));
+                            value.curried = joined(&value, &exits);
                             value.taint.extend(exits.taint.iter().cloned());
                             value.unknown |= exits.unknown;
-                            value.curried |= exits.curried;
                         }
                         Statement::Control(statement) => {
                             let exits = self.exits_of(statement.hir, env, depth.saturating_sub(1));
+                            value.curried = joined(&value, &exits);
                             value.taint.extend(exits.taint.iter().cloned());
                             value.unknown |= exits.unknown;
-                            value.curried |= exits.curried;
                         }
                         _ => {}
                     }
@@ -5013,9 +5082,9 @@ impl Walker<'_> {
             Hir::If(_, then, else_, _) => {
                 for branch in [then, else_] {
                     let exits = self.exits_of(*branch, env, depth.saturating_sub(1));
+                    value.curried = joined(&value, &exits);
                     value.taint.extend(exits.taint.iter().cloned());
                     value.unknown |= exits.unknown;
-                    value.curried |= exits.curried;
                 }
             }
             _ => {}
