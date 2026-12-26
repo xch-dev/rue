@@ -747,6 +747,11 @@ fn function_that_exposes_its_own_program_is_an_error() {
             export fn puzzle(x: Int) -> Bytes32 { hash([run(hash_later(x)), run(hash_later(puzzle))]) }",
         ),
         (
+            "a function in the solution of a puzzle that's only hashed",
+            "fn puzzle(run: fn(value: Any) -> Bytes32) -> Bytes32 { run(puzzle) }
+            export fn main() -> Bytes32 { hash(puzzle) }",
+        ),
+        (
             "an item of a list in reverse",
             "struct Job { run: fn(x: Int) -> Int, data: Any }
             fn reverse(jobs: List<Job>, reversed: List<Job>) -> List<Job> {
@@ -1382,6 +1387,40 @@ fn functions_that_do_not_expose_their_own_program_are_fine() {
                 run(1) + step(State { data: state.data, done: [run, ...state.done] }, waiting.rest)
             }
             export fn main(x: Int) -> Int { step(State { data: x, done: [] }, [main]) }",
+        ),
+        (
+            "a function in the solution of a puzzle that's only hashed, which says it's given one",
+            "type Puzzle = fn(run: Run) -> Int;
+            type Run = fn(puzzle: Puzzle) -> Int;
+            fn inner(run: Run) -> Int { run(inner) }
+            export fn main() -> Bytes32 { hash(inner) }",
+        ),
+        (
+            "a function that isn't hashed, and is only given another function that calls it",
+            "type Visit = fn(run: fn(value: Any) -> Int, x: Int) -> Int;
+            fn visit(run: fn(value: Any) -> Int, x: Int) -> Int {
+                if x > 0 { run(visit) } else { 0 }
+            }
+            fn count(value: Any) -> Int { 1 }
+            fn apply(f: Visit) -> Int { f(count, 1) }
+            export fn main() -> Int { apply(visit) }",
+        ),
+        (
+            "several lists in a struct that have the function, next to what's hashed",
+            "type Run = fn(x: Int) -> Int;
+            struct Task { run: Run, on_done: Run, on_fail: Run, data: Any }
+            struct State { waiting: List<Task>, running: List<Task>, done: List<Task>, fuel: Int }
+            fn step(state: State) -> Int { hash(state.fuel).length }
+            export fn main(x: Int) -> Int {
+                let run: Run = main;
+                let task = Task { run, on_done: run, on_fail: run, data: x };
+                step(State {
+                    waiting: [task, task],
+                    running: [task, task],
+                    done: [task, task],
+                    fuel: x,
+                })
+            }",
         ),
         (
             "code that isn't built",

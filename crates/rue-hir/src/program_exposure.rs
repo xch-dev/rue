@@ -41,9 +41,9 @@ use std::{
 
 use indexmap::IndexSet;
 use rue_types::{
-    BuiltinTypes, Check, PathStep, TypeId, TypePath, can_be_opaque, checks_opaque_value,
-    contains_opaque_value, extract_structs, function_types, is_function_at, may_contain_function,
-    rules_out_function, substitute, types_at_path,
+    BuiltinTypes, Check, FunctionPosition, PathStep, StructChecks, TypeId, TypePath, can_be_opaque,
+    checks_opaque_value, contains_opaque_value, extract_structs, function_types, is_function_at,
+    may_contain_function, rules_out_function, substitute, types_at_path,
 };
 
 use crate::{
@@ -146,10 +146,10 @@ const MAX_CALLS: usize = 256;
 /// that each of them makes are different values.
 const MAX_CALLS_WITH_LAMBDAS: usize = 16;
 
-/// How much work is done to tell calls apart, which takes a second or two. Past that, every call
-/// of a function in the same program is evaluated together instead, and so is each place that the
-/// same function is in what it's given or returns.
-const MAX_STEPS: usize = 20_000_000;
+/// How much work is done to tell calls apart, which takes about a second, or a few at most. Past
+/// that, every call of a function in the same program is evaluated together instead, and so is each
+/// place that the same function is in what it's given or returns.
+const MAX_STEPS: usize = 40_000_000;
 
 /// How much work it is to look up a call, compared to a node.
 const STEPS_PER_CALL: usize = 32;
@@ -307,6 +307,7 @@ struct Evaluator<'a> {
     /// The nodes that are narrowed, with the type that each of them is narrowed to.
     narrowing_ids: HashMap<(HirId, TypeId), Option<usize>>,
     narrowings: Vec<Narrowing>,
+    struct_checks: StructChecks,
     /// The types that each source from outside of the program can have. They've been substituted.
     unknown_types: IndexSet<Vec<TypeId>>,
     calls: Vec<Call>,
@@ -322,6 +323,8 @@ struct Evaluator<'a> {
     /// Every reference to a function as a value, in the order they were found.
     references: IndexSet<HirId>,
     exposed: HashMap<HirId, FunctionValue>,
+    /// The functions whose programs are inspected, which can be called from outside.
+    built_programs: HashSet<SymbolId>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -336,6 +339,7 @@ impl<'a> Evaluator<'a> {
             may_contain_function: HashMap::new(),
             narrowing_ids: HashMap::new(),
             narrowings: Vec::new(),
+            struct_checks: StructChecks::default(),
             unknown_types: IndexSet::new(),
             calls: Vec::new(),
             call_ids: HashMap::new(),
@@ -346,6 +350,7 @@ impl<'a> Evaluator<'a> {
             queue: IndexSet::new(),
             references: IndexSet::new(),
             exposed: HashMap::new(),
+            built_programs: HashSet::new(),
         }
     }
 
@@ -817,17 +822,22 @@ impl<'a> Evaluator<'a> {
             }
             Hir::Struct(initializer) => {
                 let shape = initializer.shape();
+                let semantic = self.struct_of(initializer.ty);
                 let mut contents = Contents::default();
 
                 for (index, value) in initializer.values().enumerate() {
                     let path = shape.path(index).expect("every value is in the shape");
-                    self.visit_at(id, value, &path, &mut contents);
+                    let mut field = self.visit(id, value).at(&path);
+
+                    // It has to be known that they're fields before they're merged
+                    if let Some(semantic) = semantic {
+                        field = field.in_struct(semantic);
+                    }
+
+                    contents.extend(&field);
                 }
 
-                match self.struct_of(initializer.ty) {
-                    Some(semantic) => contents.in_struct(semantic),
-                    None => contents,
-                }
+                contents
             }
             // Everything else depends on its operands, and evaluates to an atom, or to something
             // that's made of them
@@ -964,11 +974,14 @@ impl<'a> Evaluator<'a> {
                 let is_ruled_out = rules_out_function(
                     self.db.types_mut(),
                     self.builtins,
+                    &mut self.struct_checks,
                     &narrowing.declared,
                     &narrowing.narrowed,
-                    &position.path,
-                    position.within,
-                    &position.structs,
+                    &FunctionPosition {
+                        path: &position.path,
+                        is_anywhere: position.within,
+                        structs: &position.structs,
+                    },
                 );
                 narrowing
                     .is_ruled_out
@@ -1271,6 +1284,11 @@ impl<'a> Evaluator<'a> {
                 continue;
             };
 
+            if self.is_own_program(value) {
+                self.evaluate_built_program(value, positions, inspection);
+                continue;
+            }
+
             // The same reference can be in the function's own program and others
             let is_recursive = value.program == Some(value.function);
             let is_found = self
@@ -1280,7 +1298,6 @@ impl<'a> Evaluator<'a> {
 
             if is_found
                 || !is_candidate(self.db, value.function)
-                || self.is_own_program(value)
                 || !positions
                     .iter()
                     .any(|position| self.is_inspected(position, inspection))
@@ -1290,6 +1307,34 @@ impl<'a> Evaluator<'a> {
 
             self.exposed.insert(value.reference, value);
         }
+    }
+
+    /// A function whose program is hashed is usually a puzzle of its own, so it can be called from
+    /// outside of this one, like an entrypoint.
+    fn evaluate_built_program(
+        &mut self,
+        value: FunctionValue,
+        positions: &BTreeSet<Position>,
+        inspection: Inspection<'_>,
+    ) {
+        if !self.db.uses_itself(value.function)
+            || self.built_programs.contains(&value.function)
+            || !positions
+                .iter()
+                .any(|position| self.is_inspected(position, inspection))
+        {
+            return;
+        }
+
+        self.built_programs.insert(value.function);
+
+        let arguments = self.unknown_arguments(value.function);
+        self.call(CallKey {
+            program: Some(value.function),
+            code: Code::Symbol(value.function),
+            parents: Vec::new(),
+            arguments,
+        });
     }
 
     fn is_inspected(&mut self, position: &Position, inspection: Inspection<'_>) -> bool {

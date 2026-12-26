@@ -3,9 +3,9 @@ use std::{hash::Hash, ops::ControlFlow};
 use id_arena::Arena;
 
 use crate::{
-    BuiltinTypes, Check, Comparison, FunctionType, FxHashSet, Type, TypeId, TypePath, Walk, check,
-    compare, extract_functions_substituted, extract_pairs_substituted, for_each_leaf, resolve_refs,
-    substitute, union_of_parts, walk_leaves,
+    BuiltinTypes, Check, Comparison, FunctionType, FxHashMap, FxHashSet, Type, TypeId, TypePath,
+    Walk, check, compare, extract_functions_substituted, extract_pairs_substituted, for_each_leaf,
+    resolve_refs, substitute, union_of_parts, walk_leaves,
 };
 
 /// A step on the way to something in a value.
@@ -286,27 +286,57 @@ pub fn function_types(
     functions
 }
 
+/// Where a function is in a value.
+#[derive(Debug, Clone, Copy)]
+pub struct FunctionPosition<'a> {
+    pub path: &'a [PathStep],
+    /// Whether it could be anywhere in what's at the path.
+    pub is_anywhere: bool,
+    /// The semantic types of the structs that it's in, and how much of the path leads to each.
+    pub structs: &'a [(usize, TypeId)],
+}
+
+/// Whether a value with the semantic type of a struct can have any of the types, for the ones that
+/// have been checked. Each check makes a copy of the types.
+#[derive(Debug, Default)]
+pub struct StructChecks(FxHashMap<(TypeId, Vec<TypeId>), bool>);
+
+impl StructChecks {
+    fn can_be(
+        &mut self,
+        arena: &mut Arena<Type>,
+        builtins: &BuiltinTypes,
+        semantic: TypeId,
+        types: Vec<TypeId>,
+    ) -> bool {
+        *self
+            .0
+            .entry((semantic, types))
+            .or_insert_with_key(|(semantic, types)| can_be(arena, builtins, *semantic, types))
+    }
+}
+
 /// Whether a guard rules out that there's a function at the path in a value, or anywhere in what's
 /// there: a value with one can have the declared types, but not the narrowed ones, which the guard
 /// has shown that it has. All of them have been substituted.
-///
-/// The structs that the function is in are known by how much of the path leads to each of them and
-/// their semantic types.
 pub fn rules_out_function(
     arena: &mut Arena<Type>,
     builtins: &BuiltinTypes,
+    struct_checks: &mut StructChecks,
     declared: &[TypeId],
     narrowed: &[TypeId],
-    path: &[PathStep],
-    is_anywhere: bool,
-    structs: &[(usize, TypeId)],
+    &FunctionPosition {
+        path,
+        is_anywhere,
+        structs,
+    }: &FunctionPosition<'_>,
 ) -> bool {
     for &(depth, semantic) in structs {
         let [declared, narrowed] =
             [declared, narrowed].map(|types| types_at_path(arena, types, &path[..depth]));
 
-        if can_be(arena, builtins, semantic, declared)
-            && !can_be(arena, builtins, semantic, narrowed)
+        if struct_checks.can_be(arena, builtins, semantic, declared)
+            && !struct_checks.can_be(arena, builtins, semantic, narrowed)
         {
             return true;
         }
@@ -366,13 +396,13 @@ fn can_be(
     arena: &mut Arena<Type>,
     builtins: &BuiltinTypes,
     semantic: TypeId,
-    types: Vec<TypeId>,
+    types: &[TypeId],
 ) -> bool {
     if !only_struct(arena, &types.iter().copied().collect(), semantic).is_empty() {
         return true;
     }
 
-    let union = union_of_parts(arena, types);
+    let union = union_of_parts(arena, types.to_vec());
     !matches!(
         check(arena, builtins, semantic, union),
         Ok(Check::Impossible)
@@ -924,11 +954,14 @@ mod tests {
                 rules_out_function(
                     &mut db.arena,
                     &db.builtins,
+                    &mut StructChecks::default(),
                     &declared,
                     &[narrowed],
-                    path,
-                    is_anywhere,
-                    &[]
+                    &FunctionPosition {
+                        path,
+                        is_anywhere,
+                        structs: &[],
+                    }
                 ),
                 expected,
                 "{} {path:?} {is_anywhere}",
@@ -948,11 +981,14 @@ mod tests {
                 rules_out_function(
                     &mut db.arena,
                     &db.builtins,
+                    &mut StructChecks::default(),
                     &[one, two],
                     &[narrowed],
-                    rest,
-                    false,
-                    &[(0, one)]
+                    &FunctionPosition {
+                        path: rest,
+                        is_anywhere: false,
+                        structs: &[(0, one)],
+                    }
                 ),
                 expected
             );
