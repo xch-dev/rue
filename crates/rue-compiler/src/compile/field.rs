@@ -1,11 +1,12 @@
 use std::collections::HashSet;
 
-use rue_diagnostic::{DiagnosticKind, SrcLoc};
+use rue_diagnostic::{DiagnosticKind, Note, SrcLoc};
 use rue_hir::{
     BindingSymbol, FieldAccess, FieldKind, Hir, HirId, Statement, Symbol, SymbolPath, TypePath,
     Value,
 };
 use rue_lint::FieldRead;
+use rue_parser::SyntaxToken;
 use rue_types::{Struct, Type, TypeId, Union};
 
 use crate::{Compiler, GetTextRange};
@@ -107,7 +108,12 @@ pub fn compile_field(ctx: &mut Compiler, expr: Value, name: &Field<'_>) -> Field
             }
         }
         Type::Pair(_) | Type::Union(_) => {
-            let pairs = rue_types::extract_pairs(ctx.types_mut(), ty, true);
+            let pairs = match name {
+                // A struct in the union has its own fields, so this only names a part of a pair if
+                // all of the types are pairs
+                Field::Named(_) => rue_types::extract_plain_pairs(ctx.types_mut(), ty),
+                Field::First | Field::Rest => rue_types::extract_pairs(ctx.types_mut(), ty, true),
+            };
 
             match name {
                 Field::Named("first") | Field::First if !pairs.is_empty() => {
@@ -177,6 +183,34 @@ pub fn compile_field(ctx: &mut Compiler, expr: Value, name: &Field<'_>) -> Field
             };
 
             compile_struct_field(ctx, expr, &ty, name)
+        }
+    }
+}
+
+/// Reports a field that a value of the given type doesn't have.
+pub fn report_unknown_field(ctx: &mut Compiler, name: &SyntaxToken, ty: TypeId) {
+    let count = ctx.diagnostic_count();
+    let type_name = ctx.type_name(ty);
+
+    ctx.diagnostic(
+        name,
+        DiagnosticKind::UnknownField(name.text().to_string(), type_name),
+    );
+
+    // It would be a part of the pair, if there wasn't a struct in the union
+    let semantic = rue_types::unwrap_semantic(ctx.types_mut(), ty, true);
+
+    if matches!(name.text(), "first" | "rest")
+        && matches!(ctx.ty(semantic), Type::Union(_))
+        && !rue_types::extract_pairs(ctx.types_mut(), semantic, true).is_empty()
+        && rue_types::extract_structs(ctx.types_mut(), semantic).is_none()
+    {
+        let note = Note::new(
+            "This union has a struct in it, so narrow the value to one of its types first, or use a pair pattern like `(first, rest)` to take apart the pair that it's compiled to",
+        );
+
+        for diagnostic in ctx.diagnostics_since_mut(count) {
+            diagnostic.notes.push(note.clone());
         }
     }
 }

@@ -201,6 +201,137 @@ fn main(pair: (Int, Bytes)) -> Int {
 }
 
 #[test]
+fn test_complete_union_pair_fields() {
+    // A union of different structs has no fields, and `first` and `rest` are only fields of pairs
+    check(
+        r#"
+struct Transfer {
+    amount: Int,
+    memo: Int,
+    ...rest: List<Int>,
+}
+
+struct Mint {
+    supply: Int,
+    limit: Int,
+    ...rest: List<Int>,
+}
+
+fn main(value: Transfer | Mint) -> Int {
+    value.$0
+}
+"#,
+        expect![[r#"
+            <none>
+        "#]],
+    );
+
+    // The same goes for a struct and a pair
+    check(
+        r#"
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+fn main(value: Point | (Int, Int)) -> Int {
+    value.$0
+}
+"#,
+        expect![[r#"
+            <none>
+        "#]],
+    );
+
+    // But not if they're all pairs
+    check(
+        r#"
+fn main(value: (Int, Bytes) | (Bytes32, Int)) -> Int {
+    value.$0
+}
+"#,
+        expect![[r#"
+            first [Field] Int | Bytes32
+            rest [Field] Bytes | Int
+        "#]],
+    );
+}
+
+#[test]
+fn test_complete_union_of_struct_instances() {
+    // Both are the same struct, so it has the struct's fields
+    check(
+        r#"
+struct Node<T> {
+    item: T,
+    other: Int,
+    ...rest: List<Int>,
+}
+
+fn main(value: Node<Int> | Node<Bytes32>) -> List<Int> {
+    value.$0
+}
+"#,
+        expect![[r#"
+            item [Field] Int | Bytes32
+            other [Field] Int
+            rest [Field] List<Int>
+        "#]],
+    );
+}
+
+#[test]
+fn test_complete_fields_after_nested_narrowing() {
+    // The guard leaves a union of narrowed copies of `Outer`, and of either struct in `action`
+    let source = |field: &str| {
+        format!(
+            r#"
+struct Transfer {{
+    kind: 0,
+    amount: Int,
+    ...rest: List<Int>,
+}}
+
+struct Burn {{
+    kind: 1,
+    ...rest: List<Int>,
+}}
+
+struct Outer {{
+    owner: Bytes32 | (Int, Int),
+    action: Transfer | Burn,
+    ...rest: Bytes32 | (Int, Int),
+}}
+
+fn main(value: Outer) -> Int {{
+    if value is (Bytes32, ((0, Any), Any)) | (Any, ((1, Any), Bytes32)) {{
+        return {field}.$0
+    }}
+    0
+}}
+"#
+        )
+    };
+
+    check(
+        &source("value"),
+        expect![[r#"
+            owner [Field] Bytes32 | (Int, Int)
+            action [Field] Transfer | Burn
+            rest [Field] Bytes32 | (Int, Int)
+        "#]],
+    );
+
+    // The part that's still a union of both structs has no fields
+    check(
+        &source("value.action"),
+        expect![[r#"
+            <none>
+        "#]],
+    );
+}
+
+#[test]
 fn test_complete_atom_fields() {
     check(
         r#"

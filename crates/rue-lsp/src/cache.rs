@@ -12,7 +12,7 @@ use rue_diagnostic::{Source, SourceKind};
 use rue_hir::{Declaration, FunctionKind, Item, Namespace, ScopeId, Symbol, SymbolId};
 use rue_lexer::{Lexer, TokenKind};
 use rue_parser::{SyntaxKind, SyntaxToken, T};
-use rue_types::{DISCRIMINANT_FIELD, Type, TypeId, Union};
+use rue_types::{DISCRIMINANT_FIELD, Struct, Type, TypeId};
 use tower_lsp_server::ls_types::{
     CompletionItem, CompletionItemKind, CompletionItemLabelDetails, CompletionList, Documentation,
     Location, MarkupContent, MarkupKind, Position,
@@ -541,7 +541,18 @@ impl Cache {
                 fields.swap_remove(position);
             }
 
-            let semantic = rue_types::unwrap_semantic(self.ctx.types_mut(), ty, true);
+            let mut semantic = rue_types::unwrap_semantic(self.ctx.types_mut(), ty, true);
+
+            // A union of instances of the same struct has its fields, each of which is the union
+            // of the field in each of them
+            if matches!(self.ctx.ty(semantic), Type::Union(_))
+                && let Some(structs) = rue_types::extract_structs(self.ctx.types_mut(), semantic)
+            {
+                let inners = structs.iter().map(|ty| ty.inner).collect();
+                let inner = rue_types::union_of_parts(self.ctx.types_mut(), inners);
+                let ty = structs[0].clone();
+                semantic = self.ctx.alloc_type(Type::Struct(Struct { inner, ..ty }));
+            }
 
             let mut fields = IndexMap::new();
 
@@ -562,24 +573,14 @@ impl Cache {
                     fields.insert("length".to_string(), (type_name, None));
                 }
                 Type::Pair(_) | Type::Union(_) => {
-                    let pairs = rue_types::extract_pairs(self.ctx.types_mut(), ty, true);
+                    let pairs = rue_types::extract_plain_pairs(self.ctx.types_mut(), ty);
 
                     if !pairs.is_empty() {
-                        let first = if pairs.len() == 1 {
-                            pairs[0].first
-                        } else {
-                            self.ctx.alloc_type(Type::Union(Union::new(
-                                pairs.iter().map(|pair| pair.first).collect(),
-                            )))
-                        };
+                        let first = pairs.iter().map(|pair| pair.first).collect();
+                        let first = rue_types::union_of_parts(self.ctx.types_mut(), first);
 
-                        let rest = if pairs.len() == 1 {
-                            pairs[0].rest
-                        } else {
-                            self.ctx.alloc_type(Type::Union(Union::new(
-                                pairs.iter().map(|pair| pair.rest).collect(),
-                            )))
-                        };
+                        let rest = pairs.iter().map(|pair| pair.rest).collect();
+                        let rest = rue_types::union_of_parts(self.ctx.types_mut(), rest);
 
                         let first = self.type_name(scopes, first);
                         let rest = self.type_name(scopes, rest);

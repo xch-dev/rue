@@ -63,7 +63,14 @@ pub fn extract_atoms(arena: &mut Arena<Type>, id: TypeId, strict: bool) -> Optio
 
 pub fn extract_pairs(arena: &mut Arena<Type>, id: TypeId, strict: bool) -> Vec<Pair> {
     let id = substitute(arena, id);
-    extract_pairs_impl(arena, id, strict)
+    extract_pairs_impl(arena, id, strict, Walk::Leaves)
+}
+
+/// The pairs that the type is a union of, or none if anything else is in it. A struct is something
+/// else, although it's compiled to a pair, since the name of a part of the pair isn't its field.
+pub fn extract_plain_pairs(arena: &mut Arena<Type>, id: TypeId) -> Vec<Pair> {
+    let id = substitute(arena, id);
+    extract_pairs_impl(arena, id, true, Walk::ToStructs)
 }
 
 /// The parts as one type: the part itself if there's only one, and otherwise a union of them.
@@ -88,7 +95,7 @@ pub fn type_at_path(arena: &mut Arena<Type>, id: TypeId, path: &[TypePath]) -> O
     let mut id = substitute(arena, id);
 
     for &step in path {
-        let pairs = extract_pairs_impl(arena, id, true);
+        let pairs = extract_pairs_impl(arena, id, true, Walk::Leaves);
 
         if pairs.is_empty() {
             return is_uninhabited(arena, id).then_some(id);
@@ -136,24 +143,22 @@ pub fn extract_field_types(arena: &mut Arena<Type>, ty: &Struct) -> Vec<Option<T
 
 /// The pairs that make up an already substituted type, like `extract_pairs` without `strict`.
 pub(crate) fn extract_pairs_substituted(arena: &Arena<Type>, id: TypeId) -> Vec<Pair> {
-    extract_pairs_impl(arena, id, false)
+    extract_pairs_impl(arena, id, false, Walk::Leaves)
 }
 
-fn extract_pairs_impl(arena: &Arena<Type>, id: TypeId, strict: bool) -> Vec<Pair> {
+fn extract_pairs_impl(arena: &Arena<Type>, id: TypeId, strict: bool, walk: Walk) -> Vec<Pair> {
     let mut pairs = Vec::new();
 
-    let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty| {
+    let flow = walk_leaves(arena, id, walk, |_, ty| {
         match ty {
             Type::Unresolved | Type::Never => {}
-            Type::Generic(_) | Type::Atom(_) | Type::Function(_) | Type::Any => {
+            Type::Generic(_) | Type::Atom(_) | Type::Function(_) | Type::Struct(_) | Type::Any => {
                 if strict {
                     return ControlFlow::Break(());
                 }
             }
             &Type::Pair(pair) => pairs.push(pair),
-            Type::Ref(_) | Type::Alias(_) | Type::Struct(_) | Type::Union(_) | Type::Apply(_) => {
-                unreachable!()
-            }
+            Type::Ref(_) | Type::Alias(_) | Type::Union(_) | Type::Apply(_) => unreachable!(),
         }
 
         ControlFlow::Continue(())

@@ -7,9 +7,10 @@ use crate::{
     AtomSemantic, BranchId, BuiltinTypes, CandidateKind, Choices, Comparison, Inference,
     InferenceCandidates, MAX_SPLIT_PAIRS, Struct, Type, TypeId, TypePath, Union,
     add_expected_bounds, check, compare, extract_atoms, extract_functions, extract_pairs,
-    extract_structs, infer_from_expected, is_non_contractive, is_uninhabited, resolve_inference,
-    resolve_inference_with_bounds, resolve_inference_with_fallback, stringify, substitute,
-    substitute_with_mappings, subtract, subtract_detailed, type_at_path, unwrap_semantic,
+    extract_plain_pairs, extract_structs, infer_from_expected, is_non_contractive, is_uninhabited,
+    resolve_inference, resolve_inference_with_bounds, resolve_inference_with_fallback, stringify,
+    substitute, substitute_with_mappings, subtract, subtract_detailed, type_at_path,
+    unwrap_semantic,
 };
 
 mod functions {
@@ -866,6 +867,34 @@ mod structs {
         let optional = db.union(&[a, nil]);
         assert!(extract_structs(&mut db.arena, optional).is_none());
     }
+
+    #[test]
+    fn test_extract_plain_pairs() {
+        let mut db = Db::new();
+        let (int, nil) = (db.builtins.int, db.builtins.nil);
+
+        // Every pair in the union, through aliases and nested unions
+        let a = db.pair(int, nil);
+        let b = db.pair(nil, int);
+        let alias = db.alias("Alias", &[], a);
+        let nested = db.union(&[b, db.builtins.never]);
+        let pairs = db.union(&[alias, nested]);
+        let extracted = extract_plain_pairs(&mut db.arena, pairs);
+        assert_eq!(extracted.len(), 2);
+        assert_eq!((extracted[0].first, extracted[0].rest), (int, nil));
+        assert_eq!((extracted[1].first, extracted[1].rest), (nil, int));
+
+        // But not if there's a struct, although it's compiled to a pair
+        let strukt = db.strukt("S", a);
+        let mixed = db.union(&[strukt, b]);
+        assert_eq!(extract_pairs(&mut db.arena, mixed, true).len(), 2);
+        assert!(extract_plain_pairs(&mut db.arena, mixed).is_empty());
+        assert!(extract_plain_pairs(&mut db.arena, strukt).is_empty());
+
+        // Or anything that isn't a pair
+        let optional = db.union(&[a, nil]);
+        assert!(extract_plain_pairs(&mut db.arena, optional).is_empty());
+    }
 }
 
 mod aliases {
@@ -1187,6 +1216,7 @@ mod recursive {
             let _ = extract_pairs(&mut db.arena, ty, true);
             let _ = extract_functions(&mut db.arena, ty, true);
             let _ = extract_structs(&mut db.arena, ty);
+            let _ = extract_plain_pairs(&mut db.arena, ty);
             let _ = check(&mut db.arena, &db.builtins, ty, bytes32);
             let _ = check(&mut db.arena, &db.builtins, int, ty);
             let _ = subtract(&mut db.arena, &db.builtins, ty, int);
@@ -1249,6 +1279,7 @@ mod recursive {
             let _ = extract_pairs(&mut db.arena, ty, false);
             let _ = extract_functions(&mut db.arena, ty, true);
             let _ = extract_structs(&mut db.arena, ty);
+            let _ = extract_plain_pairs(&mut db.arena, ty);
             let _ = unwrap_semantic(&mut db.arena, ty, true);
         }
     }

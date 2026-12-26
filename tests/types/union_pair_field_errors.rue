@@ -1,0 +1,169 @@
+// A field can only be read from a union if all of its types are pairs, or they're all the same
+// struct. Otherwise, `first` and `rest` could be either a struct's field or a part of the pair that
+// it's compiled to
+
+struct Transfer {
+    kind: 0,
+    amount: Int,
+    ...rest: List<Int>,
+}
+
+struct Burn {
+    kind: 1,
+    ...rest: List<Int>,
+}
+
+struct Last {
+    kind: 2,
+    first: Int,
+}
+
+type Action = Transfer | Burn;
+
+fn main(action: Action, last: Transfer | Last, wrapped: (Int, Int) | Last, inline_action: Action) {
+    assert total(action.rest) == 0;
+
+    let { rest } = action;
+    assert total(rest) == 0;
+
+    let { rest: renamed } = inline_action;
+    assert total(renamed) == 0;
+
+    assert last.first is nil;
+    assert wrapped.first == 0;
+
+    if action is Burn {
+        // Once it's narrowed to one of them, it's that struct's field
+        assert total(action.rest) == 0;
+    }
+}
+
+fn generic<T>(action: Transfer | (Int, T)) -> List<Int> | T {
+    action.rest
+}
+
+fn total(values: List<Int>) -> Int {
+    if values is nil {
+        0
+    } else {
+        values.first + total(values.rest)
+    }
+}
+
+enum Step {
+    Pay { amount: Int, ...rest: List<Int> },
+    Skip { ...rest: List<Int> },
+    Stop,
+}
+
+test fn pattern_for_two_variants() {
+    let step: Step = Step::Pay { amount: 100, rest: [5, 6] };
+
+    let sum = match step {
+        Step::Pay | Step::Skip { rest } => total(rest),
+        Step::Stop => 0,
+    };
+
+    assert sum == 11;
+}
+
+struct Outer {
+    owner: Bytes32 | (Int, Int),
+    action: Action,
+    memo: Bytes32 | (Int, Int),
+}
+
+// A field that's read through a nested union is still a union of both structs, if they're both left
+fn nested_union(value: Outer) -> List<Int> {
+    if value is (Bytes32, Any) | (Any, (Any, Bytes32)) {
+        return value.action.rest;
+    }
+
+    nil
+}
+
+// Each member of the nested union leaves a different struct
+fn different_in_each_member(value: Outer) -> List<Int> {
+    if value is (Bytes32, ((0, Any), Any)) | ((Int, Int), ((1, Any), Any)) {
+        let { rest } = value.action;
+        return rest;
+    }
+
+    nil
+}
+
+struct Point {
+    x: Int,
+    y: Int,
+}
+
+struct Tagged {
+    first: Int,
+    second: Int,
+}
+
+struct Cell<T> {
+    first: T,
+    ...rest: List<T>,
+}
+
+type Mixed<T> = Cell<T> | (T, List<T>);
+
+// It doesn't matter if none of the structs has a field with that name, or if the field is the same
+// part of the pair
+fn no_field_with_that_name(point: Point | (Int, Int)) -> Int {
+    point.first
+}
+
+fn field_in_one(value: Point | Tagged) -> Int {
+    let { first } = value;
+    first
+}
+
+fn same_part(cell: Mixed<Int>) -> List<Int> {
+    if cell.first == 1 {
+        cell.rest
+    } else {
+        nil
+    }
+}
+
+fn same_part_in_generic<T>(cell: Mixed<T>) -> T {
+    match cell {
+        Cell<T> | (T, List<T>) { first } => first,
+    }
+}
+
+// There's nothing to take apart here, so a pair pattern isn't suggested
+fn optional(cell: Cell<Int> | nil) -> Int {
+    cell.first
+}
+
+fn no_such_field(value: Cell<Int> | Cell<Bytes32>, point: Point | Cell<Int>) -> Int {
+    value.second + point.x
+}
+
+struct Split {
+    amount: Int | (Int, Int),
+    ...memo: Int | (Int, Int),
+}
+
+// These are both narrowed copies of the same struct, which can't be narrowed to another one, so
+// that isn't suggested
+fn same_struct_without_the_field(value: Split) -> Int {
+    if value is (Int, Any) | (Any, Int) {
+        return value.first;
+    }
+
+    0
+}
+
+// Checking one part of a pair doesn't narrow the others, so the rest could still be either type. A
+// guard on the whole pair does (see `whole_pair` in `union_pair_fields.rue`).
+fn narrowed_by_part(value: (0, (Int, Int)) | (1, Point)) -> Int {
+    if value.first is 0 {
+        return value.rest.first;
+    }
+
+    0
+}

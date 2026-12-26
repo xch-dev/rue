@@ -6,7 +6,7 @@ use rue_hir::Value;
 
 use crate::{
     Compiler, CompletionContext, Field, FieldResult, SyntaxField, SyntaxItemKind, compile_expr,
-    compile_field, field_container,
+    compile_field, field_container, report_unknown_field,
 };
 
 pub fn compile_field_access_expr(ctx: &mut Compiler, access: &AstFieldAccessExpr) -> Value {
@@ -50,11 +50,7 @@ pub fn compile_field_access_expr(ctx: &mut Compiler, access: &AstFieldAccessExpr
         }
         FieldResult::Unknown => {
             debug!("Unresolved field access due to unknown field");
-            let type_name = ctx.type_name(expr.ty);
-            ctx.diagnostic(
-                &name,
-                DiagnosticKind::UnknownField(name.text().to_string(), type_name),
-            );
+            report_unknown_field(ctx, &name, expr.ty);
             ctx.unresolved()
         }
         FieldResult::Error => {

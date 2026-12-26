@@ -5,7 +5,7 @@ use rue_hir::{BindingSymbol, Declaration, Hir, Symbol, SymbolId, SymbolPath, Val
 
 use crate::{
     Compiler, CompletionContext, Field, FieldResult, SyntaxField, SyntaxItemKind, compile_field,
-    create_binding, create_binding_for_identifier, field_container,
+    create_binding, create_binding_for_identifier, field_container, report_unknown_field,
 };
 
 pub fn create_struct_binding(
@@ -55,11 +55,7 @@ pub fn create_struct_binding(
             FieldResult::Value(value) => value,
             FieldResult::Unknown => {
                 debug!("Unresolved field access due to unknown field");
-                let type_name = ctx.type_name(reference.ty);
-                ctx.diagnostic(
-                    &name,
-                    DiagnosticKind::UnknownField(name.text().to_string(), type_name),
-                );
+                report_unknown_field(ctx, &name, reference.ty);
                 ctx.unresolved()
             }
             FieldResult::Error => {

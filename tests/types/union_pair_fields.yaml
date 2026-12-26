@@ -1,0 +1,50 @@
+tests:
+- name: pairs
+  program: (a (q 2 (i 6 (q 16 4 10 (q . 1)) (q . 4)) 1) (c (q 3 4) 1))
+  debug_program: (a (q 2 (q 2 (q 2 (q 2 (i (not (r 2)) (q 5 2) (q 16 (+ (f 5) (f (r 2))) (a 119 (a 39 (c (c () 87) ()))))) 1) (c 2 1)) (c (a 9 (c 2 ())) 1)) (c (c (q . 3) (c (q . 4) ())) 1)) (c (c (q . 2) (c (q . 0x0101010101010101010101010101010101010101010101010101010101010101) (q 2 (i (= (strlen (f 1)) (q . 32)) (q 1 . 2) (q 1 . 1)) 1))) ()))
+  output: "8"
+  runtime_cost: 1694
+  byte_cost: 588000
+  total_cost: 589694
+- name: same_struct
+  program: (a (q 2 (q 2 (i (all (not (l 4)) (a (i 14 (q 32 (l 22)) (q 1 . 1)) 1) (a (i 14 (q 32 (l 22)) (q 1 . 1)) 1)) (q 16 4 (a 5 (c 5 14)) (a 5 (c 5 14))) (q 8)) 1) (c (q 3 10 4 5) 1)) (c (q 2 (i 3 (q 16 5 (a 2 (c 2 7))) ()) 1) ()))
+  debug_program: (a (q 2 (q 2 (q 2 (q 2 (i (not (l (f 2))) (q 2 (i (a (i (not (r (r 2))) (q 1 . 1) (q 32 (l (f (r (r 2)))))) 1) (q 2 (i (a (i (not (r (r 5))) (q 1 . 1) (q 32 (l (f (r (r 5)))))) 1) (q 16 (+ (f 2) (a 39 (c 39 (r (r 2))))) (a 39 (c 39 (r (r 5))))) (q 8 (q . "assertion failed at union_pair_fields.rue:45:5"))) 1) (q 8 (q . "assertion failed at union_pair_fields.rue:44:5"))) 1) (q 8 (q . "assertion failed at union_pair_fields.rue:43:5"))) 1) (c 2 1)) (c (a 13 (c 2 ())) 1)) (c (c (q . 3) (c (q . 10) (c (q . 4) (c (q . 5) ())))) 1)) (c (c (q 2 (i (not 3) () (q 16 (f 3) (a 2 (c 2 (r 3))))) 1) (q . 2)) ()))
+  output: "21"
+  runtime_cost: 11022
+  byte_cost: 2388000
+  total_cost: 2399022
+- name: generic_arguments
+  program: (a (q 2 (i (l 2) (q . 6) (q . 2)) 1) (c (q . 3) 1))
+  debug_program: (a (q 2 (q 2 (q 2 (i (not (l 2)) (q . 2) (q 6 2)) 1) (c (a 13 (a 9 (c 2 ()))) 1)) (c (c (q . 3) (c (q . 10) (c (q . 4) (c (q . 5) ())))) 1)) (c (c (q . 2) (q 5 1)) ()))
+  output: "3"
+  runtime_cost: 551
+  byte_cost: 468000
+  total_cost: 468551
+- name: narrowed
+  program: (a (q 2 (q 2 (i 4 () (q 2 5 (c 5 14))) 1) (c (q () 100 5 6) 1)) (c (q 2 (i 3 (q 16 5 (a 2 (c 2 7))) ()) 1) ()))
+  debug_program: (a (q 2 (q 2 (q 2 (i (= (f 2) ()) (q 2 19 (c 19 (r (r 2)))) ()) 1) (c (a 13 (c 2 ())) 1)) (c (c () (c (q . 100) (c (q . 5) (c (q . 6) ())))) 1)) (c (c (q 2 (i (not 3) () (q 16 (f 3) (a 2 (c 2 (r 3))))) 1) (q . 2)) ()))
+  output: "11"
+  runtime_cost: 4119
+  byte_cost: 1236000
+  total_cost: 1240119
+- name: pair_pattern
+  program: (q . 1)
+  debug_program: (a (q 2 (q 2 (q 5 2) (c (a 5 (c 2 ())) 1)) (c (c (q . 1) (c (q . 5) (c (q . 6) ()))) 1)) (c (q . 2) ()))
+  output: "1"
+  runtime_cost: 20
+  byte_cost: 36000
+  total_cost: 36020
+- name: narrowed_by_whole_pair
+  program: ()
+  debug_program: (a (q 2 (i (= (a 6 (a 4 (c (c () (c (q . 5) (q . 6))) ()))) (q . 5)) (q 2 (i (= (a 6 (a 4 (c (c (q . 1) (c (q . 7) (c (q . 8) ()))) ()))) (q . 15)) () (q 8 (q . "assertion failed at union_pair_fields.rue:120:5"))) 1) (q 8 (q . "assertion failed at union_pair_fields.rue:119:5"))) 1) (c (c (q . 2) (q 2 (i (= (f 1) ()) (q 5 (r 1)) (q 16 (f (r 1)) (f (r (r 1))))) 1)) ()))
+  output: ()
+  runtime_cost: 44
+  byte_cost: 12000
+  total_cost: 12044
+- name: nested_unions
+  program: (a (q 2 (q 2 (q 2 (i (a 43 (c 35 4)) (q 8) (q 2 (i (= (a 43 (c 35 10)) (q . 15)) (q 2 (i (a 43 (c 35 14)) (q 8) (q 2 (i (= (a 51 (c 35 4)) (q . 110)) (q 2 (i (= (a 51 (c 35 10)) (q . 15)) (q 2 (i (a 51 (c 35 14)) (q 8) (q 2 (i (a 91 (c 35 4)) (q 8) (q 2 (i (= (a 91 (c 35 10)) (q . 15)) () (q 8)) 1)) 1)) 1) (q 8)) 1) (q 8)) 1)) 1) (q 8)) 1)) 1) (c (c (c 61 (q (() 100 5 6) 1 . 2)) (c (c (q 1 . 2) (c 2 61)) (c (q 1 . 2) (c 2 (q 1 . 2))))) 1)) (c (q 1 (100 . 200) 50 7 8) 1)) (c (c (c (q 2 (i 3 (q 16 5 (a 2 (c 2 7))) ()) 1) (q 2 (i (a (i (l 5) (q 32 (l 15)) (q 1 . 1)) 1) (q 2 (i (= 19 (q . 1)) (q 2 2 (c 2 123)) (q 18 (a 2 (c 2 59)) (q . 10))) 1) ()) 1)) (c (q 2 (i (a (i (a (i (l 5) () (q 9 19 (q . 1))) 1) (q 1 . 1) (q 2 (i (= 19 (q . 1)) (q 32 (l 15)) ()) 1)) 1) (q 2 2 (c 2 123)) ()) 1) (c (q 2 (q 2 (i (a (i (a (i 79 () (q 32 (l -81))) 1) (q 1 . 1) (q 9 79 (q . 1))) 1) (q 2 (i (l -81) (q 2 11 (c 11 495)) (q 2 2 5)) 1) (q 2 2 5)) 1) (c () (c 1 1))) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)))) ()))
+  debug_program: (a (q 2 (q 2 (q 2 (i (= (a 107 (c 35 4)) ()) (q 2 (i (= (a 107 (c 35 10)) (q . 15)) (q 2 (i (= (a 107 (c 35 14)) ()) (q 2 (i (= (a 51 (c 35 4)) (q . 110)) (q 2 (i (= (a 51 (c 35 10)) (q . 15)) (q 2 (i (= (a 51 (c 35 14)) ()) (q 2 (i (= (a 91 (c 35 4)) ()) (q 2 (i (= (a 91 (c 35 10)) (q . 15)) () (q 8 (q . "assertion failed at union_pair_fields.rue:194:5"))) 1) (q 8 (q . "assertion failed at union_pair_fields.rue:193:5"))) 1) (q 8 (q . "assertion failed at union_pair_fields.rue:191:5"))) 1) (q 8 (q . "assertion failed at union_pair_fields.rue:190:5"))) 1) (q 8 (q . "assertion failed at union_pair_fields.rue:189:5"))) 1) (q 8 (q . "assertion failed at union_pair_fields.rue:187:5"))) 1) (q 8 (q . "assertion failed at union_pair_fields.rue:186:5"))) 1) (q 8 (q . "assertion failed at union_pair_fields.rue:185:5"))) 1) (c (c (a 37 (c (c 61 (c 6 (c (q . 1) (q . 2)))) ())) (c (a 37 (c (c (c (q . 1) (q . 2)) (c 4 61)) ())) (a 37 (c (c (c (q . 1) (q . 2)) (c 4 (c (q . 1) (q . 2)))) ())))) 1)) (c (c (c (q . 1) (c (c (q . 100) (q . 200)) (c (q . 50) (c (q . 7) (c (q . 8) ()))))) (c () (c (q . 100) (c (q . 5) (c (q . 6) ()))))) 1)) (c (c (c (q 2 (i (not 3) () (q 16 (f 3) (a 2 (c 2 (r 3))))) 1) (q 2 (i (a (i (not (l (f 3))) (q 1 . 1) (q 32 (l (r (r 3))))) 1) (q 2 (i (= (f (f (r 3))) (q . 1)) (q 2 2 (c 2 (r (r (r (f (r 3))))))) (q 18 (a 2 (c 2 (r (r (f (r 3)))))) (q . 10))) 1) ()) 1)) (c (c (q . 2) (q 2 (i (a (i (a (i (not (l (f 3))) (q 9 (f (f (r 3))) (q . 1)) ()) 1) (q 1 . 1) (q 2 (i (= (f (f (r 3))) (q . 1)) (q 32 (l (r (r 3)))) ()) 1)) 1) (q 2 2 (c 2 (r (r (r (f (r 3))))))) ()) 1)) (c (q 2 (q 2 (i (a (i (a (i (= (f (f (r 15))) ()) (q 32 (l (f (r (f (r 15)))))) ()) 1) (q 1 . 1) (q 9 (f (f (r 15))) (q . 1))) 1) (q 2 (i (l (f (r (f (r 15))))) (q 2 11 (c 11 (r (r (r (f (r 15))))))) (q 2 2 5)) 1) (q 2 2 5)) 1) (c () (c 1 1))) (q . 0x0101010101010101010101010101010101010101010101010101010101010101)))) ()))
+  output: ()
+  runtime_cost: 32110
+  byte_cost: 10404000
+  total_cost: 10436110
