@@ -50,8 +50,14 @@ diagnostics:
   Cannot use a function here, since checking if `(nil, fn() -> 1)` is `(nil, Int)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:150:57
     note: The value is checked here at generic_function_values_errors.rue:143:39
 - |-
-  Cannot use a function here, since checking if `(Int, fn() -> 1)` is `(Any, Int)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:174:12
+  Cannot use a function here, since checking if `(Int, fn() -> 1)` is `(Any, Int)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:194:12
     note: The value is checked here at generic_function_values_errors.rue:156:9
 - |-
-  Cannot use a function here, since checking if `(Int, fn() -> 1)` is `(3, 4)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:175:12
+  Cannot use a function here, since checking if `(Int, fn() -> 1)` is `(3, 4)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:195:12
     note: The value is checked here at generic_function_values_errors.rue:164:15
+- |-
+  Cannot use a function here, since checking if `(1, fn() -> 1)` is `(Any, Int)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:197:12
+    note: The value is checked here at generic_function_values_errors.rue:175:8
+- |-
+  Cannot use a function here, since checking if `(nil, fn() -> 1)` is `(Any, Int)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_values_errors.rue:198:12
+    note: The value is checked here at generic_function_values_errors.rue:186:9

@@ -168,9 +168,32 @@ fn describe_any<T>(value: T) -> Int {
     }
 }
 
+fn describe_either_side<K, V>(entry: (K, V)) -> Int {
+    if (entry is (nil, Any)) | (entry is (3, Any)) {
+        return 1;
+    }
+    if entry is (Any, Int) {
+        2
+    } else {
+        3
+    }
+}
+
+// Every arm is checked, even if one before it matches
+fn describe_inline<K, V>(entry: (K, V)) -> Int {
+    inline match entry {
+        (nil, Any) => 1,
+        (Any, Int) => 2,
+        _ => 3,
+    }
+}
+
 // The guards before don't cover all of the values
 test fn not_ruled_out_by_the_guards_before() {
     let kind: Int = 5;
     assert describe((kind, fn() => 1)) == 3;
     assert describe_any((kind, fn() => 1)) == 3;
+    let kind: nil | 1 = 1;
+    assert describe_either_side((kind, fn() => 1)) == 3;
+    assert describe_inline((nil, fn() => 1)) == 1;
 }
