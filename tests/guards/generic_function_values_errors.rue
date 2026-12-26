@@ -86,3 +86,23 @@ fn through_pair<K, V>(kind: K, value: V) -> Int {
 export fn not_ruled_out(kind: Bytes) -> Int {
     weight((kind, fn(x: Int) => x)) + through_pair(kind, fn(x: Int) => x)
 }
+
+// Some of the generics are given, and the call infers the others
+fn swap<A, B>(count: Int, a: A, b: B) -> Bool {
+    if count > 0 {
+        swap::<B, _>(count - 1, b, a)
+    } else {
+        b is 2
+    }
+}
+
+fn either<A, B>(a: A, b: B) -> Bool {
+    a is 2 || b is 3
+}
+
+export fn omitted_generics(count: Int) -> Bool {
+    let swapped = swap(count, fn() => count, 2);
+    let either_given = either::<fn() -> Int, _>(fn() => count, fn() => count);
+    let either_omitted = either::<_, Int>;
+    swapped && either_given && either_omitted(fn() => count, count)
+}
