@@ -138,6 +138,14 @@ fn weigh_in_argument() -> Bool {
     ))
 }
 
+fn weigh_in_nested_lambda<U>(value: U) -> Bool {
+    let is_light = fn<T>(kind: T) => {
+        let check = fn<K>(kind: K) => (kind, value) is (nil, Int);
+        check(kind)
+    };
+    is_light(nil)
+}
+
 export fn lambda_generics() -> Bool {
-    weigh_with_own(fn() => 1) && weigh_in_argument()
+    weigh_with_own(fn() => 1) && weigh_in_argument() && weigh_in_nested_lambda(fn() => 1)
 }

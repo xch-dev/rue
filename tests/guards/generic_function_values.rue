@@ -276,3 +276,8 @@ fn weigh_in_nested_lambdas<U, W>(kind: U, value: W) -> Bool {
 test fn ruled_out_in_nested_lambdas() {
     assert !weigh_in_nested_lambdas((1, 2), fn() => 1);
 }
+
+test fn ruled_out_by_the_parameter_of_an_outer_lambda() {
+    let unary = fn(x: Int) => x;
+    assert call_on_own((fn(kind) => weight((kind, unary)) == 100, (1, 2)));
+}

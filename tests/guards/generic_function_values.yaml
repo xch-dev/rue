@@ -146,3 +146,10 @@ tests:
   runtime_cost: 1461
   byte_cost: 1260000
   total_cost: 1261461
+- name: ruled_out_by_the_parameter_of_an_outer_lambda
+  program: (a (i (a (q 2 4 (c 6 ())) (c (c (q 9 (a (q 2 (i (a (i 4 () (q 32 (l 6))) 1) (q . 6) (q 1 . 100)) 1) (c (c 2 (q . 2)) 1)) (q . 100)) (q 1 . 2)) 1)) () (q 8)) 1)
+  debug_program: (a (q 2 (q 2 (i (a 13 (c (c (q . 2) (c (c (q . 1) (q 9 (a 5 (c 11 2)) (q . 100))) (c (c (q . 4) (c (c (q . 1) 2) (c (c (q . 4) (c (c (q . 1) 9) (c (q . 1) ()))) ()))) ()))) (c (q . 1) (q . 2)))) () (q 8 (q . "assertion failed at generic_function_values.rue:282:5"))) 1) (c (c (q . 2) (c (c (q . 1) (q . 2)) (c (q . 1) ()))) 1)) (c (c (q 2 (i (a (i (a (i (not (l (f 1))) (q 9 (f 1) ()) ()) 1) (q 32 (l (r 1))) ()) 1) (q 6 1) (q 1 . 100)) 1) (q 2 (f 1) (c (r 1) ()))) ()))
+  output: ()
+  runtime_cost: 1887
+  byte_cost: 1572000
+  total_cost: 1573887
