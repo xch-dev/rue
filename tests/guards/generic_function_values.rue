@@ -1,0 +1,384 @@
+// Instantiating a generic as a function, or something with one in it, is fine if nothing that
+// checks the generic has to look at the function
+
+struct Hook {
+    run: fn() -> Int,
+}
+
+fn unwrap_or<T>(value: T | nil, default: T) -> T {
+    if value is nil {
+        default
+    } else {
+        value
+    }
+}
+
+fn is_nil<T>(value: T) -> Bool {
+    match value {
+        nil => true,
+        _ => false,
+    }
+}
+
+fn last<T>(values: List<T>, value: T) -> T {
+    if values is nil {
+        value
+    } else {
+        last(values.rest, values.first)
+    }
+}
+
+fn first_match<T>(values: List<T>, matches: fn(value: T) -> Bool, default: T) -> T {
+    if values is nil {
+        default
+    } else if matches(values.first) {
+        values.first
+    } else {
+        first_match(values.rest, matches, default)
+    }
+}
+
+fn first_present<T>(values: List<T | nil>, default: T) -> T {
+    if values is nil {
+        default
+    } else {
+        let value = values.first;
+        if value is nil {
+            first_present(values.rest, default)
+        } else {
+            value
+        }
+    }
+}
+
+// Each call makes `T` a larger type
+fn grow<T>(count: Int, value: T) -> Int {
+    if count > 0 {
+        grow(count - 1, (value, value)) + grow(count - 2, (value, (value, value)))
+    } else if value is nil {
+        0
+    } else {
+        1
+    }
+}
+
+fn add_one(value: Int) -> Int {
+    value + 1
+}
+
+test fn list_of_functions() -> Int {
+    let f: fn(value: Int) -> Int = last([add_one], add_one);
+    f(1)
+}
+
+test fn struct_with_function() -> Int {
+    let hook = unwrap_or(Hook { run: fn() => 1 }, Hook { run: fn() => 2 });
+    let run: fn() -> Int = hook.run;
+    run()
+}
+
+test fn pair_with_function() -> Bool {
+    is_nil((add_one, 1))
+}
+
+test fn function_that_is_called() -> Int {
+    let f: fn(value: Int) -> Int = first_match([add_one], fn(f) => f(1) == 2, add_one);
+    f(2)
+}
+
+// The parameter of each lambda is only what the call it's passed to makes it, so it isn't a function
+// in this one
+test fn lambda_that_checks_its_parameter() -> Int {
+    first_match([1, 2], fn(value) => value is 2, 3)
+}
+
+// The same for a lambda that's next to the value, whose parameter is left as `T`, including where
+// one call is inside the other
+fn check_own<T>(check: (fn(value: T) -> Bool, T)) -> Bool {
+    check.first(check.rest)
+}
+
+test fn separate_calls_with_lambdas_in_pairs() -> Bool {
+    check_own((fn(value) => value is 3, 3)) && check_own((fn(_f) => true, fn() => 4))
+}
+
+test fn call_inside_a_lambda_in_a_pair() -> Bool {
+    check_own((fn(_f) => check_own((fn(value) => value is 3, 3)), fn() => 4))
+}
+
+test fn call_with_a_function_inside_a_lambda_in_a_pair() -> Bool {
+    check_own((fn(value) => value is 3 && check_own((fn(_f) => true, fn() => 4)), 3))
+}
+
+fn four() -> Int {
+    4
+}
+
+// The outer lambda's parameter is a pair with a function in it, which the guard doesn't look at
+test fn guard_on_the_outer_value_inside_a_nested_call() -> Bool {
+    check_own((fn(hook) => check_own((fn(_f: fn() -> Int) => !(hook is nil), four)), (four, 1)))
+}
+
+fn starts_with_same<T>(value: (T, List<T>)) -> Bool {
+    value is (T, (T, List<T>))
+}
+
+test fn guard_with_the_generic_in_its_target() -> Bool {
+    starts_with_same((fn() => 1, [fn() => 2]))
+}
+
+struct Item {
+    value: Int,
+}
+
+mod functions {
+    export struct Item {
+        value: fn() -> Int,
+    }
+}
+
+// The types that a generic is instantiated as aren't confused if they have the same name
+fn is_zero_item<T>(value: (T, Int)) -> Bool {
+    value.rest is 0
+}
+
+test fn types_with_the_same_name() -> Bool {
+    is_zero_item((functions::Item { value: fn() => 1 }, 0)) && is_zero_item((Item { value: 1 }, 0))
+}
+
+test fn values_that_are_not_functions() -> Int {
+    first_present([nil, 4], 5) + unwrap_or(nil, 6) + grow(2, 7)
+}
+
+// The other generic is a pair, so the guard never gets to the function
+fn weight<K, V>(entry: (K, V)) -> Int {
+    if entry is (nil, Int) {
+        entry.rest
+    } else {
+        100
+    }
+}
+
+test fn ruled_out_by_another_generic() {
+    assert weight((nil, 5)) + weight(((1, 2), fn(x: Int) => x)) == 105;
+}
+
+fn is_message<T>(message: T) -> Bool {
+    message is (nil, 3)
+}
+
+fn handle<K, V>(kind: K, value: V) -> Bool {
+    is_message((kind, value))
+}
+
+test fn ruled_out_through_another_function() {
+    assert !handle((1, 2), fn(x: Int) => x);
+    assert handle(nil, 3);
+}
+
+// The other generic gets larger with each call, and following it stops before the function is found
+fn deep<K, V>(count: Int, key: K, value: V) -> Int {
+    if (key, value) is ((nil, Any), Int) {
+        1
+    } else if count > 0 {
+        deep(count - 1, (key, key), value)
+    } else {
+        2
+    }
+}
+
+test fn ruled_out_by_a_type_that_grows() {
+    assert deep(2, ((1, 2), (3, 4)), fn() => 1) == 2;
+}
+
+fn call_on_own<T>(check: (fn(value: T) -> Bool, T)) -> Bool {
+    check.first(check.rest)
+}
+
+fn weigh_with<U>(value: U) -> Bool {
+    call_on_own((fn(kind) => weight((kind, value)) == 100, (1, 2)))
+}
+
+test fn ruled_out_by_the_parameter_of_a_lambda() {
+    assert weigh_with(fn() => 1);
+}
+
+fn weigh_explicitly<K, V>(kind: K, value: V) -> Int {
+    weight::<K, _>((kind, value))
+}
+
+test fn ruled_out_with_omitted_generics() {
+    let unary = fn(x: Int) => x;
+    let weigh = weight::<(Int, Int), _>;
+    assert weight::<(Int, Int), _>(((1, 2), unary)) == 100;
+    assert weigh(((1, 2), unary)) == 100;
+    assert weigh_explicitly((1, 2), unary) == 100;
+    assert weigh_explicitly::<_, fn(x: Int) -> Int>((1, 2), unary) == 100;
+}
+
+// Which call `kind` is the parameter of isn't known, so the guard isn't checked for either of them
+fn weigh_nested<U>(value: U) -> Bool {
+    call_on_own((
+        fn(kind) => call_on_own((fn(_value: Int) => weight((kind, value)) == 100, 5)),
+        (1, 2),
+    ))
+}
+
+test fn not_known_in_nested_lambdas() {
+    assert weigh_nested(fn() => 1);
+}
+
+// A lambda's guard can use the generics of the function that it's in, as well as its own
+fn weigh_captured<U, W>(kind: U, value: W) -> Bool {
+    let is_light = fn<T>(value: T) => (kind, value) is (nil, Int);
+    call_on_own((fn(value) => weight((kind, value)) == 100, value))
+        && call_on_own((fn(value) => !((kind, value) is (nil, Int)), value))
+        && !is_light(value)
+}
+
+fn weigh_with_own<U>(value: U) -> Bool {
+    let is_light = fn<T>(kind: T) => (kind, value) is (nil, Int);
+    is_light((1, 2))
+}
+
+test fn ruled_out_by_a_captured_generic() {
+    assert weigh_captured((1, 2), fn() => 1);
+    assert !weigh_with_own(fn() => 1);
+}
+
+// `x` could have the type of this call's `B` or of the one it's passed to, so the guard isn't checked
+fn swap_each<A, B, C>(count: Int, a: A, c: C, own: (fn(value: B) -> Bool, B)) -> Bool {
+    if count > 0 {
+        swap_each(count - 1, c, a, (fn(x) => (a, x) is ((nil, Any), (Any, Int)), a))
+    } else {
+        own.first(own.rest)
+    }
+}
+
+test fn ruled_out_in_a_recursive_call() {
+    assert !swap_each(1, ((1, 2), fn() => 1), (nil, 5), (fn(_value) => true, 1));
+    assert swap_each(2, ((1, 2), fn() => 1), (nil, 5), (fn(_value) => true, 1));
+}
+
+fn call_with_nil(check: fn<T>(value: T) -> Bool) -> Bool {
+    check(nil)
+}
+
+fn weigh_in_nested_lambdas<U, W>(kind: U, value: W) -> Bool {
+    call_with_nil(
+        fn<X>(x: X) => {
+            let is_light = fn<T>(value: T) => (x, (kind, value)) is (nil, (nil, Int));
+            is_light(value)
+        },
+    )
+}
+
+test fn ruled_out_in_nested_lambdas() {
+    assert !weigh_in_nested_lambdas((1, 2), fn() => 1);
+}
+
+test fn ruled_out_by_the_parameter_of_an_outer_lambda() {
+    let unary = fn(x: Int) => x;
+    assert call_on_own((fn(kind) => weight((kind, unary)) == 100, (1, 2)));
+}
+
+// What the arms before a guard leave depends on what the generics are
+fn describe<K, V>(entry: (K, V)) -> Int {
+    match entry {
+        (nil, Any) => 1,
+        (Any, Int) => 2,
+        _ => 3,
+    }
+}
+
+fn describe_any<T>(value: T) -> Int {
+    if value is (Any, Any) {
+        1
+    } else if value is (3, 4) {
+        2
+    } else {
+        3
+    }
+}
+
+fn describe_early<K, V>(entry: (K, V)) -> Int {
+    if entry is (nil, Any) {
+        return 1;
+    }
+    if entry is (1, Any) {
+        return 2;
+    }
+    if entry is (Any, Int) {
+        return 3;
+    }
+    4
+}
+
+fn describe_in_match<K, V>(entry: (K, V)) -> Int {
+    if entry is (nil, Any) {
+        return 1;
+    }
+    match entry {
+        (1, Any) => 2,
+        _ => match entry {
+            (Any, Int) => 3,
+            _ => 4,
+        }
+    }
+}
+
+test fn ruled_out_by_the_guards_before() {
+    assert describe((nil, fn() => 1)) == 1;
+    assert describe_any((3, fn() => 1)) == 1;
+    assert describe_early((nil, fn() => 1)) == 1;
+    let kind: nil | 1 = 1;
+    assert describe_early((kind, fn() => 1)) == 2;
+    assert describe_in_match((nil, fn() => 1)) == 1;
+    assert describe_in_match((kind, fn() => 1)) == 2;
+}
+
+fn describe_either<K, V>(entry: (K, V)) -> Int {
+    if entry is (nil, Any) || entry is (1, Any) {
+        1
+    } else if entry is (Any, Int) {
+        2
+    } else {
+        3
+    }
+}
+
+fn is_heavy<K, V>(entry: (K, V)) -> Bool {
+    !(entry is (nil, Any)) && !(entry is (1, Any)) && entry is (Any, Int)
+}
+
+// Both sides of `|` and `&` are always checked, so they start from the same type
+fn describe_either_side<K, V>(entry: (K, V)) -> Int {
+    if (entry is (nil, Any)) | (entry is (1, Any)) {
+        return 1;
+    }
+    if entry is (Any, Int) {
+        2
+    } else {
+        3
+    }
+}
+
+fn describe_neither_side<K, V>(entry: (K, V)) -> Int {
+    if !(entry is (nil, Any)) & !(entry is (1, Any)) {
+        if entry is (Any, Int) {
+            2
+        } else {
+            3
+        }
+    } else {
+        1
+    }
+}
+
+test fn ruled_out_by_guards_in_a_condition() {
+    let kind: nil | 1 = 1;
+    assert describe_either((kind, fn() => 1)) == 1;
+    assert !is_heavy((kind, fn() => 1));
+    assert describe_either_side((kind, fn() => 1)) == 1;
+    assert describe_neither_side((kind, fn() => 1)) == 1;
+}

@@ -21,6 +21,23 @@ pub fn may_contain_function(arena: &mut Arena<Type>, id: TypeId) -> bool {
 /// Whether the type of any part of a value of the type, that isn't made of other types itself, is
 /// one that's looked for.
 fn contains_leaf(arena: &mut Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) -> bool) -> bool {
+    walk_value_leaves(arena, id, |_, ty| {
+        if is_leaf(ty) {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    })
+    .is_break()
+}
+
+/// Calls `visit` once on the type of each part of a value of the type that isn't made of other types
+/// itself, until it breaks. The parameters and return type of a function aren't parts of it.
+pub(crate) fn walk_value_leaves(
+    arena: &mut Arena<Type>,
+    id: TypeId,
+    mut visit: impl FnMut(TypeId, &Type) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     let mut stack = vec![substitute(arena, id)];
     let mut visited = FxHashSet::default();
 
@@ -30,15 +47,14 @@ fn contains_leaf(arena: &mut Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) ->
         }
 
         match &arena[id] {
-            ty if is_leaf(ty) => return true,
-            Type::Function(_)
+            ty @ (Type::Function(_)
             | Type::Any
             | Type::Generic(_)
             | Type::Unresolved
             | Type::Never
-            | Type::Atom(_) => {}
-            Type::Pair(pair) => stack.extend([pair.first, pair.rest]),
-            Type::Union(union) => stack.extend(&union.types),
+            | Type::Atom(_)) => visit(id, ty)?,
+            Type::Pair(pair) => stack.extend([pair.rest, pair.first]),
+            Type::Union(union) => stack.extend(union.types.iter().rev()),
             Type::Struct(ty) => stack.push(ty.inner),
             Type::Alias(alias) => stack.push(alias.inner),
             &Type::Ref(inner) => stack.push(inner),
@@ -46,7 +62,7 @@ fn contains_leaf(arena: &mut Arena<Type>, id: TypeId, is_leaf: impl Fn(&Type) ->
         }
     }
 
-    false
+    ControlFlow::Continue(())
 }
 
 /// Whether there's a part of a value of the type that the type doesn't say anything about, since

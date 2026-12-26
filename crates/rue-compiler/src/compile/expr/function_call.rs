@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use log::debug;
+use rowan::TextRange;
 use rue_ast::{AstExpr, AstFunctionCallExpr, AstLambdaExpr, AstNode};
 use rue_diagnostic::{DiagnosticKind, Note, SpreadTarget};
 use rue_hir::{FunctionCall, Hir, Symbol, Value};
 use rue_types::{
-    FunctionType, Type, TypeId, Union, contained_generics, contains_generic,
+    FunctionType, Type, TypeId, Union, contained_generics, contains_generic, resolve_refs,
     substitute_with_mappings,
 };
 
@@ -14,7 +15,7 @@ use super::call_inference::{ArgumentCheck, InferredCall, infer_call};
 use super::lambda::{expected_parameter_count, has_rest_parameter, parameter_count_site};
 use crate::{
     Compiler, CompletionContext, SyntaxCall, SyntaxItemKind, compile_expr, compile_path_value,
-    names_type, occurs_contravariantly,
+    generic_guards::Instantiation, names_type, occurs_contravariantly,
 };
 
 pub fn compile_function_call_expr(
@@ -257,6 +258,59 @@ pub fn compile_function_call_expr(
         if let Some(expected_type) = expected_type {
             generalized = generalize(ctx, function, expected_type, &mut mappings);
         }
+
+        // The generics as they're declared, which the renamed ones are in the function that's called,
+        // and the ones left out of its generic arguments
+        let mut instantiated = mappings.clone();
+        instantiated.extend(
+            renamed
+                .iter()
+                .filter_map(|(copy, &generic)| Some((generic, *mappings.get(copy)?))),
+        );
+
+        let callee_type = resolve_refs(ctx.types_mut(), expr.ty);
+
+        if let Some(reference) = ctx.generic_guards().partial_reference(callee_type) {
+            instantiated.extend(&reference.given);
+            instantiated.extend(
+                std::iter::zip(&reference.omitted, &function.generics)
+                    .filter_map(|(&omitted, generic)| Some((omitted, *mappings.get(generic)?))),
+            );
+        }
+
+        let mut changed = Vec::new();
+
+        for (copy, &generic) in &renamed {
+            if let Some(&ty) = mappings.get(copy)
+                && resolve_refs(ctx.types_mut(), ty) != generic
+            {
+                changed.push(generic);
+            }
+        }
+
+        let lambdas = if changed.is_empty() {
+            Vec::new()
+        } else {
+            args.iter()
+                .flat_map(|arg| arg.syntax().descendants())
+                .filter_map(AstLambdaExpr::cast)
+                .map(|lambda| ctx.srcloc(lambda.syntax()).span)
+                .collect()
+        };
+
+        let args_range = args
+            .iter()
+            .map(|arg| arg.syntax().text_range())
+            .reduce(TextRange::cover);
+
+        ctx.instantiate_generics(Instantiation {
+            srcloc: ctx.srcloc(call.syntax()),
+            generics: instantiated,
+            args: args_range.map(|range| ctx.srcloc(&range).span),
+            inferred: function.generics.clone(),
+            changed,
+            lambdas,
+        });
 
         // Inference only proposes types for the generics, so each argument must be checked
         // against the fully substituted parameter type. This catches arguments that constrain

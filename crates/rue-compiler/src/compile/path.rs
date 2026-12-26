@@ -11,6 +11,7 @@ use rue_types::{Apply, FunctionType, Type, TypeId};
 use crate::{
     Compiler, CompletionContext, GetTextRange, SyntaxItemKind, compile_function_generic_arguments,
     compile_generic_arguments,
+    generic_guards::{Instantiation, PartialReference},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,6 +480,7 @@ where
                         }
 
                         let mut map = HashMap::new();
+                        let mut omitted = Vec::new();
 
                         // A `_` leaves its generic to be inferred, and a generic with no argument
                         // at all is unresolved, since the mismatch was already reported
@@ -487,7 +489,7 @@ where
                                 Some(Some(arg)) => {
                                     map.insert(var, *arg);
                                 }
-                                Some(None) => {}
+                                Some(None) => omitted.push(var),
                                 None => {
                                     map.insert(var, ctx.unresolved().ty);
                                 }
@@ -510,7 +512,17 @@ where
                             _ => ty,
                         };
 
-                        override_type = Some(ctx.alloc_type(Type::Apply(Apply::new(ty, map))));
+                        let ty = ctx.alloc_type(Type::Apply(Apply::new(ty, map.clone())));
+
+                        if omitted.is_empty() {
+                            let srcloc = ctx.srcloc(&name);
+                            ctx.instantiate_generics(Instantiation::reference(srcloc, map));
+                        } else {
+                            let given = map;
+                            ctx.add_partial_reference(ty, PartialReference { given, omitted });
+                        }
+
+                        override_type = Some(ty);
                     } else {
                         ctx.diagnostic(&name, DiagnosticKind::GenericArgumentsOnSymbolReference);
                         return PathResult::Unresolved;

@@ -22,7 +22,7 @@ std::thread_local! {
 
 /// Records a step. Called once per call of each recursive operation.
 #[inline]
-pub(crate) fn step() {
+pub fn step() {
     #[cfg(feature = "step-counter")]
     {
         let steps = STEPS.with(|steps| {

@@ -29,11 +29,19 @@ use rue_lint::{
 use rue_lir::ClvmTarget;
 use rue_options::CompilerOptions;
 use rue_parser::{SyntaxElement, SyntaxKind, SyntaxNode, SyntaxToken};
-use rue_types::{CallSolver, Check, CheckError, Comparison, Inference, TooComplex, Type, TypeId};
+use rue_types::{
+    CallSolver, Check, CheckError, Comparison, Inference, TooComplex, Type, TypeId,
+    function_values, step,
+};
 
 use crate::{
     DeferredLambda, ElementLambda, FileTree, LambdaParameter, LiteralValue, SyntaxItem,
-    SyntaxItemKind, SyntaxMap, narrowed_with_references,
+    SyntaxItemKind, SyntaxMap,
+    generic_guards::{
+        GenericGuard, GenericGuards, GenericGuardsCheckpoint, Instantiation, PartialReference,
+        Remaining,
+    },
+    narrowed_with_references,
 };
 
 /// How the type expected of the expression being compiled is used, which the expressions it's
@@ -60,6 +68,7 @@ pub(crate) struct Checkpoint {
     lint_sites: LintSitesCheckpoint,
     named_types: usize,
     unchecked_type_items: usize,
+    generic_guards: GenericGuardsCheckpoint,
     unnarrowed_branches: Vec<UnnarrowedBranch>,
     pending_defaults: usize,
     scope_stack: Vec<(TextSize, ScopeId)>,
@@ -152,6 +161,7 @@ pub struct Compiler {
     /// The type items compiled since their contractiveness was last rechecked, which happens once
     /// every type item in a tree has been compiled (see `recheck_contractive_types`).
     unchecked_type_items: Vec<TypeId>,
+    generic_guards: GenericGuards,
     /// The branches of `inline if` and `inline match` expressions whose value isn't assignable to
     /// the type expected of them, because they use a value that the branch's condition would have
     /// narrowed if it weren't inline (see [`Compiler::note_unnarrowed_branch`]).
@@ -420,6 +430,7 @@ impl Compiler {
             overridden_symbols: HashSet::new(),
             narrowed_references: HashMap::new(),
             unchecked_type_items: Vec::new(),
+            generic_guards: GenericGuards::default(),
             unnarrowed_branches: Vec::new(),
             cancel: None,
             cancelled: false,
@@ -588,6 +599,7 @@ impl Compiler {
             lint_sites,
             named_types,
             unchecked_type_items,
+            generic_guards,
             pending_defaults,
             uninferred_parameters,
             undo,
@@ -638,6 +650,7 @@ impl Compiler {
             lint_sites: lint_sites.checkpoint(),
             named_types: named_types.len(),
             unchecked_type_items: unchecked_type_items.len(),
+            generic_guards: generic_guards.checkpoint(),
             unnarrowed_branches: unnarrowed_branches.clone(),
             pending_defaults: pending_defaults.len(),
             scope_stack: scope_stack.clone(),
@@ -687,6 +700,7 @@ impl Compiler {
         self.named_types.truncate(checkpoint.named_types);
         self.unchecked_type_items
             .truncate(checkpoint.unchecked_type_items);
+        self.generic_guards.restore(checkpoint.generic_guards);
         self.unnarrowed_branches
             .clone_from(&checkpoint.unnarrowed_branches);
         self.pending_defaults.truncate(checkpoint.pending_defaults);
@@ -1041,6 +1055,30 @@ impl Compiler {
     ) -> &mut Diagnostic {
         let srcloc = self.srcloc(node);
         self.diagnostic_at(srcloc, kind)
+    }
+
+    pub(crate) fn generic_guards(&self) -> &GenericGuards {
+        &self.generic_guards
+    }
+
+    /// Records what the generics of a function are where it's called or referenced (see
+    /// [`check_generic_guards`](crate::generic_guards::check_generic_guards)).
+    pub(crate) fn instantiate_generics(&mut self, instantiation: Instantiation) {
+        if !instantiation.generics.is_empty() {
+            self.generic_guards.push_instantiation(instantiation);
+        }
+    }
+
+    /// Records the generic arguments of a function that's referenced with some of them left out,
+    /// which has the type.
+    pub(crate) fn add_partial_reference(&mut self, ty: TypeId, reference: PartialReference) {
+        self.generic_guards.add_partial_reference(ty, reference);
+    }
+
+    /// Records the generics that a lambda has of its own.
+    pub(crate) fn add_lambda_generics(&mut self, node: &impl GetTextRange, generics: &[TypeId]) {
+        let srcloc = self.srcloc(node);
+        self.generic_guards.add_lambda_generics(generics, &srcloc);
     }
 
     pub(crate) fn push_unchecked_type_item(&mut self, ty: TypeId) {
@@ -1564,7 +1602,13 @@ impl Compiler {
             let mut raw = original;
 
             for (path, replacement) in paths {
-                ty = replace_type(&mut self.db, &builtins, ty, replacement, &path);
+                let narrowed = replace_type(&mut self.db, &builtins, ty, replacement, &path);
+
+                ty = if path.is_empty() {
+                    self.keep_remaining(ty, replacement, narrowed)
+                } else {
+                    narrowed
+                };
 
                 if has_raw {
                     raw = replace_type(&mut self.db, &builtins, raw, replacement, &path);
@@ -1605,7 +1649,54 @@ impl Compiler {
 
     pub fn merge_mappings(&mut self, a: &Mappings, b: &Mappings) -> Mappings {
         let builtins = self.builtins.types;
-        merge_mappings(&mut self.db, &builtins, a, b)
+        let mut merged = merge_mappings(&mut self.db, &builtins, a, b);
+
+        for (symbol, paths) in &mut merged {
+            for (path, ty) in paths {
+                let get = |mappings: &Mappings| mappings.get(symbol)?.get(path).copied();
+
+                if let (Some(a), Some(b)) = (get(a), get(b)) {
+                    *ty = self.keep_remaining(a, b, *ty);
+                }
+            }
+        }
+
+        merged
+    }
+
+    /// The type that a value has once a condition narrows it to `first` and then another one to
+    /// `second`, which is `narrowed`. If guards on a generic have to fail for that, it's also known
+    /// to be what they leave (see [`Self::subtract_type`]).
+    fn keep_remaining(&mut self, first: TypeId, second: TypeId, narrowed: TypeId) -> TypeId {
+        // The second one is usually worked out from the first one, so it has everything that was
+        // subtracted before it, but the operands of `|` are both worked out from the same type
+        let Some(subtracted) = self.generic_guards.subtracted_since(first, second) else {
+            return self.with_remaining_of(second, narrowed);
+        };
+
+        let mut left = self.with_remaining_of(first, narrowed);
+
+        for to in subtracted {
+            step();
+            let ty = self.alloc_type(Type::Ref(narrowed));
+            self.generic_guards
+                .add_remaining(ty, Remaining { from: left, to });
+            left = ty;
+        }
+
+        left
+    }
+
+    /// The same type, but known to be what's left of another one if the other type is (see
+    /// [`Self::subtract_type`]).
+    pub(crate) fn with_remaining_of(&mut self, remaining: TypeId, ty: TypeId) -> TypeId {
+        let Some(remaining) = self.generic_guards.remaining(remaining) else {
+            return ty;
+        };
+
+        let ty = self.alloc_type(Type::Ref(ty));
+        self.generic_guards.add_remaining(ty, remaining);
+        ty
     }
 
     /// Enters a context where `return` statements exit to the given target. If the target
@@ -1928,6 +2019,7 @@ impl Compiler {
     /// arm at the given location fails. A struct with too many combinations of its fields left to
     /// narrow it by is merged instead, which is recorded for the `imprecise_narrowing` lint.
     pub fn subtract_type(&mut self, srcloc: &SrcLoc, from: TypeId, to: TypeId) -> TypeId {
+        let first_new = self.db.types().len();
         let subtracted =
             rue_types::subtract_detailed(self.db.types_mut(), &self.builtins.types, from, to);
 
@@ -1942,7 +2034,24 @@ impl Compiler {
                 });
         }
 
-        subtracted.type_id
+        if function_values(self.db.types_mut(), from)
+            .generics
+            .is_empty()
+        {
+            return subtracted.type_id;
+        }
+
+        // What's left can depend on what the generics are, so it's worked out again once they're
+        // known. That goes by the type, so it has to be a new one.
+        let remaining = if subtracted.type_id.index() < first_new {
+            self.alloc_type(Type::Ref(subtracted.type_id))
+        } else {
+            subtracted.type_id
+        };
+
+        self.generic_guards
+            .add_remaining(remaining, Remaining { from, to });
+        remaining
     }
 
     /// The check that a value of type `from` needs at runtime to tell whether it's a `to`, or
@@ -1955,7 +2064,19 @@ impl Compiler {
         to: TypeId,
     ) -> Option<Check> {
         let error = match rue_types::check(self.db.types_mut(), &self.builtins.types, from, to) {
-            Ok(check) => return Some(check),
+            Ok(check) => {
+                if check != Check::None
+                    && !function_values(self.db.types_mut(), from)
+                        .generics
+                        .is_empty()
+                {
+                    let srcloc = self.srcloc(node);
+                    self.generic_guards
+                        .push_guard(GenericGuard { srcloc, from, to });
+                }
+
+                return Some(check);
+            }
             Err(CheckError::DepthExceeded) => DiagnosticKind::TypeCheckDepthExceeded,
             Err(CheckError::TooLarge) => DiagnosticKind::TypeCheckTooLarge,
             Err(CheckError::RecursiveType) => DiagnosticKind::RecursiveTypeCheck,

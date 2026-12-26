@@ -64,8 +64,8 @@ pub fn compile_match_expr(
 
     // The values that the arms so far haven't handled, which is what subtracting each pattern from
     // the value's type leaves, like the `else` branch of an `is` guard
-    let mut remaining = rue_types::substitute(ctx.types_mut(), scrutinee.ty);
-    let substituted = remaining;
+    let substituted = rue_types::substitute(ctx.types_mut(), scrutinee.ty);
+    let mut remaining = ctx.with_remaining_of(scrutinee.ty, substituted);
     let mut remaining_members = members(ctx, remaining);
     let mut catch_all = None;
     let mut branches = Vec::new();
