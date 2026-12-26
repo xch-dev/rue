@@ -351,8 +351,34 @@ fn is_heavy<K, V>(entry: (K, V)) -> Bool {
     !(entry is (nil, Any)) && !(entry is (1, Any)) && entry is (Any, Int)
 }
 
+// Both sides of `|` and `&` are always checked, so they start from the same type
+fn describe_either_side<K, V>(entry: (K, V)) -> Int {
+    if (entry is (nil, Any)) | (entry is (1, Any)) {
+        return 1;
+    }
+    if entry is (Any, Int) {
+        2
+    } else {
+        3
+    }
+}
+
+fn describe_neither_side<K, V>(entry: (K, V)) -> Int {
+    if !(entry is (nil, Any)) & !(entry is (1, Any)) {
+        if entry is (Any, Int) {
+            2
+        } else {
+            3
+        }
+    } else {
+        1
+    }
+}
+
 test fn ruled_out_by_guards_in_a_condition() {
     let kind: nil | 1 = 1;
     assert describe_either((kind, fn() => 1)) == 1;
     assert !is_heavy((kind, fn() => 1));
+    assert describe_either_side((kind, fn() => 1)) == 1;
+    assert describe_neither_side((kind, fn() => 1)) == 1;
 }
