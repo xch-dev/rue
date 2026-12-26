@@ -362,7 +362,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
             uses.guards.entry(generic).or_default().insert(index);
         }
 
-        uses.add_lambda_calls(&call_uses, &call_dependencies, &calls_by_generic, generics);
+        uses.add_lambda_calls(&call_uses, &call_dependencies, &calls_by_generic, &generics);
     }
 
     for (index, generics) in call_dependencies.iter().enumerate() {
@@ -370,12 +370,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
             uses.calls.entry(generic).or_default().insert(index);
         }
 
-        uses.add_lambda_calls(
-            &call_uses,
-            &call_dependencies,
-            &calls_by_generic,
-            generics.clone(),
-        );
+        uses.add_lambda_calls(&call_uses, &call_dependencies, &calls_by_generic, generics);
     }
 
     let mut checker = Checker {
@@ -445,7 +440,7 @@ impl Uses {
         calls: &[CallUse<'_>],
         call_dependencies: &[IndexSet<BoundGeneric>],
         calls_by_generic: &HashMap<TypeId, Vec<(usize, bool)>>,
-        generics: IndexSet<BoundGeneric>,
+        generics: &IndexSet<BoundGeneric>,
     ) {
         let mut reached = generics.clone();
         let mut next = 0;
@@ -468,7 +463,7 @@ impl Uses {
 
                 reached.extend(&call_dependencies[call]);
 
-                for &other in &generics {
+                for &other in generics {
                     if find_type(types, other.0, |&(generic, ..)| generic).is_none() {
                         self.calls.entry(other).or_default().insert(call);
                     }
