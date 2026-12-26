@@ -4451,6 +4451,157 @@ mod subtraction {
     }
 
     #[test]
+    fn types_that_are_recursive_through_each_other_end() {
+        let mut db = Db::new();
+        let (int, nil) = (db.builtins.int, db.builtins.nil);
+        let [one, two, _] = literals(&mut db);
+
+        // type P = 1 | (Q, Q) | (P, Q);
+        // type Q = nil | (Int, Q) | (Q, P);
+        let p = db.declare_alias("P", &[]);
+        let q = db.declare_alias("Q", &[]);
+        let (qq, pq) = (db.pair(q, q), db.pair(p, q));
+        let (iq, qp) = (db.pair(int, q), db.pair(q, p));
+        let p_inner = db.union(&[one, qq, pq]);
+        let q_inner = db.union(&[nil, iq, qp]);
+        db.define(p, p_inner);
+        db.define(q, q_inner);
+
+        // Each pair has a part that the target leaves unchanged, so none of them are split. The other
+        // part isn't subtracted from, since that would make new types that lead back to the same
+        // subtraction
+        let first = db.pair(one, two);
+        let pair = db.pair(first, p);
+        let left = subtract(&mut db.arena, &db.builtins, q, pair);
+        assert_eq!(db.cmp(q, left), Comparison::Assign);
+        assert_eq!(db.cmp(left, q), Comparison::Assign);
+
+        // The other variants are still removed
+        let target = db.union(&[nil, pair]);
+        let left = subtract(&mut db.arena, &db.builtins, q, target);
+        let pairs = db.union(&[iq, qp]);
+        assert_eq!(db.cmp(pairs, left), Comparison::Assign);
+        assert_eq!(db.cmp(left, pairs), Comparison::Assign);
+    }
+
+    #[test]
+    fn endless_subtractions_keep_pairs_whole() {
+        let mut db = Db::new();
+        let BuiltinTypes {
+            int,
+            nil,
+            permissive_any: any,
+            ..
+        } = db.builtins;
+        let [one, ..] = literals(&mut db);
+
+        // type P = nil | (1, Int) | (P, Q);
+        // type Q = 1 | (1, Any) | (Q, Int);
+        let p = db.declare_alias("P", &[]);
+        let q = db.declare_alias("Q", &[]);
+        let (one_int, pq) = (db.pair(one, int), db.pair(p, q));
+        let (one_any, qi) = (db.pair(one, any), db.pair(q, int));
+        let p_inner = db.union(&[nil, one_int, pq]);
+        let q_inner = db.union(&[one, one_any, qi]);
+        db.define(p, p_inner);
+        db.define(q, q_inner);
+
+        // Every split makes new types that lead back to the same subtraction, however many times
+        // it's done, so the pairs are kept whole
+        let pair = db.pair(p, p);
+        let left = subtract(&mut db.arena, &db.builtins, p, pair);
+        assert_eq!(db.cmp(p, left), Comparison::Assign);
+        assert_eq!(db.cmp(left, p), Comparison::Assign);
+
+        // The other variants are still removed
+        let target = db.union(&[nil, pair]);
+        let left = subtract(&mut db.arena, &db.builtins, p, target);
+        let pairs = db.union(&[one_int, pq]);
+        assert_eq!(db.cmp(pairs, left), Comparison::Assign);
+        assert_eq!(db.cmp(left, pairs), Comparison::Assign);
+    }
+
+    #[test]
+    fn long_types_are_split_by_a_recursive_target() {
+        let mut db = Db::new();
+        let (int, nil) = (db.builtins.int, db.builtins.nil);
+
+        // type Ints = nil | (Int, Ints);
+        let ints = db.declare_alias("Ints", &[]);
+        let rest = db.pair(int, ints);
+        let inner = db.union(&[nil, rest]);
+        db.define(ints, inner);
+
+        // type Row = (Int, (Int, .. (Int | (Int, Int), nil)));
+        // type Node = (Int, (Int, .. (Int | (Node, Int), nil)));
+        let int_pair = db.pair(int, int);
+        let node = db.declare_alias("Node", &[]);
+        let node_pair = db.pair(node, int);
+
+        let of = |db: &mut Db, last| {
+            let end = db.pair(last, nil);
+            (0..100).fold(end, |rest, _| db.pair(int, rest))
+        };
+        let last = db.union(&[int, int_pair]);
+        let row = of(&mut db, last);
+        let last = db.union(&[int, node_pair]);
+        let inner = of(&mut db, last);
+        db.define(node, inner);
+
+        // It's a list of integers unless the last value is the pair. Every level goes back to the
+        // same target, but from a part of the original type, so it ends or repeats on its own.
+        for (ty, pair) in [(row, int_pair), (node, node_pair)] {
+            let left = subtract(&mut db.arena, &db.builtins, ty, ints);
+            let expected = of(&mut db, pair);
+            assert_eq!(db.cmp(left, expected), Comparison::Assign);
+            assert_eq!(db.cmp(expected, left), Comparison::Assign);
+        }
+    }
+
+    #[test]
+    fn long_types_are_split_by_several_recursive_targets() {
+        let mut db = Db::new();
+        let (int, nil) = (db.builtins.int, db.builtins.nil);
+        let [one, ..] = literals(&mut db);
+
+        // type A = nil | (Int, A);
+        // type B = 1 | (Int, B);
+        let [a, b] = [nil, one].map(|end| {
+            let list = db.declare_alias("List", &[]);
+            let rest = db.pair(int, list);
+            let inner = db.union(&[end, rest]);
+            db.define(list, inner);
+            list
+        });
+        let target = db.union(&[a, b]);
+
+        let of = |db: &mut Db, depth, last| (0..depth).fold(last, |rest, _| db.pair(int, rest));
+
+        // type Node = (Int, (Int, .. nil | 1 | (Node, Int)));
+        let node = db.declare_alias("Node", &[]);
+        let node_pair = db.pair(node, int);
+        let last = db.union(&[nil, one, node_pair]);
+        let inner = of(&mut db, 24, last);
+        db.define(node, inner);
+
+        // type Row = (Int, (Int, .. nil | 1 | ((Int, Int), Int)));
+        let int_pair = db.pair(int, int);
+        let row_pair = db.pair(int_pair, int);
+        let last = db.union(&[nil, one, row_pair]);
+        let row = of(&mut db, 100, last);
+
+        // Subtracting the first list removes the first end, which makes each level a new type. The
+        // second one then goes through all of those, down to the other end. If the type is recursive,
+        // that's as deep as a check can go, and otherwise it can be any depth.
+        for (ty, depth, pair) in [(node, 24, node_pair), (row, 100, row_pair)] {
+            let left = subtract(&mut db.arena, &db.builtins, ty, target);
+            let expected = of(&mut db, depth, pair);
+            assert_eq!(db.cmp(left, expected), Comparison::Assign);
+            assert_eq!(db.cmp(expected, left), Comparison::Assign);
+        }
+    }
+
+    #[test]
     fn splits_any() {
         let mut db = Db::new();
         let BuiltinTypes {

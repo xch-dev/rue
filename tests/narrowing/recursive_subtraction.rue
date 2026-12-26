@@ -1,0 +1,182 @@
+// Splitting a type that's recursive through another one makes types that lead back to the same split,
+// so a pair is only split if both of its parts change
+
+#![allow(redundant_union_member, indistinguishable_union_member)]
+
+type P = Int | (P, Q) | (Q, P);
+
+type Q = nil | (1, P) | (Any, P);
+
+fn starts_with_one(value: P) -> Bool {
+    value is (1, Q)
+}
+
+test fn checks_the_first_value() {
+    assert starts_with_one((1, nil));
+    assert !starts_with_one((2, nil));
+    assert !starts_with_one(1);
+}
+
+// The atoms are still removed
+fn kind(value: P) -> Int {
+    match value {
+        Int | (1, Q) => 1,
+        (Any, Any) => 2,
+    }
+}
+
+test fn matches_every_value() {
+    assert kind(5) == 1;
+    assert kind((1, nil)) == 1;
+    assert kind((2, nil)) == 2;
+}
+
+// There are no values with a `Never` in them, so they're removed without splitting what's after it,
+// which would never end
+type R = nil | (1, Int) | (R, S);
+
+type S = 1 | (1, Any) | (S, Int);
+
+fn is_nil(value: nil | 1 | (Never, R)) -> Bool {
+    value is nil | (Int, (R, R))
+}
+
+test fn never_ends_after_a_never() {
+    assert is_nil(nil);
+    assert !is_nil(1);
+}
+
+// It doesn't stop the other pairs from being split either, however long it is
+type A = nil | (Int, A);
+
+type B = 1 | (Int, B);
+
+type Node = (
+    Int,
+    (
+        Int,
+        (
+            Int,
+            (
+                Int,
+                (
+                    Int,
+                    (
+                        Int,
+                        (
+                            Int,
+                            (
+                                Int,
+                                (
+                                    Int,
+                                    (
+                                        Int,
+                                        (
+                                            Int,
+                                            (
+                                                Int,
+                                                (
+                                                    Int,
+                                                    (
+                                                        Int,
+                                                        (
+                                                            Int,
+                                                            (
+                                                                Int,
+                                                                (
+                                                                    Int,
+                                                                    (
+                                                                        Int,
+                                                                        (
+                                                                            Int,
+                                                                            (
+                                                                                Int,
+                                                                                (
+                                                                                    Int,
+                                                                                    (
+                                                                                        Int,
+                                                                                        (
+                                                                                            Int,
+                                                                                            (
+                                                                                                Int,
+                                                                                                (
+                                                                                                    Int,
+                                                                                                    (
+                                                                                                        Int,
+                                                                                                        (
+                                                                                                            Int
+                                                                                                                | (
+                                                                                                                    Node,
+                                                                                                                    Int,
+                                                                                                                ),
+                                                                                                            nil
+                                                                                                                | 1,
+                                                                                                        ),
+                                                                                                    ),
+                                                                                                ),
+                                                                                            ),
+                                                                                        ),
+                                                                                    ),
+                                                                                ),
+                                                                            ),
+                                                                        ),
+                                                                    ),
+                                                                ),
+                                                            ),
+                                                        ),
+                                                    ),
+                                                ),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ),
+);
+
+fn first_value(value: (Never, Node) | (Int | (Int, Int), nil)) -> Int {
+    if value is (Int, A | B) {
+        value.first
+    } else {
+        first_of_pair(value)
+    }
+}
+
+fn first_of_pair(value: (Never, Node) | ((Int, Int), nil)) -> Int {
+    value.first.first
+}
+
+test fn splits_the_other_pairs() {
+    assert first_value((3, nil)) == 3;
+    assert first_value(((4, 5), nil)) == 4;
+}
+
+// Here the first value only loses a variant with a `Never` in it
+fn is_unit(value: nil | 1 | (Int | (Never, Int), R)) -> Bool {
+    value is nil | ((Int, Any), (R, R))
+}
+
+test fn never_ends_after_a_variant_with_a_never() {
+    assert is_unit(nil);
+    assert !is_unit((1, nil));
+}
+
+type Tagged<T> = Int | (T, nil | 1);
+
+fn untag(value: Tagged<Never>) -> Int {
+    if value is (Int, nil) | (Int, 1) | 5 {
+        1
+    } else {
+        value
+    }
+}
+
+test fn removes_pairs_without_values() {
+    assert untag(5) == 1;
+    assert untag(6) == 6;
+}
