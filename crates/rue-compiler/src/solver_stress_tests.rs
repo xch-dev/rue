@@ -363,3 +363,29 @@ fn recursive_generic_guards_are_limited_for_the_whole_program() {
     let steps = steps(&recursive_generic_guards(100));
     assert!(steps < 800_000, "took {steps} steps");
 }
+
+/// Functions that each call the next one from many places with the same generics.
+fn repeated_generic_calls(functions: usize, calls: usize) -> String {
+    let mut source = "fn call0<T>(value: T) -> Bool { value is (3, Any) }\n".to_string();
+
+    for i in 1..functions {
+        let calls = vec![format!("call{}(value)", i - 1); calls].join(" || ");
+        writeln!(source, "fn call{i}<T>(value: T) -> Bool {{ {calls} }}").unwrap();
+    }
+
+    let last = functions - 1;
+    let calls: Vec<_> = (0..calls)
+        .map(|i| format!("call{last}(({i}, fn() => {i}))"))
+        .collect();
+
+    writeln!(source, "fn main() -> Bool {{ {} }}", calls.join(" || ")).unwrap();
+    source
+}
+
+/// Each function used to be followed again for each call of it, so this took time that grew with
+/// the square of the calls in each function.
+#[test]
+fn repeated_generic_calls_are_followed_once() {
+    let steps = steps(&repeated_generic_calls(10, 60));
+    assert!(steps < 150_000, "took {steps} steps");
+}

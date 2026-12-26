@@ -281,3 +281,72 @@ test fn ruled_out_by_the_parameter_of_an_outer_lambda() {
     let unary = fn(x: Int) => x;
     assert call_on_own((fn(kind) => weight((kind, unary)) == 100, (1, 2)));
 }
+
+// What the arms before a guard leave depends on what the generics are
+fn describe<K, V>(entry: (K, V)) -> Int {
+    match entry {
+        (nil, Any) => 1,
+        (Any, Int) => 2,
+        _ => 3,
+    }
+}
+
+fn describe_any<T>(value: T) -> Int {
+    if value is (Any, Any) {
+        1
+    } else if value is (3, 4) {
+        2
+    } else {
+        3
+    }
+}
+
+fn describe_early<K, V>(entry: (K, V)) -> Int {
+    if entry is (nil, Any) {
+        return 1;
+    }
+    if entry is (1, Any) {
+        return 2;
+    }
+    if entry is (Any, Int) {
+        return 3;
+    }
+    4
+}
+
+fn describe_rest<K, V>(entry: (K, V)) -> Int {
+    if entry is (nil, Any) {
+        1
+    } else {
+        describe(entry)
+    }
+}
+
+test fn ruled_out_by_the_guards_before() {
+    assert describe((nil, fn() => 1)) == 1;
+    assert describe_any((3, fn() => 1)) == 1;
+    assert describe_early((nil, fn() => 1)) == 1;
+    let kind: nil | 1 = 1;
+    assert describe_early((kind, fn() => 1)) == 2;
+    assert describe_rest((nil, fn() => 1)) == 1;
+}
+
+fn describe_either<K, V>(entry: (K, V)) -> Int {
+    if entry is (nil, Any) || entry is (1, Any) {
+        1
+    } else if entry is (Any, Int) {
+        2
+    } else {
+        3
+    }
+}
+
+fn is_heavy<K, V>(entry: (K, V)) -> Bool {
+    !(entry is (nil, Any)) && !(entry is (1, Any)) && entry is (Any, Int)
+}
+
+test fn ruled_out_by_guards_in_a_condition() {
+    let kind: nil | 1 = 1;
+    assert describe_either((kind, fn() => 1)) == 1;
+    assert !is_heavy((kind, fn() => 1));
+}

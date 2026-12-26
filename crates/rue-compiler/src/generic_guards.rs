@@ -4,7 +4,7 @@ use std::ops::Range;
 use indexmap::{IndexMap, IndexSet};
 use rue_diagnostic::{DiagnosticKind, Note, SrcLoc};
 use rue_types::{
-    CheckError, Pair, Type, TypeId, function_values, resolve_refs, substitute_with_mappings,
+    CheckError, Pair, Type, TypeId, function_values, resolve_refs, step, substitute_with_mappings,
     unwrap_semantic,
 };
 
@@ -18,8 +18,8 @@ const MAX_NEW_TYPES: usize = 64;
 /// larger type each time has no end of them.
 const MAX_DEPTH: usize = 8;
 
-/// How many instantiations of the same call are followed from each one. A function that calls itself
-/// with its generics in another order can have as many as there are orders of them.
+/// How many instantiations of the same function are followed from each call. A function that calls
+/// itself with its generics in another order can have as many as there are orders of them.
 const MAX_INSTANTIATIONS: usize = 64;
 
 /// How many types can be made by all of this in the whole program. Every call can lead to as many
@@ -32,6 +32,14 @@ const MAX_TOTAL_TYPES: usize = 500_000;
 pub(crate) struct GenericGuard {
     pub srcloc: SrcLoc,
     pub from: TypeId,
+    pub to: TypeId,
+}
+
+/// What's left of a type with generics in it once a guard or `match` arm fails.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Remaining {
+    pub from: TypeId,
+    /// The type that was subtracted from it.
     pub to: TypeId,
 }
 
@@ -116,6 +124,8 @@ pub(crate) struct GenericGuards {
     partial_references: IndexMap<TypeId, PartialReference>,
     /// The generics that lambdas have of their own, and where each lambda is.
     lambda_generics: IndexMap<TypeId, SrcLoc>,
+    /// How each type that's left once a guard fails was worked out.
+    remaining: IndexMap<TypeId, Remaining>,
 }
 
 /// How much had been recorded (see [`GenericGuards::restore`]).
@@ -125,6 +135,7 @@ pub(crate) struct GenericGuardsCheckpoint {
     instantiations: usize,
     partial_references: usize,
     lambda_generics: usize,
+    remaining: usize,
 }
 
 impl GenericGuards {
@@ -134,6 +145,7 @@ impl GenericGuards {
             instantiations: self.instantiations.len(),
             partial_references: self.partial_references.len(),
             lambda_generics: self.lambda_generics.len(),
+            remaining: self.remaining.len(),
         }
     }
 
@@ -143,6 +155,7 @@ impl GenericGuards {
         self.partial_references
             .truncate(checkpoint.partial_references);
         self.lambda_generics.truncate(checkpoint.lambda_generics);
+        self.remaining.truncate(checkpoint.remaining);
     }
 
     pub fn push_guard(&mut self, guard: GenericGuard) {
@@ -160,6 +173,26 @@ impl GenericGuards {
     pub fn add_lambda_generics(&mut self, generics: &[TypeId], srcloc: &SrcLoc) {
         self.lambda_generics
             .extend(generics.iter().map(|&generic| (generic, srcloc.clone())));
+    }
+
+    pub fn add_remaining(&mut self, ty: TypeId, remaining: Remaining) {
+        self.remaining.insert(ty, remaining);
+    }
+
+    /// The types that were subtracted to get to one from the other, or from the type that it was at
+    /// first if that isn't on the way, in order.
+    pub fn subtracted(&self, base: TypeId, mut ty: TypeId) -> Vec<TypeId> {
+        let mut subtracted = Vec::new();
+
+        while ty != base
+            && let Some(remaining) = self.remaining.get(&ty)
+        {
+            subtracted.push(remaining.to);
+            ty = remaining.from;
+        }
+
+        subtracted.reverse();
+        subtracted
     }
 
     pub fn partial_reference(&self, ty: TypeId) -> Option<&PartialReference> {
@@ -221,7 +254,9 @@ type BoundTypes = Vec<(TypeId, Option<TypeId>)>;
 /// that lead to it. For a lambda, the generics of the code that it's in are included.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Instantiated {
-    call: usize,
+    /// The first generic that the function declares, which says which one it is. Calls of it that
+    /// make its generics the same lead to the same guards.
+    function: TypeId,
     types: Mappings,
 }
 
@@ -249,6 +284,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
         guards,
         instantiations,
         lambda_generics,
+        remaining,
         ..
     } = ctx.generic_guards().clone();
 
@@ -266,7 +302,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
         let mut types = Vec::new();
 
         for (&generic, &ty) in generics {
-            let inner = function_values(ctx.types_mut(), ty).generics;
+            let inner = generics_of(ctx, &remaining, ty);
             types.push((generic, ty, inner));
 
             let ty = unwrap_semantic(ctx.types_mut(), ty, true);
@@ -311,7 +347,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
     let mut guard_uses = Vec::new();
 
     for guard in &guards {
-        let generics = function_values(ctx.types_mut(), guard.from).generics;
+        let generics = generics_of(ctx, &remaining, guard.from);
 
         guard_uses.push(GuardUse {
             guard,
@@ -386,6 +422,7 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
         has_function: HashMap::new(),
         substituted: HashMap::new(),
         checked: HashMap::new(),
+        remaining,
         max_types: ctx.types_mut().len() + MAX_TOTAL_TYPES,
     };
 
@@ -396,6 +433,20 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
 
         checker.check_call(ctx, call);
     }
+}
+
+/// The generics that a type depends on, which includes any that were removed by the guards that it's
+/// left from.
+fn generics_of(
+    ctx: &mut Compiler,
+    remaining: &IndexMap<TypeId, Remaining>,
+    mut ty: TypeId,
+) -> Vec<TypeId> {
+    while let Some(&Remaining { from, .. }) = remaining.get(&ty) {
+        ty = from;
+    }
+
+    function_values(ctx.types_mut(), ty).generics
 }
 
 /// All of the generics that something depends on, which includes the ones in the types that the
@@ -489,6 +540,8 @@ struct Checker<'a> {
     substituted: HashMap<(TypeId, Mappings), TypeId>,
     /// The guards that have been checked, and the types they're between if they check a function.
     checked: HashMap<(usize, Mappings), Option<(TypeId, TypeId)>>,
+    /// How each type that's left once a guard fails was worked out.
+    remaining: IndexMap<TypeId, Remaining>,
     /// How many types there can be before nothing else is followed or checked.
     max_types: usize,
 }
@@ -529,11 +582,15 @@ impl Checker<'_> {
         // The code in the arguments of the call is in the same function as the call
         let in_arguments = functions.iter().map(|&generic| (generic, Some(call)));
         let mut queue = VecDeque::from([(Mappings::new(), in_arguments.collect::<Vec<_>>(), 0)]);
-        queue.push_back((start.types.clone(), self.used_generics(ctx, &start), 0));
+        queue.push_back((
+            start.types.clone(),
+            self.used_generics(ctx, call, &start),
+            0,
+        ));
 
         let mut visited = HashSet::from([start]);
         let mut new_types = HashSet::new();
-        let mut instantiations: HashMap<usize, usize> = HashMap::new();
+        let mut instantiations: HashMap<TypeId, usize> = HashMap::new();
         let mut checked = None;
         let mut guards: IndexMap<_, SrcLoc> = IndexMap::new();
 
@@ -564,14 +621,14 @@ impl Checker<'_> {
                     continue;
                 };
 
-                let count = instantiations.entry(index).or_default();
+                let count = instantiations.entry(next.function).or_default();
 
                 if *count < MAX_INSTANTIATIONS
                     && ctx.types_mut().len() < self.max_types
                     && !visited.contains(&next)
                 {
                     *count += 1;
-                    let generics = self.used_generics(ctx, &next);
+                    let generics = self.used_generics(ctx, index, &next);
                     let depth = depth + usize::from(!types.is_empty());
                     queue.push_back((next.types.clone(), generics, depth));
                     new_types.extend(types);
@@ -608,9 +665,10 @@ impl Checker<'_> {
     fn used_generics(
         &mut self,
         ctx: &mut Compiler,
+        call: usize,
         instantiated: &Instantiated,
     ) -> Vec<BoundGeneric> {
-        let call = &self.calls[instantiated.call];
+        let call = &self.calls[call];
 
         let generics = if call.is_lambda {
             call.types.iter().map(|&(generic, ..)| generic).collect()
@@ -652,7 +710,7 @@ impl Checker<'_> {
             return None;
         }
 
-        let from = self.substitute(ctx, from, &key.1);
+        let from = self.remaining(ctx, from, &key.1);
         let to = self.substitute(ctx, to, &key.1);
         let builtins = ctx.builtins().types;
 
@@ -666,6 +724,38 @@ impl Checker<'_> {
         checked
     }
 
+    /// What's left of a type once the guards before it have failed, with what its generics are.
+    ///
+    /// That's worked out again rather than substituted, since a guard that only covers some of the
+    /// values while the generics aren't known can cover all of them once they are, and then the
+    /// ones after it never check anything.
+    fn remaining(&mut self, ctx: &mut Compiler, ty: TypeId, mappings: &Mappings) -> TypeId {
+        if mappings.is_empty() {
+            return ty;
+        }
+
+        let mut steps = Vec::new();
+        let mut from = ty;
+
+        while let Some(&remaining) = self.remaining.get(&from)
+            && !self.substituted.contains_key(&(from, mappings.clone()))
+        {
+            steps.push((from, remaining.to));
+            from = remaining.from;
+        }
+
+        let mut left = self.substitute(ctx, from, mappings);
+
+        for (ty, to) in steps.into_iter().rev() {
+            let to = self.substitute(ctx, to, mappings);
+            let builtins = ctx.builtins().types;
+            left = rue_types::subtract(ctx.types_mut(), &builtins, left, to);
+            self.substituted.insert((ty, mappings.clone()), left);
+        }
+
+        left
+    }
+
     /// What another call makes its generics in the code, and which of the types are new rather than
     /// passed on as they are. If new types aren't allowed, a call that needs one isn't followed.
     fn follow(
@@ -675,6 +765,8 @@ impl Checker<'_> {
         code: Code<'_>,
         allow_new_types: bool,
     ) -> Option<(Instantiated, Vec<TypeId>)> {
+        step();
+
         let next = &self.calls[index];
         let is_lambda = next.is_lambda;
         let types = next.types.clone();
@@ -692,15 +784,17 @@ impl Checker<'_> {
             // A generic that's passed on as it is stays the same type, so that calls which only do
             // that are followed once
             let own = resolve_refs(ctx.types_mut(), ty);
+            let is_remaining = self.remaining.contains_key(&ty);
 
             let ty = if mappings.is_empty() {
                 ty
             } else if let &[(inner, ty)] = mappings.as_slice()
                 && inner == own
+                && !is_remaining
             {
                 ty
             } else if allow_new_types {
-                let ty = self.substitute(ctx, ty, &mappings);
+                let ty = self.remaining(ctx, ty, &mappings);
                 new_types.push(ty);
                 ty
             } else {
@@ -709,6 +803,8 @@ impl Checker<'_> {
 
             next_types.push((generic, ty));
         }
+
+        let function = next_types.first()?.0;
 
         if is_lambda {
             let outer = code.types.iter().filter(|&&(generic, _)| {
@@ -720,7 +816,7 @@ impl Checker<'_> {
         }
 
         let next = Instantiated {
-            call: index,
+            function,
             types: next_types,
         };
 
