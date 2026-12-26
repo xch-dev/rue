@@ -4407,8 +4407,9 @@ mod subtraction {
         db.define(p, p_inner);
         db.define(q, q_inner);
 
-        // Every split makes new types that lead back to the same subtraction, so the pairs are kept
-        // whole
+        // Each pair has a part that the target leaves unchanged, so none of them are split. The other
+        // part isn't subtracted from, since that would make new types that lead back to the same
+        // subtraction
         let first = db.pair(one, two);
         let pair = db.pair(first, p);
         let left = subtract(&mut db.arena, &db.builtins, q, pair);
@@ -4419,6 +4420,43 @@ mod subtraction {
         let target = db.union(&[nil, pair]);
         let left = subtract(&mut db.arena, &db.builtins, q, target);
         let pairs = db.union(&[iq, qp]);
+        assert_eq!(db.cmp(pairs, left), Comparison::Assign);
+        assert_eq!(db.cmp(left, pairs), Comparison::Assign);
+    }
+
+    #[test]
+    fn endless_subtractions_keep_pairs_whole() {
+        let mut db = Db::new();
+        let BuiltinTypes {
+            int,
+            nil,
+            permissive_any: any,
+            ..
+        } = db.builtins;
+        let [one, ..] = literals(&mut db);
+
+        // type P = nil | (1, Int) | (P, Q);
+        // type Q = 1 | (1, Any) | (Q, Int);
+        let p = db.declare_alias("P", &[]);
+        let q = db.declare_alias("Q", &[]);
+        let (one_int, pq) = (db.pair(one, int), db.pair(p, q));
+        let (one_any, qi) = (db.pair(one, any), db.pair(q, int));
+        let p_inner = db.union(&[nil, one_int, pq]);
+        let q_inner = db.union(&[one, one_any, qi]);
+        db.define(p, p_inner);
+        db.define(q, q_inner);
+
+        // Every split makes new types that lead back to the same subtraction, however many times
+        // it's done, so the pairs are kept whole
+        let pair = db.pair(p, p);
+        let left = subtract(&mut db.arena, &db.builtins, p, pair);
+        assert_eq!(db.cmp(p, left), Comparison::Assign);
+        assert_eq!(db.cmp(left, p), Comparison::Assign);
+
+        // The other variants are still removed
+        let target = db.union(&[nil, pair]);
+        let left = subtract(&mut db.arena, &db.builtins, p, target);
+        let pairs = db.union(&[one_int, pq]);
         assert_eq!(db.cmp(pairs, left), Comparison::Assign);
         assert_eq!(db.cmp(left, pairs), Comparison::Assign);
     }

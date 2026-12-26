@@ -1,5 +1,5 @@
-// What's left of a type that's recursive through another one after a guard is split into types that
-// lead back to the same split, so past a limit the pairs in it are kept whole
+// Splitting a type that's recursive through another one makes types that lead back to the same split,
+// so a pair is only split if both of its parts change
 
 #![allow(redundant_union_member, indistinguishable_union_member)]
 

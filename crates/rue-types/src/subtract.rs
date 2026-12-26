@@ -210,7 +210,8 @@ pub(crate) const MAX_SPLIT_PAIRS: usize = 16;
 /// it comes back to one of them over and over, each time from another type. Those have to be new,
 /// since there are only so many parts of the original type, and recursive, since each step into a
 /// type that isn't gets closer to its end. Each step goes as deep into the type as a check does, so
-/// this is how deep a check can go.
+/// this is how deep a check can go. The compiler only subtracts types that it can check, which end
+/// before this (see `split_pair`), so it's for any others.
 const MAX_REPEATS: usize = MAX_CHECK_DEPTH;
 
 /// Subtracts `rhs_id` from `lhs_id`, by removing or narrowing each of its variants, and rebuilding
@@ -350,7 +351,10 @@ fn split_pair(
                     }
 
                     // If either part is unchanged by its subtraction, the two pairs would cover
-                    // the whole pair again
+                    // the whole pair again. The rest isn't subtracted from if the first is
+                    // unchanged, the same as a check doesn't look at it if the first can't match.
+                    // For types that are recursive through each other, that's what makes a
+                    // subtraction end if there's a check for it.
                     let first_left = subtract_part(arena, builtins, cx, first, rhs.first);
 
                     if matches!(first_left, Part::Unchanged) {
