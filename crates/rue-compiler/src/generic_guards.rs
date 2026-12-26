@@ -340,28 +340,37 @@ pub(crate) fn check_generic_guards(ctx: &mut Compiler) {
         });
     }
 
+    let call_dependencies: Vec<_> = call_uses
+        .iter()
+        .map(|call| {
+            let generics = call.generics.iter();
+            dependencies(&call_uses, generics.map(|(&generic, &ty)| (generic, ty)))
+        })
+        .collect();
+
     let mut uses = Uses::default();
 
     for (index, guard) in guard_uses.iter().enumerate() {
         let generics = dependencies(&call_uses, guard.generics.iter().copied());
-        uses.add_lambda_calls(&call_uses, &calls_by_generic, &generics);
 
-        for generic in generics {
+        for &generic in &generics {
             uses.guards.entry(generic).or_default().insert(index);
         }
+
+        uses.add_lambda_calls(&call_uses, &call_dependencies, &calls_by_generic, generics);
     }
 
-    for (index, call) in call_uses.iter().enumerate() {
-        let generics = call
-            .generics
-            .iter()
-            .map(|(&generic, &binding)| (generic, binding));
-        let generics = dependencies(&call_uses, generics);
-        uses.add_lambda_calls(&call_uses, &calls_by_generic, &generics);
-
-        for generic in generics {
+    for (index, generics) in call_dependencies.iter().enumerate() {
+        for &generic in generics {
             uses.calls.entry(generic).or_default().insert(index);
         }
+
+        uses.add_lambda_calls(
+            &call_uses,
+            &call_dependencies,
+            &calls_by_generic,
+            generics.clone(),
+        );
     }
 
     let mut checker = Checker {
@@ -423,14 +432,25 @@ fn dependencies(
 
 impl Uses {
     /// What's in a lambda with generics of its own is only checked once the lambda is called, so
-    /// the calls of it depend on the other generics that are used in it.
+    /// the calls of it depend on the other generics that are used in it. If it's in another lambda,
+    /// so do the calls of that one.
     fn add_lambda_calls(
         &mut self,
         calls: &[CallUse<'_>],
+        call_dependencies: &[IndexSet<BoundGeneric>],
         calls_by_generic: &HashMap<TypeId, Vec<(usize, bool)>>,
-        generics: &IndexSet<BoundGeneric>,
+        generics: IndexSet<BoundGeneric>,
     ) {
-        for &(generic, _) in generics.iter().filter(|(_, call)| call.is_none()) {
+        let mut reached = generics.clone();
+        let mut next = 0;
+
+        while let Some(&(generic, call)) = reached.get_index(next) {
+            next += 1;
+
+            if call.is_some() {
+                continue;
+            }
+
             for &(call, _) in calls_by_generic.get(&generic).into_iter().flatten() {
                 let CallUse {
                     types, is_lambda, ..
@@ -440,7 +460,9 @@ impl Uses {
                     break;
                 }
 
-                for &other in generics {
+                reached.extend(&call_dependencies[call]);
+
+                for &other in &generics {
                     if find_type(types, other.0, |&(generic, ..)| generic).is_none() {
                         self.calls.entry(other).or_default().insert(call);
                     }
@@ -482,18 +504,26 @@ impl Checker<'_> {
     /// error.
     fn check_call(&mut self, ctx: &mut Compiler, call: usize) {
         let types = self.calls[call].types.iter();
-        let start = Instantiated {
-            call,
-            types: types.map(|&(generic, ty, _)| (generic, ty)).collect(),
-        };
-        let functions = self.functions(ctx, &start.types);
+        let types = types.map(|&(generic, ty, _)| (generic, ty)).collect();
+        let functions = self.functions(ctx, &types);
 
         if functions.is_empty() {
             return;
         }
 
-        // The code in the arguments of the call is in the function that the call is in, whose
-        // generics aren't known
+        // The generics of the function that the call is in aren't known, but the types of the
+        // parameters of a lambda that it's in are
+        let code = Code {
+            start: call,
+            types: &Mappings::new(),
+        };
+        self.bound.clear();
+
+        let Some((start, _)) = self.follow(ctx, call, code, true) else {
+            return;
+        };
+
+        // The code in the arguments of the call is in the same function as the call
         let in_arguments = functions.iter().map(|&generic| (generic, Some(call)));
         let mut queue = VecDeque::from([(Mappings::new(), in_arguments.collect::<Vec<_>>(), 0)]);
         queue.push_back((start.types.clone(), self.used_generics(ctx, &start), 0));
