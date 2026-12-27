@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 
-use id_arena::Arena;
-
-use crate::{Type, TypeId, grow_stack, substitute};
+use crate::{Arena, Type, TypeId, grow_stack, substitute};
 
 pub fn unwrap_semantic(arena: &mut Arena<Type>, id: TypeId, resolve_aliases: bool) -> TypeId {
     let id = substitute(arena, id);

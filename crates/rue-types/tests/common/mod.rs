@@ -4,12 +4,11 @@
 
 use std::collections::HashMap;
 
-use id_arena::Arena;
 use indexmap::IndexSet;
 use rue_diagnostic::Name;
 use rue_types::{
-    Alias, Apply, BuiltinTypes, Comparison, FunctionParameter, FunctionType, Generic, Pair, Struct,
-    Type, TypeId, Union, compare, stringify,
+    Alias, Apply, Arena, BuiltinTypes, Comparison, FunctionParameter, FunctionType, Generic, Pair,
+    Struct, Type, TypeId, Union, compare, stringify,
 };
 
 pub struct Types {

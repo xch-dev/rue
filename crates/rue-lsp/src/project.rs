@@ -1,7 +1,7 @@
 //! Finding the projects that files belong to, compiling them, and keeping track of what each one
 //! reported, so that diagnostics and queries never come from a compile that's out of date.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -15,6 +15,11 @@ use crate::cache::Cache;
 use crate::paths;
 use crate::worker::{Diagnostics, Snapshot, State};
 use crate::{Task, diagnostic, invalid_manifest_diagnostics, manifest_diagnostics};
+
+/// How many projects without any files open in the editor keep their last compile, which workspace
+/// symbols are searched in. A compile takes a lot of memory, so the ones before those are
+/// forgotten.
+pub const CLOSED_PROJECTS: usize = 3;
 
 /// A project that diagnostics were published for.
 #[derive(Debug, Clone)]
@@ -183,12 +188,33 @@ impl State {
             .cloned()
             .collect::<HashSet<_>>();
 
+        // A nested project may exclude a changed file. If so, refresh the last project that
+        // reported it, including when an edit is discarded on close or its compile was evicted.
+        let mut providers = HashSet::new();
+        for path in edited.iter().chain(changed) {
+            if let Some(path) = paths::canonical(path) {
+                let kind = SourceKind::File(path.to_string_lossy().into_owned());
+                if !compiled
+                    .iter()
+                    .any(|project| project.diagnostics.contains_key(&kind))
+                    && let Some((key, _)) = self
+                        .published
+                        .iter()
+                        .rev()
+                        .find(|(_, tracked)| tracked.files.contains(&kind))
+                {
+                    providers.insert(key);
+                }
+            }
+        }
+
         let others = self
             .published
             .iter()
             .filter(|(key, tracked)| {
                 !compiled.iter().any(|compiled| &compiled.key == *key)
-                    && tracked.files.iter().any(|kind| dropped.contains(kind))
+                    && (providers.contains(key)
+                        || tracked.files.iter().any(|kind| dropped.contains(kind)))
             })
             .filter_map(|(_, tracked)| FoundProject::find(&tracked.path))
             .collect::<Vec<_>>();
@@ -219,6 +245,9 @@ impl State {
 
             diagnostics.extend(self.update_project(compiled, &snapshot));
         }
+
+        self.forget_closed_projects();
+        self.forget_compilers(projects.values().chain(&others));
 
         diagnostics
     }
@@ -294,11 +323,18 @@ impl State {
 
             let related_information = self.shared.related_information.load(Ordering::Relaxed);
 
+            let mut hashes = HashMap::new();
+
             for item in ctx.take_diagnostics() {
                 diagnostics
                     .entry(item.srcloc.source.kind.clone())
                     .or_default()
-                    .push(diagnostic(&item, related_information, &self.shared.paths));
+                    .push(diagnostic(
+                        &item,
+                        related_information,
+                        &self.shared.paths,
+                        &mut hashes,
+                    ));
             }
 
             let files = tree
@@ -348,12 +384,12 @@ impl State {
             cancelled: _,
         } = compiled;
 
-        let previous = if removed {
-            self.published.remove(&key)
-        } else {
+        // Keep publication order even after a project's compile is forgotten.
+        let previous = self.published.shift_remove(&key);
+        if !removed {
             let files = diagnostics.keys().cloned().collect();
-            self.published.insert(key.clone(), Tracked { path, files })
-        };
+            self.published.insert(key.clone(), Tracked { path, files });
+        }
 
         let removed = previous
             .map(|tracked| tracked.files)
@@ -380,6 +416,66 @@ impl State {
         }
 
         diagnostics
+    }
+
+    /// Forgets the compiles of projects that don't answer queries for one with a file open in the
+    /// editor, except for the last [`CLOSED_PROJECTS`]. Their diagnostics stay, and they're compiled
+    /// again if one of their files is opened or changes on disk.
+    fn forget_closed_projects(&mut self) {
+        if self.projects.len() <= CLOSED_PROJECTS {
+            return;
+        }
+
+        let documents = self.shared.paths.open_documents();
+        let open = documents
+            .iter()
+            .filter_map(|(_, path)| Some(FoundProject::find(path)?.key))
+            .collect::<HashSet<_>>();
+
+        // A file that several projects include is answered for by the last one that compiled it,
+        // which isn't always one that's open
+        let needed = open
+            .iter()
+            .filter_map(|key| self.published.get(key))
+            .flat_map(|tracked| &tracked.files)
+            // An open file may be outside its nearest project's entrypoint, yet included by
+            // another project whose compile still answers queries about it.
+            .chain(documents.iter().map(|(kind, _)| kind))
+            .filter_map(|kind| Some(&self.files.get(kind)?.0))
+            .chain(&open)
+            .collect::<HashSet<_>>();
+
+        let forgotten = self
+            .projects
+            .keys()
+            .rev()
+            .filter(|key| !needed.contains(key))
+            .skip(CLOSED_PROJECTS)
+            .cloned()
+            .collect::<Vec<_>>();
+
+        for key in forgotten {
+            self.remove_project(&key);
+        }
+    }
+
+    /// Forgets the compilers for options that none of the projects that are kept were compiled
+    /// with, such as those from before a manifest changed. Those of the projects compiled just now
+    /// are kept even if they have no compile, since they're likely to be compiled again.
+    fn forget_compilers<'a>(&mut self, recent: impl Iterator<Item = &'a FoundProject>) {
+        let recent = recent
+            .filter_map(|found| Some(found.project.as_ref().ok()?.options))
+            .collect::<HashSet<_>>();
+
+        let used = self
+            .projects
+            .values()
+            .map(Cache::options)
+            .collect::<HashSet<_>>();
+
+        self.compilers.get_mut().retain(|options, compiler| {
+            recent.contains(options) || used.contains(compiler.options())
+        });
     }
 
     /// Compiles a project again, without reporting anything, after a query panicked partway

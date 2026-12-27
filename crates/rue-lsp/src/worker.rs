@@ -251,18 +251,30 @@ impl Shared {
     pub fn wait_at_gate(&self) {}
 
     async fn publish(&self, diagnostics: &Diagnostics) {
+        // A URI can change targets during a save. Clearing it for the old target mustn't
+        // overwrite the new target's diagnostics, whichever comes first.
+        let mut pending: IndexMap<_, &[Diagnostic]> = IndexMap::new();
         for (kind, diagnostics) in diagnostics {
             let (uris, stale) = self.paths.publish(kind);
-
             for uri in stale {
-                self.client.publish_diagnostics(uri, Vec::new(), None).await;
+                pending.entry(uri).or_default();
             }
-
             for uri in uris {
-                self.client
-                    .publish_diagnostics(uri, diagnostics.clone(), None)
-                    .await;
+                // The old file's default path can also be the open URI of a new symlink.
+                // In a collision, prefer the file the editor now has open.
+                if pending.contains_key(&uri)
+                    && let Some(owner) = self.paths.open_kind(&uri)
+                    && owner != *kind
+                {
+                    continue;
+                }
+                pending.insert(uri, diagnostics);
             }
+        }
+        for (uri, diagnostics) in pending {
+            self.client
+                .publish_diagnostics(uri, diagnostics.to_vec(), None)
+                .await;
         }
     }
 
@@ -409,16 +421,18 @@ pub struct State {
     pub shared: Arc<Shared>,
     /// The files that each project last published diagnostics for, keyed by the project's
     /// canonical manifest (or entrypoint, if it doesn't have one).
-    pub published: HashMap<PathBuf, Tracked>,
-    /// The last compile of each project, which answers queries about its files.
-    pub projects: HashMap<PathBuf, Cache>,
+    pub published: IndexMap<PathBuf, Tracked>,
+    /// The last compile of each project, which answers queries about its files, in the order they
+    /// were compiled. Only a few are kept for projects that aren't open (see
+    /// [`CLOSED_PROJECTS`](crate::project::CLOSED_PROJECTS)).
+    pub projects: IndexMap<PathBuf, Cache>,
     /// The project whose compile answers queries about each file, the file's source, and the
     /// revision of the editor's text that was compiled, if it's open.
     pub files: HashMap<SourceKind, (PathBuf, Source, Option<u64>)>,
     /// A compiler for each set of options that projects were compiled with, which has nothing but
     /// the standard library compiled into it. Compiling it takes much longer than copying it, so
     /// each compile starts from a copy.
-    compilers: RefCell<HashMap<CompilerOptions, Compiler>>,
+    pub compilers: RefCell<HashMap<CompilerOptions, Compiler>>,
     /// The files the editor changed that haven't been compiled yet.
     edited: Vec<PathBuf>,
     /// When to compile the edits, if no other edit arrives first.
@@ -433,8 +447,8 @@ impl State {
     fn new(shared: Arc<Shared>) -> Self {
         Self {
             shared,
-            published: HashMap::new(),
-            projects: HashMap::new(),
+            published: IndexMap::new(),
+            projects: IndexMap::new(),
             files: HashMap::new(),
             compilers: RefCell::default(),
             edited: Vec::new(),
@@ -539,6 +553,7 @@ impl State {
         }
 
         let cache = self.projects.get_mut(key)?;
+        cache.reset();
         cache.set_source(source.clone());
 
         self.queried = Some(key.clone());
@@ -582,7 +597,8 @@ impl State {
         files: Vec<Source>,
         snapshot: &Snapshot,
     ) {
-        self.files.retain(|_, (other, ..)| *other != key);
+        // The project moves to the end too, since it's the last one compiled
+        self.remove_project(&key);
 
         for source in files {
             let revision = snapshot.revisions.get(&source.kind).copied();
@@ -596,7 +612,7 @@ impl State {
     /// Forgets a project's compile.
     pub fn remove_project(&mut self, key: &PathBuf) {
         self.files.retain(|_, (other, ..)| other != key);
-        self.projects.remove(key);
+        self.projects.shift_remove(key);
     }
 
     /// Forgets a file, and the compile of its project once no other file uses it.
@@ -606,7 +622,7 @@ impl State {
         };
 
         if !self.files.values().any(|(other, ..)| *other == key) {
-            self.projects.remove(&key);
+            self.projects.shift_remove(&key);
         }
     }
 }

@@ -1,10 +1,9 @@
 use std::mem;
 
-use id_arena::Arena;
 use indexmap::IndexSet;
 use rue_diagnostic::Name;
 
-use crate::{BuiltinTypes, Comparison, Type, TypeId, compare};
+use crate::{Arena, BuiltinTypes, Comparison, Type, TypeId, compare};
 
 /// The name of the field at the start of an enum variant that holds its discriminant. It can't be
 /// written in source code, so it's never named by a field access, initializer or binding, and is

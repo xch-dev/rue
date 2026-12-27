@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use expect_test::expect;
@@ -196,7 +197,7 @@ fn test_diagnostics_inline_if_may_raise() {
 }
 
 #[test]
-fn test_diagnostics_save_reverts_to_disk() {
+fn test_diagnostics_close_reverts_to_disk() {
     let project = TestProject::new(&[("main.rue", "fn main() -> Int {\n    42\n}\n")]);
 
     expect![[r#"
@@ -205,7 +206,7 @@ fn test_diagnostics_save_reverts_to_disk() {
     "#]]
     .assert_eq(&project.change("main.rue", Some("fn main() -> Int {\n    x\n}\n")));
 
-    // Saving clears the in-memory contents, so the file on disk is used again.
+    // Closing clears the in-memory contents, so the file on disk is used again.
     expect![[r#"
         Rue.toml: <none>
         main.rue: <none>
@@ -505,6 +506,13 @@ fn test_code_actions_multiple_edits_and_files() {
         Applicability::MachineApplicable,
     ));
 
+    let diagnostics = vec![crate::diagnostic(
+        &diagnostic,
+        true,
+        &project.backend().shared.paths,
+        &mut HashMap::new(),
+    )];
+
     expect![[r#"
         Rename `first` and `second` (preferred: false):
         main.rue:
@@ -524,14 +532,22 @@ fn test_code_actions_multiple_edits_and_files() {
         }\r
 
     "#]]
-    .assert_eq(&project.render_code_actions(
-        vec![crate::diagnostic(
-            &diagnostic,
-            true,
-            &project.backend().shared.paths,
-        )],
-        &files,
-    ));
+    .assert_eq(&project.render_code_actions(diagnostics.clone(), &files));
+
+    // Once one of the files changes, only the suggestion that doesn't edit it is right
+    let utils = format!("// A comment\n{utils}");
+    project.change("utils.rue", Some(&utils));
+    let files = [("main.rue", main), ("utils.rue", &utils)];
+
+    expect![[r#"
+        Wrap the call (preferred: true):
+        main.rue:
+        fn main() -> Int {\r
+            (first()) + second()\r
+        }\r
+
+    "#]]
+    .assert_eq(&project.render_code_actions(diagnostics, &files));
 }
 
 #[test]
@@ -555,4 +571,29 @@ fn test_code_actions_for_a_spread_list_builtin() {
         "main.rue",
         "fn main(first: Int, rest: List<Int>) -> Int {\n    sum(...rest) + sum(first, ...rest)\n}\n",
     ));
+}
+
+#[test]
+fn test_quick_fix_requires_consistent_source_text() {
+    let project = TestProject::new(&[("main.rue", "abc")]);
+    let paths = crate::paths::Paths::default();
+    let mut hashes = HashMap::new();
+    let edit = |text| Edit::new(SrcLoc::new(source(&project, "main.rue", text), 0..1), "x");
+    let suggestion = |edits| Suggestion::new("Replace", edits, Applicability::MaybeIncorrect);
+    let first =
+        crate::suggestion_data(&suggestion(vec![edit("abc")]), &paths, &mut hashes).unwrap();
+    let second =
+        crate::suggestion_data(&suggestion(vec![edit("def")]), &paths, &mut hashes).unwrap();
+    assert_ne!(
+        first.changes.values().next().unwrap().text,
+        second.changes.values().next().unwrap().text
+    );
+    assert!(
+        crate::suggestion_data(
+            &suggestion(vec![edit("abc"), edit("def")]),
+            &paths,
+            &mut hashes
+        )
+        .is_none()
+    );
 }

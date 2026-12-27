@@ -6,11 +6,10 @@ use std::{
     rc::Rc,
 };
 
-use id_arena::Arena;
 use log::{Level, debug, log_enabled, trace};
 
 use crate::{
-    AtomRestriction, AtomSemantic, BranchId, BuiltinTypes, CandidateKind, Choices, FALLBACK,
+    Arena, AtomRestriction, AtomSemantic, BranchId, BuiltinTypes, CandidateKind, Choices, FALLBACK,
     FailedPair, FixpointFrame, FixpointMemo, Frame as MemoFrame, FxHashMap, FxIndexSet, Generic,
     Inference, InferenceCandidates, InferenceSnapshot, InstancePolicy, Join, Memo, Type, TypeId,
     compare_memo_enabled, comparison_step_limit, free_generics, grow_stack,
@@ -2817,10 +2816,9 @@ fn semantics_of_impl_inner(
 mod tests {
     use std::borrow::Cow;
 
-    use id_arena::Arena;
     use rstest::rstest;
 
-    use crate::{Atom, FunctionParameter, FunctionType, Generic, Pair, Type, compare};
+    use crate::{Arena, Atom, FunctionParameter, FunctionType, Generic, Pair, Type, compare};
 
     use super::*;
 

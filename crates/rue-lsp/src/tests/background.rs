@@ -4,7 +4,8 @@
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
+use tower_lsp_server::ls_types::Uri;
 
 use super::protocol::{Client, MISMATCH, SOURCE, TempProject, assert_hover, position};
 use super::{MANIFEST, TestProject};
@@ -170,6 +171,145 @@ async fn test_request_sees_pending_edit() {
         client.hover(&uri, 2, 6).await["contents"],
         json!([{ "language": "rue", "value": "let value: 42" }])
     );
+}
+
+/// The lines that the quick fixes for the diagnostics of a file change.
+async fn fixed_lines(client: &mut Client, uri: &Uri, diagnostics: &Value) -> Vec<u64> {
+    let params = json!({
+        "textDocument": { "uri": uri },
+        "range": diagnostics[0]["range"],
+        "context": { "diagnostics": diagnostics },
+    });
+    let response = client
+        .request("textDocument/codeAction", Some(params))
+        .await;
+
+    response
+        .result()
+        .unwrap()
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|action| &action["edit"]["changes"][uri.as_str()][0])
+        .map(|edit| edit["range"]["start"]["line"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn test_quick_fix_for_older_text_is_left_out() {
+    const PLUS: &str = "export fn main() -> Int {\n    +42\n}\n";
+    let edited = format!("// A comment\n{PLUS}");
+
+    let project = TempProject::new(&[("main.rue", PLUS)]);
+    let uri = project.uri("main.rue");
+
+    let mut client = Client::initialized().await;
+    client.open(&uri, PLUS).await;
+
+    let diagnostics = client.diagnostics(&uri).await["diagnostics"].clone();
+    assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [1]);
+
+    // Saving doesn't change the text
+    client.save(&uri).await;
+    client.sync().await;
+    assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [1]);
+
+    // The `+` is on another line now, but the editor still has the diagnostics of the text before
+    client.set_debounce(TIMEOUT);
+    client.change(&uri, 2, &[&edited]).await;
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+
+    // A replacement of the same length can make the old fix unsafe too.
+    client.change(&uri, 3, &[&PLUS.replace("+42", "-42")]).await;
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+
+    // They're right again once the edit is undone
+    client.change(&uri, 4, &[PLUS]).await;
+    assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [1]);
+
+    // The editor doesn't have the diagnostics of the edit yet when it's saved either
+    client.change(&uri, 5, &[&edited]).await;
+    let (_started, release) = client.hold_compile();
+    project.write("main.rue", &edited);
+    client.save(&uri).await;
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+
+    // It's fixed in the right place once the edit is compiled
+    release.send(()).unwrap();
+    let diagnostics = client.diagnostics(&uri).await["diagnostics"].clone();
+    assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [2]);
+
+    // The file isn't open anymore, but it can still change
+    client.close(&uri).await;
+    client.sync().await;
+    assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [2]);
+    project.write("main.rue", PLUS);
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_quick_fix_for_a_file_replaced_by_a_symlink() {
+    const PLUS: &str = "export fn main() -> Int { +42 }\n";
+    let project = TempProject::new(&[("main.rue", PLUS)]);
+    let uri = project.uri("main.rue");
+
+    let mut client = Client::initialized().await;
+    client.open(&uri, PLUS).await;
+    let diagnostics = client.diagnostics(&uri).await["diagnostics"].clone();
+    client.close(&uri).await;
+    client.sync().await;
+    assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [0]);
+
+    // The text still matches, but the edit would now change a different file.
+    project.remove("main.rue");
+    project.write("other.rue", PLUS);
+    project.symlink("main.rue", "other.rue");
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+}
+
+/// The editor can send another edit after it wrote the file, but before it says that it did.
+#[tokio::test]
+async fn test_edit_after_saving_is_kept() {
+    const PLUS: &str = "export fn main() -> Int {\n    +42\n}\n";
+    let edited = format!("// A comment\n{PLUS}");
+
+    let project = TempProject::new(&[("main.rue", PLUS)]);
+    let uri = project.uri("main.rue");
+
+    let mut client = Client::initialized().await;
+    client.open(&uri, PLUS).await;
+    let diagnostics = client.diagnostics(&uri).await["diagnostics"].clone();
+
+    client.change(&uri, 2, &[&edited]).await;
+    client.save(&uri).await;
+    let new_diagnostics = client.diagnostics(&uri).await["diagnostics"].clone();
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+    assert_eq!(fixed_lines(&mut client, &uri, &new_diagnostics).await, [2]);
 }
 
 #[tokio::test]
@@ -518,4 +658,125 @@ async fn test_standard_library_survives_copying_the_compiler() {
     );
     assert_eq!(client.hover(&uri, 1, 8).await["contents"], hover);
     assert_eq!(client.compilers(), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_quick_fix_when_the_open_file_changes_target() {
+    const PLUS: &str = "export fn main() -> Int { +42 }\n";
+    let project = TempProject::new(&[("main.rue", PLUS)]);
+    let uri = project.uri("main.rue");
+    let mut client = Client::initialized().await;
+    client.open(&uri, PLUS).await;
+    let diagnostics = client.diagnostics(&uri).await["diagnostics"].clone();
+    assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [0]);
+
+    // A dangling symlink has no verifiable target, even with the buffer still open.
+    project.remove("main.rue");
+    project.symlink("main.rue", "missing.txt");
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+
+    // While the editor holds a newer version, the path changes targets twice.
+    project.remove("main.rue");
+    project.write("other.txt", PLUS);
+    project.symlink("main.rue", "other.txt");
+    client.change(&uri, 2, &[&PLUS.replace("+42", "-42")]).await;
+    client.sync().await;
+    project.remove("main.rue");
+    project.write("main.rue", PLUS);
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+
+    // An atomic save replaced the link before the editor reported the latest change.
+    client.change(&uri, 3, &[&PLUS.replace("+42", "-43")]).await;
+    client.save(&uri).await;
+    client.sync().await;
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+
+    client.close(&uri).await;
+    client.sync().await;
+    assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [0]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_atomic_save_over_a_symlink_keeps_newer_text() {
+    const PLUS: &str = "export fn main() -> Int { +42 }\n";
+    let project = TempProject::new(&[("original.txt", PLUS)]);
+    project.symlink("main.rue", "original.txt");
+    let uri = project.uri("main.rue");
+    let mut client = Client::initialized().await;
+    client.open(&uri, PLUS).await;
+    client.sync().await;
+
+    // The change is newer than the file just written but arrives before didSave.
+    project.remove("main.rue");
+    project.write("main.rue", PLUS);
+    client.change(&uri, 2, &[&PLUS.replace("+42", "-42")]).await;
+    client.save(&uri).await;
+    client.sync().await;
+    let (_, kind) = crate::paths::document(&uri).unwrap();
+    assert_eq!(
+        client.backend().shared.text(&kind),
+        Some(PLUS.replace("+42", "-42"))
+    );
+    client.close(&uri).await;
+    client.sync().await;
+    assert_eq!(client.backend().shared.text(&kind), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_replacing_a_symlink_or_its_target_keeps_new_diagnostics() {
+    const PLUS: &str = "export fn main() -> Int { +42 }\n";
+    let project = TempProject::new(&[("original.txt", PLUS)]);
+    project.symlink("main.rue", "original.txt");
+    let uri = project.uri("main.rue");
+    let mut client = Client::initialized().await;
+    client.open(&uri, &format!("// unsaved\n{PLUS}")).await;
+    let mut previous = client.diagnostics(&uri).await["diagnostics"].clone();
+    client.sync().await;
+
+    for link in [false, true] {
+        project.remove("main.rue");
+        if link {
+            project.symlink("main.rue", "original.txt");
+        } else {
+            project.write("main.rue", PLUS);
+        }
+        client.save(&uri).await;
+        let published = client.sync().await;
+        let last = published
+            .iter()
+            .rev()
+            .filter_map(|message| message.params())
+            .find(|params| params["uri"] == uri.as_str())
+            .unwrap();
+        assert_eq!(
+            fixed_lines(&mut client, &uri, &last["diagnostics"]).await,
+            [1]
+        );
+        let current = &last["diagnostics"];
+        // The text and URI match, but only one target is current, in either order.
+        for pair in [[&previous, current], [current, &previous]] {
+            let mixed = Value::Array(
+                pair.into_iter()
+                    .flat_map(|list| list.as_array().unwrap().iter().cloned())
+                    .collect(),
+            );
+            assert_eq!(fixed_lines(&mut client, &uri, &mixed).await, [1]);
+        }
+        previous.clone_from(current);
+    }
 }

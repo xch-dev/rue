@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rue_ast::{AstDocument, AstMatchArm, AstNode};
 
@@ -77,15 +77,19 @@ pub fn comment_signature(
         }
     }
 
+    // The comments on either side of a comma that's left out end up next to each other, so they're
+    // counted together
+    let mut orders = HashMap::<(Option<usize>, usize), usize>::new();
+
     for (boundary, gap) in stream.gaps() {
         let gap_index = boundary.index();
-        if covered_gaps.contains(&gap_index) {
+        if gap.comments.is_empty() || covered_gaps.contains(&gap_index) {
             continue;
         }
         // Paths can be nested in other paths through import groups, so the gap belongs to the
         // innermost path that contains it. Taking the first one instead would depend on the
         // iteration order of the import groups.
-        let (anchor, relative_gap) = path_units
+        let unit = path_units
             .iter()
             .filter(|(span, _)| contains_gap(*span, gap_index))
             .min_by_key(|(span, _)| span.end().index() - span.start().index())
@@ -93,21 +97,22 @@ pub fn comment_signature(
                 document_units
                     .iter()
                     .find(|(span, _)| contains_gap(*span, gap_index))
-            })
-            .map_or_else(
-                || ("file".to_string(), gap_index),
-                |(span, anchor)| {
-                    (
-                        anchor.clone(),
-                        normalized_relative_gap(stream, *span, gap_index, &omitted_commas),
-                    )
-                },
-            );
-        for (order, comment) in gap.comments.iter().enumerate() {
+            });
+        let (anchor, relative_gap) = unit.map_or(("file", gap_index), |(span, anchor)| {
+            (
+                anchor.as_str(),
+                normalized_relative_gap(stream, *span, gap_index, &omitted_commas),
+            )
+        });
+        for comment in &gap.comments {
+            let order = orders
+                .entry((unit.map(|(span, _)| span.start().index()), relative_gap))
+                .or_default();
             signature.push(format!(
                 "{anchor}\0inner:{relative_gap}:{order}\0{:?}\0{}",
                 comment.kind, comment.text
             ));
+            *order += 1;
         }
     }
 

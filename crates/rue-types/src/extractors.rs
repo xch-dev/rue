@@ -1,11 +1,10 @@
 use std::ops::ControlFlow;
 
-use id_arena::Arena;
 use indexmap::{IndexSet, indexset};
 
 use crate::{
-    AtomRestriction, FieldShape, FunctionType, Pair, Struct, Type, TypeId, TypePath, Union, Walk,
-    is_uninhabited, substitute, walk_leaves,
+    Arena, AtomRestriction, FieldShape, FunctionType, Pair, Struct, Type, TypeId, TypePath, Union,
+    Walk, is_uninhabited, substitute, walk_leaves,
 };
 
 #[derive(Debug, Clone)]

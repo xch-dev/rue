@@ -1,13 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
-use id_arena::Arena;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::{
-    BranchId, BuiltinTypes, CandidateKind, Comparison, Inference, Type, TypeId, compare_renamed,
-    compare_with_inference, free_generics, infer_from_expected, resolve_inference_around,
-    resolve_inference_with_fallback, strongly_connected_components, substitute_with_mappings,
-    union_of,
+    Arena, BranchId, BuiltinTypes, CandidateKind, Comparison, Inference, Type, TypeId,
+    compare_renamed, compare_with_inference, free_generics, infer_from_expected,
+    resolve_inference_around, resolve_inference_with_fallback, strongly_connected_components,
+    substitute_with_mappings, union_of,
 };
 
 /// An upper bound for a generic, along with the union members it was collected under.

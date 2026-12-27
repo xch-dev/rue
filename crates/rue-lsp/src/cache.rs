@@ -11,6 +11,7 @@ use rue_compiler::{
 use rue_diagnostic::{Source, SourceKind};
 use rue_hir::{Declaration, FunctionKind, Item, Namespace, ScopeId, Symbol, SymbolId};
 use rue_lexer::{Lexer, TokenKind};
+use rue_options::CompilerOptions;
 use rue_parser::{SyntaxKind, SyntaxToken, T};
 use rue_types::{DISCRIMINANT_FIELD, Struct, Type, TypeId};
 use tower_lsp_server::ls_types::{
@@ -161,6 +162,8 @@ enum Role {
 #[derive(Debug)]
 pub struct Cache {
     ctx: Compiler,
+    /// How many types the compile made, which [`Self::reset`] goes back to.
+    types: usize,
     tree: FileTree,
     source: Source,
     syntax_map: SyntaxMap,
@@ -194,6 +197,7 @@ impl Cache {
         }
 
         Self {
+            types: ctx.types().len(),
             ctx,
             tree,
             source,
@@ -230,6 +234,17 @@ impl Cache {
             | SyntaxItemKind::Scope(_)
             | SyntaxItemKind::CompletionContext(_) => None,
         }
+    }
+
+    /// Forgets the types that the last query made, such as to name a type, which nothing uses once
+    /// it's answered. They would otherwise add up until the project is compiled again.
+    pub fn reset(&mut self) {
+        self.ctx.truncate_types(self.types);
+    }
+
+    /// The options that the project was compiled with.
+    pub fn options(&self) -> &CompilerOptions {
+        self.ctx.options()
     }
 
     /// Sets the file that queries are about.
@@ -1736,6 +1751,39 @@ mod tests {
         let edits = before.clone().unwrap().unwrap().edits;
         assert_eq!(edits.values().map(Vec::len).sum::<usize>(), 3);
         assert_eq!(duplicated, before);
+    }
+
+    #[test]
+    fn test_queries_do_not_add_up() {
+        let project = TestProject::new(&[(
+            "main.rue",
+            "struct Point {\n    x: Int,\n}\n\nfn main(point: Point) -> Int {\n    point.$0x + point.x\n}\n",
+        )]);
+
+        let (uri, position) = project.cursor();
+
+        project
+            .backend()
+            .worker
+            .run(None, move |state| {
+                let compiled = state.cache(&uri, None).unwrap().ctx.types().len();
+
+                for _ in 0..3 {
+                    let cache = state.cache(&uri, None).unwrap();
+
+                    // What the last query made is gone
+                    assert_eq!(cache.ctx.types().len(), compiled);
+
+                    let index = cache.position(position);
+                    let scopes = cache.scopes(index);
+                    assert_eq!(cache.hover(&scopes, index).len(), 1);
+                    assert!(!cache.completions(&scopes, index).items.is_empty());
+                    assert!(cache.ctx.types().len() > compiled);
+                }
+            })
+            .blocking_recv()
+            .unwrap()
+            .unwrap();
     }
 
     #[test]

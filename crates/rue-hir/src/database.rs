@@ -3,11 +3,11 @@ use std::{
     sync::Arc,
 };
 
-use id_arena::{Arena, ArenaBehavior, DefaultArenaBehavior};
+use id_arena::{ArenaBehavior, DefaultArenaBehavior};
 use indexmap::{IndexMap, IndexSet};
 use rue_diagnostic::{Name, SourceKind, SrcLoc};
 use rue_lir::ClvmTarget;
-use rue_types::{Type, TypeId};
+use rue_types::{Arena, Type, TypeId};
 
 use crate::{
     ConstantSymbol, FieldAccess, FieldKind, FunctionKind, Hir, HirId, Import, ImportId, ImportUser,
@@ -113,12 +113,12 @@ impl Database {
 
     /// Where the database is, so that what's added after it can be undone with
     /// [`Self::restore`], which takes as long as what was added, not as the database is. The
-    /// arenas only grow: the nodes, types, symbols and scopes made since are left in them, so that
-    /// anything still holding them can use them, but nothing records them anymore. That's the
-    /// types and locations of the nodes, and the declarations among the symbols and types, which
-    /// is what the lints and the language server find things through. A reference made since from
-    /// one of them to a declaration from before stays, since compiling the same code again makes
-    /// it again.
+    /// arenas aren't truncated: the nodes, types, symbols and scopes made since are left in them,
+    /// so that anything still holding them can use them, but nothing records them anymore. That's
+    /// the types and locations of the nodes, and the declarations among the symbols and types,
+    /// which is what the lints and the language server find things through. A reference made since
+    /// from one of them to a declaration from before stays, since compiling the same code again
+    /// makes it again.
     ///
     /// Every field is named here, so that one added later doesn't compile until it's said how it
     /// goes back (see [`Self::restore`]).
@@ -177,6 +177,14 @@ impl Database {
             tests: tests.len(),
             relevant_declarations: relevant_declarations.len(),
         }
+    }
+
+    /// Removes the types past the first `len`, so that the next ones take their ids. Unlike with
+    /// [`Self::restore`], nothing can use them anymore, including the maps here that are keyed by
+    /// types, so this is only for types that were made without being recorded in any of them, such
+    /// as to describe another type.
+    pub fn truncate_types(&mut self, len: usize) {
+        self.types.truncate(len);
     }
 
     /// Goes back to the checkpoint (see [`Self::checkpoint`]).

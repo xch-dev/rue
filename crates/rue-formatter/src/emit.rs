@@ -564,13 +564,18 @@ impl<'a> Formatter<'a> {
             | DelimiterStyle::Hug
             | DelimiterStyle::Vertical => Separator::None,
         };
+        let trailing_gap = self.stream.gap_before(close);
         let comma = if source_trailing_comma {
             let gap = self.stream.gap(inner_end);
             let comment_ends_line = gap.comments.is_empty() || gap.ends_line();
             // An inline comment before the comma is followed by the comma when the list is broken,
-            // and otherwise by what follows a comment before the closing delimiter
+            // and otherwise by what follows a comment before the closing delimiter, unless there's
+            // another comment after the comma, which is already separated from this one
             let leading = self.gap_doc_with_final_line(gap, Separator::None, comment_ends_line);
-            let without_comma = if !comment_ends_line && delimiter_separator == Separator::None {
+            let without_comma = if !comment_ends_line
+                && delimiter_separator == Separator::None
+                && trailing_gap.comments.is_empty()
+            {
                 Doc::space()
             } else {
                 Doc::Nil
@@ -590,7 +595,6 @@ impl<'a> Formatter<'a> {
             Doc::Nil
         };
         let leading_gap = self.stream.gap_before(inner_start);
-        let trailing_gap = self.stream.gap_before(close);
         let leading_comment_starts_line = leading_gap
             .comments
             .first()

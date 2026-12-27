@@ -1,8 +1,7 @@
-use id_arena::Arena;
 use log::{Level, log_enabled, trace};
 
 use crate::{
-    Alias, BuiltinTypes, Comparison, ComparisonContext, FieldShape, FxHashMap, FxHashSet,
+    Alias, Arena, BuiltinTypes, Comparison, ComparisonContext, FieldShape, FxHashMap, FxHashSet,
     IntersectContext, MAX_CHECK_DEPTH, OverlapMemo, Pair, Struct, Type, TypeId, Union, Walk,
     compare_impl, extract_pairs_substituted, for_each_leaf, grow_stack, intersect_substituted,
     reachable, reaches_cycle, reaches_non_contractive_cycle, step, stringify_substituted,

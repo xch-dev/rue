@@ -12,10 +12,9 @@ pub use solve::*;
 
 use std::mem;
 
-use id_arena::Arena;
 use indexmap::IndexMap;
 
-use crate::{BuiltinTypes, Comparison, FxHashMap, Type, TypeId, Union, compare};
+use crate::{Arena, BuiltinTypes, Comparison, FxHashMap, Type, TypeId, Union, compare};
 
 /// The constraints collected for a generic type parameter during inference.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]

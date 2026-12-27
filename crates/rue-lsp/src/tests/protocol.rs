@@ -120,7 +120,7 @@ impl Client {
             .unwrap()
     }
 
-    fn backend(&self) -> &Backend {
+    pub(super) fn backend(&self) -> &Backend {
         self.service.inner()
     }
 
@@ -142,6 +142,16 @@ impl Client {
         self.backend().shared.compiles.load(Ordering::Relaxed)
     }
 
+    /// The projects whose compiles are kept, in the order they were compiled.
+    pub(super) async fn projects(&self) -> Vec<PathBuf> {
+        self.backend()
+            .worker
+            .run(None, |state| state.projects.keys().cloned().collect())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
     /// How many compiles stopped partway, because their files were edited.
     pub(super) fn cancelled(&self) -> usize {
         self.backend().shared.cancelled.load(Ordering::Relaxed)
@@ -160,7 +170,10 @@ impl Client {
     /// the server sent in response, other than the log message saying it's initialized.
     pub(super) async fn initialize_with(&mut self, params: Value) -> Vec<Request> {
         let response = self.request("initialize", Some(params)).await;
-        assert!(response.is_ok());
+        assert_eq!(
+            response.result().unwrap()["serverInfo"],
+            json!({ "name": "rue-lsp", "version": env!("CARGO_PKG_VERSION") })
+        );
 
         self.notify("initialized", json!({})).await;
 
@@ -190,6 +203,14 @@ impl Client {
                     "text": text,
                 }
             }),
+        )
+        .await;
+    }
+
+    pub(super) async fn save(&mut self, uri: &Uri) {
+        self.notify(
+            "textDocument/didSave",
+            json!({ "textDocument": { "uri": uri } }),
         )
         .await;
     }
