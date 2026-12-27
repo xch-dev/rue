@@ -394,12 +394,14 @@ impl State {
     /// editor, except for the last [`CLOSED_PROJECTS`]. Their diagnostics stay, and they're compiled
     /// again if one of their files is opened or changes on disk.
     fn forget_closed_projects(&mut self) {
-        let open = self
-            .shared
-            .paths
-            .open_paths()
+        if self.projects.len() <= CLOSED_PROJECTS {
+            return;
+        }
+
+        let documents = self.shared.paths.open_documents();
+        let open = documents
             .iter()
-            .filter_map(|path| Some(FoundProject::find(path)?.key))
+            .filter_map(|(_, path)| Some(FoundProject::find(path)?.key))
             .collect::<HashSet<_>>();
 
         // A file that several projects include is answered for by the last one that compiled it,
@@ -408,6 +410,9 @@ impl State {
             .iter()
             .filter_map(|key| self.published.get(key))
             .flat_map(|tracked| &tracked.files)
+            // An open file may be outside its nearest project's entrypoint, yet included by
+            // another project whose compile still answers queries about it.
+            .chain(documents.iter().map(|(kind, _)| kind))
             .filter_map(|kind| Some(&self.files.get(kind)?.0))
             .chain(&open)
             .collect::<HashSet<_>>();

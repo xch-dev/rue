@@ -90,11 +90,14 @@ impl Paths {
     }
 
     /// The paths the client uses for the files that are open in the editor.
-    pub fn open_paths(&self) -> Vec<PathBuf> {
+    pub fn open_documents(&self) -> Vec<(SourceKind, PathBuf)> {
         lock(&self.documents)
-            .values()
-            .flatten()
-            .filter_map(uri_to_path)
+            .iter()
+            .flat_map(|(kind, uris)| {
+                uris.iter()
+                    .filter_map(uri_to_path)
+                    .map(|path| (kind.clone(), path))
+            })
             .collect()
     }
 

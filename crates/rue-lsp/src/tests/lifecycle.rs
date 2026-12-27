@@ -616,7 +616,8 @@ async fn test_closed_projects_are_forgotten() {
     let published = project.published(&client.sync().await);
     for name in &names[..6] {
         assert!(
-            published.contains(&format!("{name}/main.rue: [2]")),
+            published.contains(&format!("{name}/main.rue: [2]"))
+                && !published.contains(&format!("{name}/main.rue: []")),
             "{published:?}"
         );
     }
@@ -714,6 +715,38 @@ async fn fill_closed_projects(client: &mut Client, project: &TempProject) {
     }
 
     client.sync().await;
+}
+
+#[tokio::test]
+async fn test_open_file_compiled_only_by_an_outer_project() {
+    // The nearest manifest excludes scratch.rue, but the outer project answers queries for it.
+    let project = TempProject::with_manifest(
+        None,
+        &[
+            ("outer/Rue.toml", MANIFEST),
+            ("outer/main.rue", SOURCE),
+            (
+                "outer/inner/Rue.toml",
+                "[compiler]\nentrypoint = \"src\"\nstd = false\n",
+            ),
+            ("outer/inner/src/main.rue", SOURCE),
+            ("outer/inner/scratch.rue", OTHER),
+        ],
+    );
+    let scratch = project.uri("outer/inner/scratch.rue");
+    let outer = project.uri("outer/main.rue");
+
+    let mut client = Client::initialized().await;
+    client.open(&outer, SOURCE).await;
+    client.close(&outer).await;
+    client.sync().await;
+    client.open(&scratch, OTHER).await;
+    client.sync().await;
+    let hover = client.hover(&scratch, 0, 4).await;
+    assert_ne!(hover, Value::Null);
+
+    fill_closed_projects(&mut client, &project).await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, hover);
 }
 
 #[tokio::test]
