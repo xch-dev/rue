@@ -175,7 +175,7 @@ impl State {
         // A file that a project stops including keeps the diagnostics and cache of whichever
         // project was compiled last, so the other projects that include it are compiled too, and
         // recorded last, to replace them
-        let mut dropped = compiled
+        let dropped = compiled
             .iter()
             .filter(|compiled| !compiled.cancelled)
             .flat_map(|compiled| {
@@ -188,17 +188,23 @@ impl State {
             .cloned()
             .collect::<HashSet<_>>();
 
-        // A file that was reopened can have lost its compile while closed. If the nearest
-        // project doesn't include it, restore the compile of a project that reported it.
+        // A nested project may exclude an open file. If so, refresh the last project that
+        // reported it, including when an edit is discarded on close or its compile was evicted.
+        let mut providers = HashSet::new();
         for path in edited {
-            if let Ok(kind) = normalize_path(path)
-                && self.shared.paths.is_open(&kind)
-                && !self.files.contains_key(&kind)
-                && !compiled
+            if let Some(path) = paths::canonical(path) {
+                let kind = SourceKind::File(path.to_string_lossy().into_owned());
+                if !compiled
                     .iter()
                     .any(|project| project.diagnostics.contains_key(&kind))
-            {
-                dropped.insert(kind);
+                    && let Some((key, _)) = self
+                        .published
+                        .iter()
+                        .rev()
+                        .find(|(_, tracked)| tracked.files.contains(&kind))
+                {
+                    providers.insert(key);
+                }
             }
         }
 
@@ -207,7 +213,8 @@ impl State {
             .iter()
             .filter(|(key, tracked)| {
                 !compiled.iter().any(|compiled| &compiled.key == *key)
-                    && tracked.files.iter().any(|kind| dropped.contains(kind))
+                    && (providers.contains(key)
+                        || tracked.files.iter().any(|kind| dropped.contains(kind)))
             })
             .filter_map(|(_, tracked)| FoundProject::find(&tracked.path))
             .collect::<Vec<_>>();
@@ -370,12 +377,12 @@ impl State {
             cancelled: _,
         } = compiled;
 
-        let previous = if removed {
-            self.published.remove(&key)
-        } else {
+        // Keep publication order even after a project's compile is forgotten.
+        let previous = self.published.shift_remove(&key);
+        if !removed {
             let files = diagnostics.keys().cloned().collect();
-            self.published.insert(key.clone(), Tracked { path, files })
-        };
+            self.published.insert(key.clone(), Tracked { path, files });
+        }
 
         let removed = previous
             .map(|tracked| tracked.files)

@@ -765,6 +765,19 @@ async fn test_open_file_compiled_only_by_an_outer_project() {
     client.close(&scratch).await;
     fill_closed_projects(&mut client, &project).await;
     assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+    client.open(&scratch, "fn fresh() -> Int { 42 }").await;
+    client.sync().await;
+    let fresh = client.hover(&scratch, 0, 4).await;
+    assert_ne!(fresh, Value::Null);
+    assert_ne!(fresh, hover);
+
+    // Closing discards the editor text and restores the error on disk.
+    client.close(&scratch).await;
+    let published = project.published(&client.sync().await);
+    assert!(
+        published.contains(&"outer/inner/scratch.rue: [2, 1]".to_string()),
+        "{published:?}"
+    );
     client.open(&scratch, OTHER).await;
     client.sync().await;
     assert_eq!(client.hover(&scratch, 0, 4).await, hover);

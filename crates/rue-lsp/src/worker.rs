@@ -409,7 +409,7 @@ pub struct State {
     pub shared: Arc<Shared>,
     /// The files that each project last published diagnostics for, keyed by the project's
     /// canonical manifest (or entrypoint, if it doesn't have one).
-    pub published: HashMap<PathBuf, Tracked>,
+    pub published: IndexMap<PathBuf, Tracked>,
     /// The last compile of each project, which answers queries about its files, in the order they
     /// were compiled. Only a few are kept for projects that aren't open (see
     /// [`CLOSED_PROJECTS`](crate::project::CLOSED_PROJECTS)).
@@ -435,7 +435,7 @@ impl State {
     fn new(shared: Arc<Shared>) -> Self {
         Self {
             shared,
-            published: HashMap::new(),
+            published: IndexMap::new(),
             projects: IndexMap::new(),
             files: HashMap::new(),
             compilers: RefCell::default(),
