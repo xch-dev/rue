@@ -10,6 +10,7 @@ use indexmap::IndexMap;
 use rue_compiler::{FileTree, normalize_path};
 use rue_diagnostic::{Source, SourceKind};
 use rue_options::{Project, find_project};
+use tower_lsp_server::ls_types::FileChangeType;
 
 use crate::cache::Cache;
 use crate::paths;
@@ -118,7 +119,7 @@ impl State {
     /// and it's compiled again once the edits stop.
     pub fn recompile(
         &mut self,
-        changed: &[PathBuf],
+        changed: &[(PathBuf, FileChangeType)],
         edited: &[PathBuf],
         cancellable: bool,
     ) -> Diagnostics {
@@ -127,25 +128,16 @@ impl State {
         let mut lookups = edited.to_vec();
         let mut removed = Vec::new();
 
-        // A watched file can disappear from all its projects or be new to them (including
-        // after deletion or a failed load). Find those projects before compiling any of them:
-        // another event in the batch may already trigger one but leave callers in another
-        // out of date.
-        let watched = changed
+        // A previous notification may already have compiled a recreated file in one
+        // project while callers in another still see it as missing. Use the watch events
+        // to refresh every tracked entrypoint that includes an added or removed file.
+        let added_or_removed = changed
             .iter()
-            .filter_map(|path| Some((path, paths::canonical(path)?)))
-            .collect::<Vec<_>>();
-        let added_or_removed = watched
-            .iter()
-            .filter(|(client_path, _)| client_path.extension().is_some_and(|ext| ext == "rue"))
-            .filter(|(_, path)| {
-                let kind = SourceKind::File(path.to_string_lossy().into_owned());
-                !path.is_file()
-                    || !self
-                        .published
-                        .values()
-                        .any(|tracked| tracked.files.contains(&kind))
+            .filter(|(path, event)| {
+                matches!(*event, FileChangeType::CREATED | FileChangeType::DELETED)
+                    && path.extension().is_some_and(|ext| ext == "rue")
             })
+            .filter_map(|(path, _)| Some((path, paths::canonical(path)?)))
             .collect::<Vec<_>>();
         let mut enclosing = IndexMap::new();
 
@@ -185,12 +177,14 @@ impl State {
         let mut projects = IndexMap::new();
 
         for path in lookups {
-            if let Some(project) = FoundProject::find(&path) {
+            if let Some(project) = FoundProject::find(&path)
+                && !enclosing.contains_key(&project.key)
+            {
                 projects.entry(project.key.clone()).or_insert(project);
             }
         }
 
-        for path in changed {
+        for (path, _) in changed {
             if let Some(project) = FoundProject::find(path)
                 && self.published.contains_key(&project.key)
                 && !enclosing.contains_key(&project.key)
@@ -200,9 +194,7 @@ impl State {
         }
 
         // Preserve publication order among the projects that share a recreated file.
-        for (key, project) in enclosing {
-            projects.entry(key).or_insert(project);
-        }
+        projects.extend(enclosing);
 
         let mut compiled = removed
             .into_iter()
@@ -217,19 +209,20 @@ impl State {
         // A nested project may exclude a changed file. If so, refresh the last project that
         // reported it, including when an edit is discarded on close or its compile was evicted.
         let mut providers = HashSet::new();
-        let edits = edited.iter().filter_map(|path| paths::canonical(path));
-        for path in edits.chain(watched.into_iter().map(|(_, path)| path)) {
-            let kind = SourceKind::File(path.to_string_lossy().into_owned());
-            if !compiled
-                .iter()
-                .any(|project| project.diagnostics.contains_key(&kind))
-                && let Some((key, _)) = self
-                    .published
+        for path in edited.iter().chain(changed.iter().map(|(path, _)| path)) {
+            if let Some(path) = paths::canonical(path) {
+                let kind = SourceKind::File(path.to_string_lossy().into_owned());
+                if !compiled
                     .iter()
-                    .rev()
-                    .find(|(_, tracked)| tracked.files.contains(&kind))
-            {
-                providers.insert(key);
+                    .any(|project| project.diagnostics.contains_key(&kind))
+                    && let Some((key, _)) = self
+                        .published
+                        .iter()
+                        .rev()
+                        .find(|(_, tracked)| tracked.files.contains(&kind))
+                {
+                    providers.insert(key);
+                }
             }
         }
 

@@ -860,6 +860,107 @@ async fn test_recreated_file_refreshes_root_callers() {
 }
 
 #[tokio::test]
+async fn test_recreation_after_a_manifest_notification() {
+    let project = nested_project(Some(MANIFEST));
+    let path = "outer/inner/scratch.rue";
+    let scratch = project.uri(path);
+    let source = "export fn value() -> Int { 42 }";
+    project.write(path, source);
+    let mut client = Client::initialized().await;
+    client
+        .open(
+            &project.uri("main.rue"),
+            "fn main() -> Int { outer::inner::scratch::value() }",
+        )
+        .await;
+    client.sync().await;
+    client.open(&project.uri("outer/main.rue"), SOURCE).await;
+    client.sync().await;
+
+    project.remove(path);
+    client.watched(&[(&scratch, DELETED)]).await;
+    client.sync().await;
+    project.write(path, source);
+    // Outer already sees the new file when its manifest changes. Root still has an error.
+    client
+        .watched(&[(&project.uri("outer/Rue.toml"), CHANGED)])
+        .await;
+    client.sync().await;
+    client.watched(&[(&scratch, CREATED)]).await;
+    let created = project.published(&client.sync().await);
+    assert!(created.contains(&"main.rue: []".to_string()), "{created:?}");
+
+    // Replacing a file in one batch also invalidates callers, even if the path never went away.
+    project.write(path, OTHER);
+    client
+        .watched(&[(&scratch, DELETED), (&scratch, CREATED)])
+        .await;
+    let replaced = project.published(&client.sync().await);
+    assert!(
+        replaced.contains(&"main.rue: [1]".to_string()),
+        "{replaced:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_pending_edit_keeps_enclosing_project_order() {
+    let root = format!("{MANIFEST}\n[lints]\nunnecessary_plus = \"allow\"\n");
+    let project = nested_project(Some(&root));
+    let path = "outer/inner/scratch.rue";
+    let scratch = project.uri(path);
+    let outer = project.uri("outer/main.rue");
+    let mut client = Client::initialized().await;
+    client.open(&project.uri("main.rue"), SOURCE).await;
+    client.sync().await;
+    client.open(&outer, SOURCE).await;
+    client.sync().await;
+    client.set_debounce(TIMEOUT);
+
+    // Both notifications flush an edit to the last publisher.
+    project.remove(path);
+    client
+        .change(&outer, 2, &[&format!("// pending\n{SOURCE}")])
+        .await;
+    client.watched(&[(&scratch, DELETED)]).await;
+    let deleted = project.published(&client.sync().await);
+    assert!(
+        deleted.contains(&"outer/main.rue: [2]".to_string()),
+        "{deleted:?}"
+    );
+
+    project.write(path, OTHER);
+    client.change(&outer, 3, &[SOURCE]).await;
+    client.watched(&[(&scratch, CREATED)]).await;
+    let created = project.published(&client.sync().await);
+    assert!(
+        created.contains(&"outer/main.rue: [2]".to_string()),
+        "{created:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_close_after_delete_clears_all_enclosing_projects() {
+    let project = nested_project(Some(MANIFEST));
+    let path = "outer/inner/scratch.rue";
+    let scratch = project.uri(path);
+    let mut client = Client::initialized().await;
+    for name in ["main.rue", "outer/main.rue"] {
+        client.open(&project.uri(name), SOURCE).await;
+        client.sync().await;
+    }
+    client.open(&scratch, OTHER).await;
+    client.sync().await;
+    assert_ne!(client.hover(&scratch, 0, 4).await, Value::Null);
+
+    // Without a watcher, only the last provider is initially asked to refresh the file.
+    project.remove(path);
+    client.close(&scratch).await;
+    let closed = project.published(&client.sync().await);
+    assert!(closed.contains(&format!("{path}: []")), "{closed:?}");
+    assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+}
+
+#[tokio::test]
 async fn test_deleting_unreadable_file_restores_outer_project() {
     let project = nested_project(None);
     let outer = project.uri("outer/main.rue");

@@ -26,7 +26,7 @@ use rue_diagnostic::{Source, SourceKind};
 use rue_options::CompilerOptions;
 use tokio::sync::oneshot;
 use tower_lsp_server::Client;
-use tower_lsp_server::ls_types::{Diagnostic, MessageType, Uri};
+use tower_lsp_server::ls_types::{Diagnostic, FileChangeType, MessageType, Uri};
 
 use crate::cache::{Cache, HintOptions};
 use crate::paths::{Paths, document};
@@ -337,7 +337,7 @@ enum Job {
     Edit(PathBuf),
     /// Compiles the projects of files that changed, and of the ones the editor changed.
     Compile {
-        changed: Vec<PathBuf>,
+        changed: Vec<(PathBuf, FileChangeType)>,
         edited: Vec<PathBuf>,
         done: oneshot::Sender<Diagnostics>,
     },
@@ -387,7 +387,7 @@ impl Worker {
     /// diagnostics are also returned, once they're published.
     pub fn compile(
         &self,
-        changed: Vec<PathBuf>,
+        changed: Vec<(PathBuf, FileChangeType)>,
         edited: Vec<PathBuf>,
     ) -> oneshot::Receiver<Diagnostics> {
         let (done, receiver) = oneshot::channel();
@@ -519,7 +519,7 @@ impl State {
 
     fn compile_and_publish(
         &mut self,
-        changed: &[PathBuf],
+        changed: &[(PathBuf, FileChangeType)],
         edited: &[PathBuf],
         cancellable: bool,
     ) -> Diagnostics {
