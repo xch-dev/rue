@@ -17,12 +17,12 @@ use std::path::{Component, Path, PathBuf};
 use indexmap::IndexMap;
 use rowan::{NodeOrToken, TextRange, TextSize};
 use rue_ast::{
-    AstEnumItem, AstFunctionItem, AstGenericParameters, AstImportPath, AstNode, AstPathSegment,
-    AstStructFieldBinding, AstStructInitializerField, AstType,
+    AstEnumItem, AstFunctionItem, AstGenericParameters, AstImportPath, AstImportPathSegment,
+    AstItem, AstNode, AstPathSegment, AstStructFieldBinding, AstStructInitializerField, AstType,
 };
 use rue_compiler::{File, FileTree};
 use rue_diagnostic::SourceKind;
-use rue_hir::{Declaration, Namespace, Scope, ScopeId, Symbol, SymbolId};
+use rue_hir::{Declaration, ImportId, Item, Namespace, Scope, ScopeId, Symbol, SymbolId};
 use rue_lexer::{Lexer, TokenKind, string_value};
 use rue_parser::{SyntaxKind, SyntaxToken};
 use rue_types::{Type, TypeId};
@@ -433,7 +433,10 @@ impl Cache {
                 .iter()
                 .filter(|site| site.role == Role::Declaration)
                 .filter_map(|site| site.token.parent())
-                .any(|parent| is_module_member(parent.kind()));
+                .any(|parent| {
+                    parent.kind() == SyntaxKind::EnumVariant
+                        || AstItem::cast(parent).and_then(|item| item.name()).is_some()
+                });
 
         let namespaces = self.namespaces(plan.target);
         let files = self.tree.all_files();
@@ -474,14 +477,8 @@ impl Cache {
                     // A generic can hide the type of an enum without hiding its module.
                     let scope = plan.resolved.innermost(file, token.text_range());
                     let matches_target = |namespace| {
-                        let (item, import) = self.ctx.resolve_item_in(scope?, namespace, name)?;
-                        // A glob import can bind one declaration while another is just as likely.
-                        let declaration = Declaration::from(item);
-                        Some(
-                            std::iter::once(declaration)
-                                .chain(self.ctx.ambiguous_alternatives(import, declaration))
-                                .any(|decl| self.declaration_target(decl) == plan.target),
-                        )
+                        let binding = self.ctx.resolve_item_in(scope?, namespace, name)?;
+                        Some(self.could_refer_to(binding, plan.target))
                     };
                     if let Some(matches) = preferred_namespace(token).and_then(matches_target) {
                         return matches;
@@ -625,6 +622,23 @@ impl Cache {
             }
         }
 
+        // A file's own module takes precedence over its sibling files in a path like
+        // super::utils::number(), including when a skipped use goes through a named import.
+        let hides_sibling = |file: &File, token: &SyntaxToken| {
+            let scope = self.ctx.module(file.module).scope;
+            through_file_scope(token)
+                && self.has_target(
+                    self.ctx.scope(scope),
+                    &[Namespace::Module],
+                    old_name,
+                    plan.target,
+                )
+                && self
+                    .ctx
+                    .sibling_item(scope, Namespace::Module, new_name)
+                    .is_some()
+        };
+
         // And a reference to something else with the new name has to keep finding it, rather than
         // what's renamed
         for item in self.syntax_map.items() {
@@ -650,7 +664,13 @@ impl Cache {
                 continue;
             };
 
-            if !name_token(file, item.span, new_name).is_some_and(|token| is_unqualified(&token)) {
+            let Some(token) = name_token(file, item.span, new_name) else {
+                continue;
+            };
+            if hides_sibling(file, &token) {
+                return Err(conflict(file, item.span));
+            }
+            if !is_unqualified(&token) {
                 continue;
             }
 
@@ -676,22 +696,8 @@ impl Cache {
         // it can't, giving a declaration the name it uses may well be how the error is fixed
         for file in self.tree.all_files() {
             for (token, possible) in plan.resolved.unresolved_uses(file, new_name) {
-                // A file's own module takes precedence over its sibling files in a
-                // path like super::utils::number(), even though their scopes differ.
-                if possible.name == Some(Lookup::Path) && through_file_scope(&token) {
-                    let scope = self.ctx.module(file.module).scope;
-                    if self.has_target(
-                        self.ctx.scope(scope),
-                        &[Namespace::Module],
-                        old_name,
-                        plan.target,
-                    ) && self
-                        .ctx
-                        .sibling_item(scope, Namespace::Module, new_name)
-                        .is_some()
-                    {
-                        return Err(conflict(file, token.text_range()));
-                    }
+                if possible.name == Some(Lookup::Path) && hides_sibling(file, &token) {
+                    return Err(conflict(file, token.text_range()));
                 }
                 if !matches!(possible.name, Some(Lookup::Scopes | Lookup::Unknown)) {
                     continue;
@@ -780,9 +786,17 @@ impl Cache {
     ) -> bool {
         namespaces.iter().any(|&namespace| {
             scope
-                .item(namespace, name)
-                .is_some_and(|item| self.declaration_target(item.into()) == target)
+                .item_with_import(namespace, name)
+                .is_some_and(|binding| self.could_refer_to(binding, target))
         })
+    }
+
+    /// A glob import can bind one declaration while another is just as likely.
+    fn could_refer_to(&self, (item, import): (Item, Option<ImportId>), target: Target<'_>) -> bool {
+        let declaration = Declaration::from(item);
+        std::iter::once(declaration)
+            .chain(self.ctx.ambiguous_alternatives(import, declaration))
+            .any(|decl| self.declaration_target(decl) == target)
     }
 
     /// What a reference to an item in a scope is about.
@@ -936,17 +950,31 @@ impl<'a> Resolved<'a> {
 
 /// Whether the leading `super` segments walk out of exactly the inline modules in the file.
 fn through_file_scope(token: &SyntaxToken) -> bool {
-    let Some(segment) = token.parent().and_then(AstPathSegment::cast) else {
-        return false;
-    };
     let mut depth = 0;
-    let mut previous = segment.syntax().prev_sibling();
-    while let Some(prefix) = previous.and_then(AstPathSegment::cast) {
-        if prefix.name().is_none_or(|name| name.text() != "super") {
-            return false;
+    // A group like super::{utils} has a separate path inside the braces.
+    for segment in token
+        .parent_ancestors()
+        .take_while(|node| {
+            matches!(
+                node.kind(),
+                SyntaxKind::PathSegment | SyntaxKind::ImportPathSegment | SyntaxKind::ImportPath
+            )
+        })
+        .filter(|node| node.kind() != SyntaxKind::ImportPath)
+    {
+        let mut previous = segment.prev_sibling();
+        while let Some(prefix) = previous {
+            let name = AstPathSegment::cast(prefix.clone())
+                .and_then(|segment| segment.name())
+                .or_else(|| {
+                    AstImportPathSegment::cast(prefix.clone()).and_then(|segment| segment.name())
+                });
+            if name.is_none_or(|name| name.text() != "super") {
+                return false;
+            }
+            depth += 1;
+            previous = prefix.prev_sibling();
         }
-        depth += 1;
-        previous = prefix.syntax().prev_sibling();
     }
     depth > 0
         && depth
@@ -1046,20 +1074,6 @@ fn possible_use(token: &SyntaxToken) -> Option<PossibleUse> {
         }),
         _ => None,
     }
-}
-
-/// Whether the syntax declares something that a path can lead to.
-fn is_module_member(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::ModuleItem
-            | SyntaxKind::FunctionItem
-            | SyntaxKind::ConstantItem
-            | SyntaxKind::TypeAliasItem
-            | SyntaxKind::StructItem
-            | SyntaxKind::EnumItem
-            | SyntaxKind::EnumVariant
-    )
 }
 
 /// Checks that a name can be given to a declaration.

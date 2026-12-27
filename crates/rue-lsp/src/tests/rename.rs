@@ -3397,3 +3397,58 @@ fn test_rename_type_around_a_skipped_shorthand() {
         "#]],
     );
 }
+
+#[test]
+fn test_rename_hiding_a_sibling_through_an_import() {
+    for import in ["super::utils", "super::{utils}"] {
+        let source = format!(
+            "mod $0helpers {{ export fn number() -> Int {{ 1 }} }}\nmod user {{\n    import {import};\n    export fn f() -> Int {{ nope(utils::number()) }}\n}}\nfn main() -> Int {{ user::f() }}\n"
+        );
+        let project = project(&[
+            ("main.rue", &source),
+            ("utils.rue", "export fn number() -> Int { 2 }\n"),
+        ]);
+        let result = project.rename("utils");
+        assert!(result.starts_with("error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:3:"), "{result}");
+    }
+}
+
+#[test]
+fn test_rename_hiding_a_sibling_through_a_glob() {
+    for (first, second) in [("$0helpers", "helpers"), ("helpers", "$0helpers")] {
+        let source = format!(
+            "import a::*;\nimport b::*;\nmod a {{ export mod {first} {{ export fn number() -> Int {{ 1 }} }} }}\nmod b {{ export mod {second} {{ export fn number() -> Int {{ 2 }} }} }}\nfn main() -> Int {{\n    nope(utils::number())\n}}\n"
+        );
+        check_with_errors(
+            &[
+                ("main.rue", &source),
+                ("utils.rue", "export fn number() -> Int { 3 }\n"),
+            ],
+            "utils",
+            expect![[r#"
+                error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:6:10
+            "#]],
+        );
+    }
+}
+
+#[test]
+fn test_rename_around_a_nested_super_path() {
+    let source = "mod $0helpers {}\nmod user {\n    mod utils { export fn number() -> Int { 1 } }\n    mod inner { export fn f() -> Int {\n        nope(super::utils::number())\n    } }\n}\nfn main() -> Int { 0 }\n";
+    let sibling = ("utils.rue", "export fn number() -> Int { 2 }\n");
+    let renamed = project(&[("main.rue", source), sibling]).rename("utils");
+    assert_eq!(
+        renamed,
+        format!("main.rue:\n{}", source.replace("$0helpers", "utils"))
+    );
+    check_with_errors(
+        &[
+            ("main.rue", &source.replace("super::", "super::super::")),
+            sibling,
+        ],
+        "utils",
+        expect![[r#"
+            error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:5:28
+        "#]],
+    );
+}
