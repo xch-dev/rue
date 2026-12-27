@@ -208,7 +208,11 @@
 //!   along with the `CreateCoin`, which is any that isn't in another branch of the same `if`: on
 //!   the path that outputs both, the coin is recreated. In the body of a loop, or of a function
 //!   that calls itself, the other branch counts too, since one iteration can take one branch
-//!   and another the other (`Region::recursive`);
+//!   and another the other (`Region::recursive`). A function also calls itself through a
+//!   callee that an `if` chooses or that's read out of a struct, which the output walk doesn't
+//!   follow: such a call counts for every body being walked that it can run again
+//!   (`Walker::mark_reentered`). A pin in what a recursive call is given counts as well, since
+//!   the call may output it;
 //! - **computed**: computed from a `#[curried]` parameter (`Value::computed`), by hashing it or
 //!   deriving a value from it in another way, rather than being one or a part of one as it is
 //!   (`Value::bare`), a struct, tuple or list that holds one, or what a curried function returns
@@ -242,13 +246,30 @@
 //! that value holds on each path: after `let my_amount = if first { launcher_amount } else {
 //! proof.amount }`, asserting `my_amount` ties `my_amount - withdrawal`. Which value a node is,
 //! is a number that two nodes share when they're the same whenever the puzzle runs
-//! (`Walker::identity`): a binding wherever it's used, and two calls of a function with the same
-//! arguments. An amount is built from a value when it's that value or computed from it by
-//! arithmetic, on every path that it takes (`Walker::built_from`).
+//! (`Walker::identity`): a binding wherever it's used, two calls of a function with the same
+//! arguments, and a `for` loop or a lambda wherever what it captures is the same
+//! (`Walker::closure_identity`). An amount is built from a value when it's that value or computed
+//! from it by arithmetic, on every path that it takes, also when it's read back out of a struct
+//! or a pair that's written in the same function, or taken from the struct that an update takes
+//! its other fields from (`Walker::built_from`). All of this only holds for a value that the
+//! puzzle is told on some path, by the solution or by what's curried: one that it computes from
+//! constants alone is the same wherever it's written, named or not, so `AssertMyAmount { amount:
+//! ONE }` says nothing about `claimed + ONE`.
 //!
 //! An assertion that's built in a fold doesn't tie anything if a later iteration can drop it
 //! while keeping the coins (`Asserted::kept`, by the rule that `Walker::drop_unkept` has for what
-//! binds).
+//! binds). An iteration that drops what the one before asserted only asserts the same thing again
+//! if nothing of the iteration picks what's asserted: neither the solution data in it, nor which
+//! value it is, may be read from the loop's item or from its result so far. An `if` on the item
+//! that picks between two values from outside of the loop reads it without any of the item's data
+//! ending up in the value (`Walker::identity_reads`). A function that calls itself is judged the
+//! same way, since each call can output only a part of what the call inside of it returned
+//! (`Walker::exit_loop`), and what's asserted in an argument of a recursive call ties nothing.
+//!
+//! An assertion of a part of a value whose parts aren't told apart, such as what's read from a
+//! struct after it's cast to another layout, asserts none of the solution data that it holds,
+//! which names the whole value there (`Value::inexact`). It only ties what's built from that very
+//! value.
 //!
 //! For the value of a call, the callee is also seen into when it's one of several functions of
 //! the puzzle's own: chosen by an `if` or an early `return`, returned by another function, or
@@ -267,17 +288,25 @@
 //! one; an amount that's all what a call that can't be seen into returned isn't judged, even when
 //! the puzzle has rules about it, and that includes a function from the solution, one of the
 //! puzzle's own that's an item of the list that a loop goes through, that's read by another layout
-//! than it's written in, that's reached through more than 32 bindings, fields and calls, or that's
-//! one of more than eight; a puzzle hash is only recognized as the coin's own when it's pinned or
+//! than it's written in, that's reached through more than 32 bindings, fields, calls and branches
+//! (an `if` that chooses takes three of them, so ten `if`s that each choose between two uses of
+//! the one before are too many), or that's one of more than eight; a puzzle hash is only
+//! recognized as the coin's own when it's pinned or
 //! computed from a `#[curried]` value, so a puzzle without markers is only recognized by a pin, and
 //! one whose curried values are captured by a fold's state isn't (`captured_by_loop` carries taint
 //! only); a pinned puzzle hash has to be the asserted value itself, so `AssertMyPuzzleHash {
-//! puzzle_hash: wrap(inner) }` pins nothing that's recognized; a curried function's result is a
+//! puzzle_hash: wrap(inner) }` pins nothing that's recognized, and neither does a value that's
+//! cast to `Any` and narrowed back (`let ph = my_ph as Any; assert ph is Bytes32;`); whether a
+//! call that the output walk doesn't follow can run a body again is read from the functions that
+//! the program refers to there, so one that's only reached through what a parameter holds isn't
+//! seen to; a curried function's result is a
 //! destination, even if it wraps the coin's own puzzle; only struct initializers of a condition
 //! variant are examined, so a `CreateCoin` that's built by a cast or as a raw pair, passed through
 //! from the solution or returned by an inner puzzle isn't; an argument inside of a spread field is
 //! only found where the types say how the field is laid out; entrypoints whose return type lists no
-//! condition element are skipped; a recursive function's deeper iterations aren't examined; whether
+//! condition element are skipped; a recursive function's deeper iterations aren't examined, so an
+//! amount that's tied in the first call and built from another argument in the ones inside of it
+//! (`go(xs.rest, xs.first)`) isn't reported; whether
 //! the coin itself is one that the puzzle made (its lineage), and whether the state in a computed
 //! puzzle hash matches the new amount, aren't checked.
 //!
@@ -297,13 +326,24 @@
 //! `payments.first.amount`; asserting `change + total(payments)` ties `change` too); the same
 //! expression that's written twice isn't known to be the same value (`AssertMyAmount { amount: if f
 //! { a } else { b } }` next to `amount: if f { a } else { b }`), and neither is a field that's read
-//! twice from a value that an `if` chooses, so such a value has to be bound once and used twice; an
+//! twice from a value that an `if` chooses or that's cast to another layout, so such a value has
+//! to be bound once and used twice; a fold or a function that calls itself, and that outputs only
+//! a part of what the iteration before built, is reported when what each iteration asserts is
+//! read from one of its own parameters, even one that's passed on unchanged (`go(xs.rest,
+//! my_amount)`) or an item that doesn't change the value; a pin in an argument of a recursive
+//! call counts even if the call drops it; a call that the output walk doesn't follow, whose callee
+//! may be something that the analysis can't find, makes a pin in the other branch of any `if`
+//! count; a condition in a field of a struct that's read by a field access that isn't resolved
+//! (through two calls, from a loop's item, from what an `if` chooses) is examined whichever field
+//! is read, so a `CreateCoin` in a field that isn't output is reported, and an assertion there
+//! doesn't count; an
 //! amount that's built from the asserted value on some of its paths only is reported with what it's
 //! built from on all of them; an asserted amount that's a constant ties what's built from a
 //! `#[curried]` value, but not what's built from the same constant and a value from the solution
 //! (`AssertMyAmount { amount: 1000 }` next to `amount: 1000 - withdrawal`), which looks the same as
-//! a claim that has nothing to do with it (a constant that's named or bound once is the same value
-//! in both places, and ties it); a destination that a recursive function picks out of a curried
+//! a claim that has nothing to do with it, whether the constant is written twice, named or bound
+//! once (an amount that's curried is tied); a destination that a recursive function picks out of a
+//! curried
 //! list (`nth(destinations, index)`) is taken for a hash that's computed from the list, since what
 //! the deeper calls do with their arguments isn't seen (a `for` loop over the list is silent); an
 //! inner puzzle's amount that the puzzle changes by a value from the solution is judged, and the
@@ -903,6 +943,13 @@ fn reachable_functions(db: &Database, root: HirId) -> HashSet<SymbolId> {
         stack.extend(node.children());
     }
     functions
+}
+
+/// A number for what's hashed (see `Walker::identity`).
+fn identity_number(parts: impl Hash) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    parts.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The solution data of an entrypoint: its parameters not marked `#[curried]`, which whoever
@@ -2533,6 +2580,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         frames: HashMap::new(),
         identities: HashMap::new(),
         identity_reads: HashSet::new(),
+        captured: HashMap::new(),
         call_bodies: Vec::new(),
         built: HashMap::new(),
         built_cut: 0,
@@ -2546,6 +2594,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         via: Vec::new(),
         whole_refs: HashMap::new(),
         unresolved: false,
+        field_base: 0,
         reach_steps: 0,
         reach_via: Vec::new(),
         reach_functions: Vec::new(),
@@ -4975,9 +5024,10 @@ struct Asserted {
     /// update takes from the value that it updates, or the part of a spread field that's laid out
     /// where an argument is read (`ARGUMENT_INSIDE`). Only `unchecked_recreate` reads these.
     synthetic: bool,
-    /// Unset once a fold that the struct is built in may not output it: a later iteration can
-    /// drop what an earlier one built, so an assertion of the coin's amount there may not be
-    /// output along with the coins that the fold keeps (see `Walker::drop_unkept`). Only
+    /// Unset once a fold, or a function that calls itself, that the struct is built in may not
+    /// output it: a later iteration can drop what an earlier one built, so an assertion of the
+    /// coin's amount there may not be output along with the coins that are kept (see
+    /// `Walker::drop_unkept_assertions`). Only
     /// `unchecked_recreate` reads it, and only for what ties an amount: a pin that may be
     /// dropped can still be output.
     kept: bool,
@@ -5111,6 +5161,8 @@ struct Walker<'a> {
     /// The functions whose parameters the identity being looked for was read from, so far (see
     /// `identity_reads`).
     identity_reads: HashSet<SymbolId>,
+    /// Memoized parameters that a loop or a lambda captures (see `captures`).
+    captured: HashMap<SymbolId, Rc<Vec<SymbolId>>>,
     /// Memoized sets of what a value is built from, by node, innermost frame and the functions
     /// being walked (see `built_from`), how often the steps cut one short, and the functions
     /// whose bodies it's inside of.
@@ -5140,6 +5192,13 @@ struct Walker<'a> {
     /// Whether a field access was walked for uses only, since what it reads couldn't be resolved:
     /// what it passes through is found by `reach` instead.
     unresolved: bool,
+    /// How many such field accesses the node being walked is what's read from, each reached
+    /// through bindings, calls and branches only: `x.inner.condition` is two, down to the
+    /// struct that `x` is, and one inside of it. A struct that's found there isn't the item of
+    /// the list that the access is: one of its fields is, so a condition in a field is one
+    /// that may be output, not the data of an item that isn't a condition (see
+    /// `Candidate::enclosing`). Which field isn't known, so each is examined.
+    field_base: usize,
     /// How many nodes `reach` has visited, against the step budget.
     reach_steps: usize,
     /// The bindings and parameters that `reach` is following a value through.
@@ -5497,44 +5556,16 @@ impl Walker<'_> {
         frame: usize,
         steps: &mut usize,
     ) -> Option<u64> {
-        fn number(parts: impl Hash) -> u64 {
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            parts.hash(&mut hasher);
-            hasher.finish()
-        }
         match self.db.hir(hir).clone() {
             Hir::Unresolved => None,
             Hir::Reference(symbol) => match self.db.symbol(symbol) {
                 Symbol::Binding(binding) => self.identity(binding.value.hir, env, steps),
                 Symbol::Constant(constant) => self.identity(constant.value.hir, env, steps),
-                Symbol::Parameter(_) => match lookup_arg(env, symbol) {
-                    Some((args, held)) if args.len() == 1 && !held.is_loop => {
-                        self.identity_reads.insert(held.callee);
-                        let caller = held.caller.clone();
-                        self.identity(args[0], &caller, steps)
-                    }
-                    // A loop's parameter holds something else each iteration, and a spread
-                    // parameter holds several arguments: the same value only where the body
-                    // that reads it is walked
-                    Some((_, held)) => {
-                        self.identity_reads.insert(held.callee);
-                        // The arguments aren't looked at, so what they're read from isn't known
-                        if !held.is_loop {
-                            self.read_frames(env);
-                            self.read_frames(&held.caller.clone());
-                        }
-                        Some(number(("parameter", symbol.index(), held.id)))
-                    }
-                    None if self.sources.contains(&symbol) || self.curried.contains(&symbol) => {
-                        Some(number(("parameter", symbol.index())))
-                    }
-                    None => None,
-                },
+                Symbol::Parameter(_) => self.parameter_identity(symbol, env, steps),
                 Symbol::Function(function) if function.kind == FunctionKind::Loop => {
-                    self.read_frames(env);
-                    Some(number(("function", symbol.index(), frame)))
+                    self.closure_identity("function", symbol, env, steps)
                 }
-                Symbol::Function(_) => Some(number(("function", symbol.index()))),
+                Symbol::Function(_) => Some(identity_number(("function", symbol.index()))),
                 _ => None,
             },
             Hir::Cast(inner) => self.identity(inner, env, steps),
@@ -5547,7 +5578,7 @@ impl Walker<'_> {
                     self.identity(body, &body_env, steps)
                 } else {
                     self.read_frames(env);
-                    Some(number(("node", hir.index(), frame)))
+                    Some(identity_number(("node", hir.index(), frame)))
                 }
             }
             // A branch that raises has no value
@@ -5555,27 +5586,158 @@ impl Walker<'_> {
                 let (branch, branch_env) = self.same_value(hir, env)?;
                 self.identity(branch, &branch_env, steps)
             }
-            Hir::Lambda(symbol) => {
-                self.read_frames(env);
-                Some(number(("lambda", symbol.index(), frame)))
-            }
-            Hir::Program(symbol) => Some(number(("program", symbol.index()))),
+            Hir::Lambda(symbol) => self.closure_identity("lambda", symbol, env, steps),
+            Hir::Program(symbol) => Some(identity_number(("program", symbol.index()))),
             Hir::FunctionCall(call) => {
                 let function = self.identity(call.function, env, steps)?;
                 let mut args = Vec::new();
                 for &arg in &call.args {
                     args.push(self.identity(arg, env, steps)?);
                 }
-                Some(number(("call", function, args, call.nil_terminated)))
+                Some(identity_number((
+                    "call",
+                    function,
+                    args,
+                    call.nil_terminated,
+                )))
             }
             node => {
                 let mut children = Vec::new();
                 for child in node.children() {
                     children.push(self.identity(child, env, steps)?);
                 }
-                Some(number(("node", hir.index(), children)))
+                Some(identity_number(("node", hir.index(), children)))
             }
         }
+    }
+
+    /// The identity of what a parameter holds where it's read.
+    fn parameter_identity(
+        &mut self,
+        symbol: SymbolId,
+        env: &Env,
+        steps: &mut usize,
+    ) -> Option<u64> {
+        match lookup_arg(env, symbol) {
+            Some((args, held)) if args.len() == 1 && !held.is_loop => {
+                self.identity_reads.insert(held.callee);
+                let caller = held.caller.clone();
+                self.identity(args[0], &caller, steps)
+            }
+            // A loop's parameter holds something else each iteration: the same value only
+            // where the body that reads it is walked. So does one with another number of
+            // arguments than one, which only a program that doesn't compile has.
+            Some((_, held)) => {
+                self.identity_reads.insert(held.callee);
+                // The arguments aren't looked at, so what they're read from isn't known
+                if !held.is_loop {
+                    self.read_frames(env);
+                    self.read_frames(&held.caller.clone());
+                }
+                Some(identity_number(("parameter", symbol.index(), held.id)))
+            }
+            None if self.sources.contains(&symbol) || self.curried.contains(&symbol) => {
+                Some(identity_number(("parameter", symbol.index())))
+            }
+            None => None,
+        }
+    }
+
+    /// The identity of a `for` loop's function or of a lambda, which capture what's around
+    /// them: the same function wherever the parameters that its body reads from outside hold
+    /// the same values. So a loop that's bound once is the same value where it's asserted and
+    /// inside of another loop that continues it, while one that reads an enclosing loop's item
+    /// is another one each iteration.
+    fn closure_identity(
+        &mut self,
+        kind: &str,
+        symbol: SymbolId,
+        env: &Env,
+        steps: &mut usize,
+    ) -> Option<u64> {
+        let mut held = Vec::new();
+        for parameter in self.captures(symbol).iter().copied() {
+            // One that's not in scope here is a parameter of a function inside of this one
+            let in_scope = lookup_arg(env, parameter).is_some()
+                || self.sources.contains(&parameter)
+                || self.curried.contains(&parameter);
+            if in_scope {
+                held.push((
+                    parameter.index(),
+                    self.parameter_identity(parameter, env, steps)?,
+                ));
+            }
+        }
+        Some(identity_number((kind, symbol.index(), held)))
+    }
+
+    /// The parameters that the body of a loop or a lambda can read besides its own: what it
+    /// captures, and the parameters of the loops and lambdas that it refers to, which is more
+    /// than it captures when one of them is inside of it. Those aren't in scope where the
+    /// function is written, which is how `closure_identity` tells them apart; when one is,
+    /// since the function is referred to from inside of that loop, the identity only says less
+    /// often that two values are the same. The parameters of a loop around it are never left
+    /// out, though its body refers to that loop when it reads the result so far: an inner loop
+    /// that reads the outer one's item is another function each iteration.
+    ///
+    /// Bindings and constants are looked through, since what they read is read where they're
+    /// used. Other functions aren't: one that's declared by itself captures nothing.
+    fn captures(&mut self, function: SymbolId) -> Rc<Vec<SymbolId>> {
+        if let Some(known) = self.captured.get(&function) {
+            return known.clone();
+        }
+        let db = self.db;
+        let mut read: HashSet<SymbolId> = HashSet::new();
+        let mut visited: HashSet<HirId> = HashSet::new();
+        let mut stack: Vec<HirId> = Vec::new();
+        let mut own: &[SymbolId] = &[];
+        if let Symbol::Function(function) = db.symbol(function) {
+            own = &function.parameters;
+            stack.push(function.body);
+        }
+        while let Some(hir) = stack.pop() {
+            if !visited.insert(hir) {
+                continue;
+            }
+            let node = db.hir(hir);
+            match node {
+                Hir::Reference(symbol) => match db.symbol(*symbol) {
+                    Symbol::Parameter(_) => {
+                        read.insert(*symbol);
+                    }
+                    Symbol::Binding(binding) => stack.push(binding.value.hir),
+                    Symbol::Constant(constant) => stack.push(constant.value.hir),
+                    Symbol::Function(function) if function.kind == FunctionKind::Loop => {
+                        stack.push(function.body);
+                    }
+                    _ => {}
+                },
+                Hir::Lambda(symbol) | Hir::Program(symbol) => {
+                    if let Symbol::Function(function) = db.symbol(*symbol) {
+                        stack.push(function.body);
+                    }
+                }
+                Hir::Block(block) => {
+                    for statement in &block.statements {
+                        if let Statement::Let(symbol, _) = statement
+                            && let Symbol::Binding(binding) = db.symbol(*symbol)
+                        {
+                            stack.push(binding.value.hir);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(node.children());
+        }
+        let mut captured: Vec<SymbolId> = read
+            .into_iter()
+            .filter(|parameter| !own.contains(parameter))
+            .collect();
+        captured.sort_unstable_by_key(Id::index);
+        let captured = Rc::new(captured);
+        self.captured.insert(function, captured.clone());
+        captured
     }
 
     /// Records that a value is read from everything that's in scope where it's written (see
@@ -5665,6 +5827,32 @@ impl Walker<'_> {
             }
             Hir::Unary(UnaryOp::Plus | UnaryOp::Neg, child) => {
                 held.extend(common(self, vec![child], &env));
+            }
+            // A field of a struct or a pair that's written in the same function, read through
+            // bindings: what's written for it (`let p = Payment { amount: m - w, .. }; p.amount`)
+            Hir::FieldAccess(access) if matches!(access.kind, FieldKind::Path(_)) => {
+                if let Some(field) = self.resolve_field(access.value, &access.name) {
+                    held.extend(common(self, vec![field], &env));
+                }
+            }
+            // Likewise a part of a pair, which only a pair that's written as one has: a struct
+            // can have a field of that name somewhere else
+            Hir::Unary(op @ (UnaryOp::First | UnaryOp::Rest), child) => {
+                let mut base = child;
+                for _ in 0..CALLEE_DEPTH {
+                    match self.db.hir(base) {
+                        Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                            Symbol::Binding(binding) => base = binding.value.hir,
+                            Symbol::Constant(constant) => base = constant.value.hir,
+                            _ => break,
+                        },
+                        _ => break,
+                    }
+                }
+                if let Hir::Pair(first, rest) = self.db.hir(base) {
+                    let part = if op == UnaryOp::First { *first } else { *rest };
+                    held.extend(common(self, vec![part], &env));
+                }
             }
             Hir::FunctionCall(call) => {
                 match self.visible_callee(call.function, &env, CALLEE_DEPTH) {
@@ -6874,6 +7062,14 @@ impl Walker<'_> {
             self.note_reached(hir, env, region, structure, &read_as);
             self.projecting += 1;
         }
+        // What a field is read from isn't the item that the field is (see `field_base`): each
+        // struct on the way in is what one of the pending reads reads from. A list or a pair
+        // isn't counted, since a loop reads each item of its list as the first one: every
+        // struct in it is one that the field may be read from.
+        let field_base = self.field_base;
+        if matches!(self.db.hir(hir), Hir::Struct(_)) {
+            self.field_base = field_base.saturating_sub(1);
+        }
         match self.db.hir(hir) {
             Hir::List(list) => {
                 let list_type = self.db.hir_type(hir);
@@ -7157,7 +7353,8 @@ impl Walker<'_> {
                     // (a `Morph`, or a returned struct holding a conditions field) can hold
                     // conditions in its fields. The struct itself encloses them, so a condition
                     // nested inside a condition's fields is data and binds nothing.
-                    self.enclosing.push((hir, self.in_list_item));
+                    self.enclosing
+                        .push((hir, self.in_list_item && field_base == 0));
                     let saved = self.in_list_item;
                     let path = paths.get(&field.name);
                     let shape = match &*self.shape {
@@ -7235,8 +7432,27 @@ impl Walker<'_> {
                     });
                     // Each field that the struct takes from the value it updates, by name: the
                     // amount of `CreateCoin { ...template, puzzle_hash }` is `template.amount`
+                    let base = match self.db.hir(tail.value) {
+                        Hir::FieldAccess(access) if is_rest_step(&access.name) => access.value,
+                        _ => tail.value,
+                    };
                     for (name, field_value) in self.tail_fields(initializer, env, FIELDS_DEPTH) {
                         self.push_synthetic(hir, &name, &field_value, instance, region, structure);
+                        // The amount that's taken from the value that's updated is built from
+                        // what's written for it there
+                        let is_amount =
+                            paths.get(&name).map(Vec::as_slice) == Some(&SECOND_ARGUMENT[..]);
+                        if is_amount && let Some(field) = self.resolve_field(base, &name) {
+                            let mut steps = BUILT_STEPS;
+                            let mut held: Vec<u64> = self
+                                .built_from(field, env, &mut steps)
+                                .into_iter()
+                                .collect();
+                            held.sort_unstable();
+                            if let Some(record) = self.asserted.last_mut() {
+                                record.built_from = held;
+                            }
+                        }
                     }
                     if !tail_value.taint.is_empty() || tail_value.unknown {
                         self.candidates.push(Candidate {
@@ -7257,12 +7473,16 @@ impl Walker<'_> {
                             fallback_srcloc: self.fallback_srcloc(hir),
                         });
                     }
-                    self.enclosing.push((hir, self.in_list_item));
+                    self.enclosing
+                        .push((hir, self.in_list_item && field_base == 0));
                     // Only a list has a tail, which is what comes after each of the fields
                     let path = vec![TypePath::Rest; initializer.fields.len()];
                     let tail_as = self.read_part(&read_as, Some(initializer.ty), &path);
                     let written = initializer.fields.iter().map(|field| field.name.clone());
                     self.positions.push(Position::Tail(written.collect()));
+                    // A field that isn't written is read from the value that's updated, which
+                    // is as much what a pending read reads from as this struct is
+                    self.field_base = field_base;
                     self.walk_same(&tail_as, tail.value, env, region, structure);
                     self.positions.pop();
                     self.enclosing.pop();
@@ -7337,7 +7557,9 @@ impl Walker<'_> {
                                 self.visiting.remove(&symbol);
                             } else {
                                 self.unresolved = true;
+                                self.field_base += 1;
                                 self.walk_output(access.value, env, region, false);
+                                self.field_base -= 1;
                             }
                         }
                         None => {
@@ -7369,7 +7591,9 @@ impl Walker<'_> {
                                     whole,
                                 });
                                 let whole = Self::read_whole(&read_as, &access.kind);
+                                self.field_base += 1;
                                 self.walk_same(&whole, access.value, env, region, false);
+                                self.field_base -= 1;
                                 self.cut_field = None;
                                 self.unresolved = true;
                             }
@@ -7976,6 +8200,7 @@ impl Walker<'_> {
         if is_other_tuple {
             self.projecting -= 1;
         }
+        self.field_base = field_base;
     }
 
     /// Whether the value at this node is output whole, as conditions passed through: in output
@@ -9279,15 +9504,22 @@ impl Walker<'_> {
         let mut elsewhere = false;
         let mut steps = PREIMAGE_STEPS;
         let mut stack: Vec<CalleePath> = vec![(hir, env.to_vec(), Vec::new(), CALLEES_DEPTH)];
+        let mut seen: HashSet<(HirId, Option<usize>, Vec<String>)> = HashSet::new();
         while let Some((hir, env, mut fields, depth)) = stack.pop() {
-            let Some(left) = steps.checked_sub(1) else {
-                return (Vec::new(), true);
-            };
-            steps = left;
             if depth == 0 {
                 elsewhere = true;
                 continue;
             }
+            // Paths that lead to the same node, to read the same fields from, find the same
+            // functions: without this, `if`s that each choose between two uses of the one
+            // before double the paths at every level
+            if !seen.insert((hir, env.last().map(|frame| frame.id), fields.clone())) {
+                continue;
+            }
+            let Some(left) = steps.checked_sub(1) else {
+                return (Vec::new(), true);
+            };
+            steps = left;
             let depth = depth - 1;
             // The same function is found once. One that captures what's around it, a lambda or
             // a loop, is another one in each environment that it's written in.

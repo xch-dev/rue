@@ -22,7 +22,8 @@
 //!   `AssertMyPuzzleHash`, or as the puzzle hash of the `coinid` that an `AssertMyCoinId` asserts,
 //!   which can be output along with it. That's any that isn't in another branch of the same
 //!   `if`, and in a loop or a recursive function that one too, since another iteration can take
-//!   the other branch; or
+//!   the other branch, also when the function calls itself through a callee that an `if` chooses
+//!   or that's stored in a struct; or
 //! - **computed** from a `#[curried]` value: the puzzle's own hash, which it can only know by
 //!   being given it when the coin is created, with the state that the next coin has. A
 //!   `#[curried]` puzzle hash as it is, also when it's read back out of a struct or a list that
@@ -34,14 +35,18 @@
 //! which holds the amount. An assertion asserts what its value holds on every path that the
 //! value takes, and the value itself: after `let my_amount = if first { launcher_amount } else {
 //! proof.amount }`, asserting `my_amount` ties `my_amount - withdrawal`, though neither of the
-//! two values is asserted on every path. An assertion of an amount with no solution data in it
+//! two values is asserted on every path. That's only so for a value that the puzzle is told, by
+//! the solution or by what's curried: a constant is the same wherever it's written, so asserting
+//! `ONE` says nothing about `claimed + ONE`. An assertion of an amount with no solution data in it
 //! (`AssertMyAmount { amount: 1 }`, a curried balance) says what the coin holds without the
 //! solution, which ties a new amount that's built from a `#[curried]` value. An amount that the
 //! puzzle fixes isn't reported, and neither is one that comes out of a call that can't be seen
 //! into: a layer that wraps the coins of its inner puzzle has no say in their amounts.
 //! Conditions are recognized by opcode, and which path outputs what is the same must analysis as
 //! `malleable_condition`'s, so an assertion in one branch of an `if` doesn't cover a recreation
-//! in the other, and neither does one that a fold may drop.
+//! in the other, and neither does one that a fold, or a function that calls itself, may drop: an
+//! iteration that outputs only a part of what the one before built, and asserts something that
+//! its own item picks, leaves the earlier coins with nothing that's asserted.
 //!
 //! The analysis ([`rue_hir::solution_flows`]) shares one walk with `malleable_condition`,
 //! `passthrough_conditions` and `unbound_announcement`.
@@ -51,7 +56,9 @@
 //! a new amount that's only compared with the asserted one (`assert new_amount > my_amount`) is
 //! reported, since checks inside of the program aren't seen; the same expression that's written
 //! twice isn't known to be the same value, so a value that an `if` chooses has to be bound once
-//! to be asserted and continued; a puzzle whose parameters aren't marked `#[curried]` is only
+//! to be asserted and continued; an asserted constant doesn't tie a new amount that's built from
+//! the same constant and a value from the solution (`1000 - withdrawal`), named or not; a puzzle
+//! whose parameters aren't marked `#[curried]` is only
 //! recognized by a pinned puzzle hash; a coin that's created for another puzzle whose hash is
 //! computed from a `#[curried]` value is taken for a recreation, and so is a destination that a
 //! recursive function picks out of a curried list; an amount that the puzzle fixes isn't
