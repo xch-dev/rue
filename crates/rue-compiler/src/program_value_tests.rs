@@ -752,6 +752,18 @@ fn function_that_exposes_its_own_program_is_an_error() {
             export fn main() -> Bytes32 { hash(puzzle) }",
         ),
         (
+            "a function in the solution of a hashed puzzle that uses it as a value",
+            "fn puzzle(run: fn(value: Any) -> Bytes32) -> Bytes32 { run(puzzle) }
+            fn outer(run: fn(value: Any) -> Bytes32) -> Bytes32 { run(puzzle) }
+            export fn main() -> Bytes32 { hash(outer) }",
+        ),
+        (
+            "a function in the solution of a hashed puzzle that calls it",
+            "fn puzzle(run: fn(value: Any) -> Bytes32) -> Bytes32 { run(puzzle) }
+            fn outer(run: fn(value: Any) -> Bytes32) -> Bytes32 { puzzle(run) }
+            export fn main() -> Bytes32 { hash(outer) }",
+        ),
+        (
             "an item of a list in reverse",
             "struct Job { run: fn(x: Int) -> Int, data: Any }
             fn reverse(jobs: List<Job>, reversed: List<Job>) -> List<Job> {
@@ -804,6 +816,19 @@ export fn both() -> Bytes32 {
 
     // The hashes in `both` are only wrong because of the other two, so they aren't reported too
     assert_eq!(program_value_errors(source), ["pong", "ping"]);
+
+    // A function in the solution of a puzzle that's only hashed can hash them too
+    let source = "
+fn ping(run: fn(value: Any) -> Bytes32) -> Bytes32 { run(pong) }
+fn pong(run: fn(value: Any) -> Bytes32) -> Bytes32 { run(ping) }
+fn outer(run: fn(value: Any) -> Bytes32) -> Bytes32 { ping(run) }
+export fn main() -> Bytes32 { hash(outer) }
+";
+
+    assert_eq!(
+        program_value_errors(source),
+        ["pong and ping", "ping and pong"]
+    );
 }
 
 #[test]

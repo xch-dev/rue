@@ -1310,15 +1310,15 @@ impl<'a> Evaluator<'a> {
     }
 
     /// A function whose program is hashed is usually a puzzle of its own, so it can be called from
-    /// outside of this one, like an entrypoint.
+    /// outside of this one, like an entrypoint. A guard counts too, since that's how a tree hash
+    /// that isn't an operator goes through it.
     fn evaluate_built_program(
         &mut self,
         value: FunctionValue,
         positions: &BTreeSet<Position>,
         inspection: Inspection<'_>,
     ) {
-        if !self.db.uses_itself(value.function)
-            || self.built_programs.contains(&value.function)
+        if self.built_programs.contains(&value.function)
             || !positions
                 .iter()
                 .any(|position| self.is_inspected(position, inspection))
@@ -1328,9 +1328,10 @@ impl<'a> Evaluator<'a> {
 
         self.built_programs.insert(value.function);
 
+        let program = self.program_of_call(value);
         let arguments = self.unknown_arguments(value.function);
         self.call(CallKey {
-            program: Some(value.function),
+            program,
             code: Code::Symbol(value.function),
             parents: Vec::new(),
             arguments,
