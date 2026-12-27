@@ -4609,7 +4609,7 @@ struct Unexamined {
 
 /// What a memoized value depends on (see `Walker::memo`).
 type MemoKey = (HirId, usize, u64, Option<Vec<SymbolId>>, usize);
-type FrameKey = (HirId, usize, u64, Option<Vec<SymbolId>>, SymbolId);
+type FrameKey = (HirId, usize, u64, Option<Vec<SymbolId>>, SymbolId, usize);
 
 /// The field read from a node that's the base of a field access.
 struct CutField {
@@ -4748,6 +4748,14 @@ struct Part {
 /// hashed into the value rather than the value itself (or, for `Find::CoinId`, whether the value
 /// is a `coinid`).
 type HashedPath = (HirId, Vec<Rc<Frame>>, bool);
+
+/// A function that a call's callee can be, and the environment that it's written in.
+type Callee = (SymbolId, FunctionSymbol, Vec<Rc<Frame>>);
+
+/// A node that `Walker::visible_callees` is still to look at: the environment it's written in,
+/// the fields that are still to be read from its value (the first one to read last), and how
+/// many more steps the path to it may take.
+type CalleePath = (HirId, Vec<Rc<Frame>>, Vec<String>, usize);
 
 /// What `Walker::paths_of` looks for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5295,8 +5303,13 @@ impl Walker<'_> {
                             if !self.visiting.contains(&symbol)
                                 && !is_std_tree_hash(self.db, &function) =>
                         {
-                            callee_env
-                                .push(self.value_frame(hir, symbol, &function, &call.args, &env));
+                            let frame = self.value_frame(
+                                hir,
+                                (symbol, &function, &callee_env),
+                                &call.args,
+                                &env,
+                            );
+                            callee_env.push(frame);
                             stack.push((function.body, callee_env, depth - 1));
                         }
                         _ => paths.push((hir, env, false)),
@@ -5490,7 +5503,13 @@ impl Walker<'_> {
                             && !self.building.contains(&symbol)
                             && !is_std_tree_hash(self.db, &function) =>
                     {
-                        callee_env.push(self.value_frame(hir, symbol, &function, &call.args, &env));
+                        let frame = self.value_frame(
+                            hir,
+                            (symbol, &function, &callee_env),
+                            &call.args,
+                            &env,
+                        );
+                        callee_env.push(frame);
                         self.building.push(symbol);
                         held.extend(common(self, vec![function.body], &callee_env));
                         self.building.pop();
@@ -5612,7 +5631,10 @@ impl Walker<'_> {
                                 None
                             } else {
                                 let frame = self.value_frame(
-                                    cursor.0, symbol, &function, &call.args, &cursor.1,
+                                    cursor.0,
+                                    (symbol, &function, &callee_env),
+                                    &call.args,
+                                    &cursor.1,
                                 );
                                 callee_env.push(frame);
                                 Some((function.body, callee_env))
@@ -5714,19 +5736,26 @@ impl Walker<'_> {
     /// The frame of a call that's being evaluated, memoized like its value: the values inside the
     /// callee are memoized by the frame, so a new one for each depth the call is evaluated at
     /// would evaluate a chain of calls exponentially often.
+    ///
+    /// `written` is the environment that the callee is written in, which its body is evaluated
+    /// in with the frame after it. It's a part of the key, since the values in the body are
+    /// memoized by the frame alone: when the callee is one of several (`visible_callees`), two
+    /// of them can be the same lambda, returned by two calls of a helper that it captures
+    /// different values from, and with one frame for both the body would be evaluated once, for
+    /// whichever comes first.
     fn value_frame(
         &mut self,
         hir: HirId,
-        callee: SymbolId,
-        function: &FunctionSymbol,
+        (callee, function, written): (SymbolId, &FunctionSymbol, &Env),
         args: &[HirId],
         env: &Env,
     ) -> Rc<Frame> {
         let (frame, visiting, unrolling) = self.memo_context(env);
         // The callee is a part of the key: a call whose callee is one of several functions has a
         // frame for each
-        let independent = (hir, frame, visiting, None, callee);
-        let key = (hir, frame, visiting, Some(unrolling), callee);
+        let written = written.last().map_or(0, |frame| frame.id);
+        let independent = (hir, frame, visiting, None, callee, written);
+        let key = (hir, frame, visiting, Some(unrolling), callee, written);
         if let Some((cached, cut)) = self
             .frames
             .get(&independent)
@@ -5956,11 +5985,14 @@ impl Walker<'_> {
             }
             Hir::FunctionCall(call) => {
                 // The callee, or the functions that it's one of when it's chosen where the
-                // analysis can see it: the call then returns what one of them does
-                let callees = match self.visible_callee(call.function, env, CALLEE_DEPTH) {
-                    Some(callee) => vec![callee],
-                    None => self.visible_callees(call.function, env),
-                };
+                // analysis can see it: the call then returns what one of them does. If it can
+                // also be something else, such as a curried function on another path, the call
+                // returns what that does on that path, which isn't seen.
+                let (callees, elsewhere) =
+                    match self.visible_callee(call.function, env, CALLEE_DEPTH) {
+                        Some(callee) => (vec![callee], false),
+                        None => self.visible_callees(call.function, env),
+                    };
                 if !callees.is_empty() {
                     let mut results = Vec::new();
                     for (symbol, function, callee_env) in callees {
@@ -5971,6 +6003,9 @@ impl Walker<'_> {
                             env,
                             depth,
                         ));
+                    }
+                    if elsewhere {
+                        results.push(self.unseen_call(call, env));
                     }
                     value = if results.len() == 1 {
                         results.remove(0)
@@ -5999,33 +6034,7 @@ impl Walker<'_> {
                     }
                     value.set_computed();
                 } else {
-                    // Any other callee — a function-typed parameter, an `if` result — is opaque:
-                    // the relayer chooses what it returns, so the result is unknown rather than
-                    // clean. It derives from the arguments and from the callee expression
-                    // itself, non-structurally — the callee may be a helper's parameter holding
-                    // an entrypoint parameter, or a lambda capturing solution data.
-                    // A callee that carries solution data vouches for nothing: it can ignore its
-                    // arguments, so no curried argument or callee binds the result. A callee
-                    // that is itself curried and clean vouches for the result (accepted limit
-                    // 6): projections inherit curried through the `vouched` flag.
-                    for &arg in &call.args {
-                        let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
-                        value.taint.extend(derived(arg_value.taint));
-                    }
-                    let callee_value = self.value_of(call.function, env, FIELDS_DEPTH);
-                    let callee_clean = callee_value.taint.is_empty();
-                    value.vouched = callee_clean
-                        && callee_value
-                            .alternatives
-                            .iter()
-                            .all(|alternative| alternative.curried);
-                    value.curried = value.vouched;
-                    value.taint.extend(derived(callee_value.taint));
-                    value.unknown = true;
-                    value.opaque = true;
-                    if !value.vouched {
-                        value.alternatives = split_entries(value.single_alternative());
-                    }
+                    value = self.unseen_call(call, env);
                 }
             }
             // A function value: whatever it returns derives from its captures, which are read
@@ -6128,6 +6137,37 @@ impl Walker<'_> {
         value
     }
 
+    /// The value of a call whose callee can't be seen into — a function-typed parameter, an
+    /// `if` result — on the paths where it's that: the relayer chooses what it returns, so the
+    /// result is unknown rather than clean. It derives from the arguments and from the callee
+    /// expression itself, non-structurally — the callee may be a helper's parameter holding an
+    /// entrypoint parameter, or a lambda capturing solution data. A callee that carries solution
+    /// data vouches for nothing: it can ignore its arguments, so no curried argument or callee
+    /// binds the result. A callee that is itself curried and clean vouches for the result
+    /// (accepted limit 6): projections inherit curried through the `vouched` flag.
+    fn unseen_call(&mut self, call: &crate::FunctionCall, env: &Env) -> Value {
+        let mut value = Value::default();
+        for &arg in &call.args {
+            let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+            value.taint.extend(derived(arg_value.taint));
+        }
+        let callee_value = self.value_of(call.function, env, FIELDS_DEPTH);
+        let callee_clean = callee_value.taint.is_empty();
+        value.vouched = callee_clean
+            && callee_value
+                .alternatives
+                .iter()
+                .all(|alternative| alternative.curried);
+        value.curried = value.vouched;
+        value.taint.extend(derived(callee_value.taint));
+        value.unknown = true;
+        value.opaque = true;
+        if !value.vouched {
+            value.alternatives = split_entries(value.single_alternative());
+        }
+        value
+    }
+
     /// The value of a call to a function whose body is visible: what the body returns with the
     /// parameters holding the arguments, or what the arguments give if the call is recursive.
     fn call_value(
@@ -6153,7 +6193,7 @@ impl Walker<'_> {
         // The arguments are evaluated before the callee is marked as being walked,
         // so a nested call to the same function in an argument isn't cut as
         // recursive; only a call from inside the body is.
-        let frame = self.value_frame(hir, symbol, function, args, env);
+        let frame = self.value_frame(hir, (symbol, function, &callee_env), args, env);
         if is_unchecked_cast(self.db, function) {
             for &arg in args {
                 value = self.value_of(arg, env, depth);
@@ -8403,7 +8443,8 @@ impl Walker<'_> {
                 }
                 // The result of a recursive call is what its other paths return, which are
                 // followed already, given its arguments, which `malleable_condition` reports
-                let frame = self.value_frame(hir, symbol, &function, &call.args, env);
+                let frame =
+                    self.value_frame(hir, (symbol, &function, &callee_env), &call.args, env);
                 let callee = (symbol, callee_env);
                 self.reach_body(callee, frame, steps, reading, visited, found);
             }
@@ -8959,64 +9000,95 @@ impl Walker<'_> {
     }
 
     /// The functions that a call's callee is one of, when `visible_callee` finds none but the
-    /// body of each is visible: a function that's chosen by an `if` or an early `return`, read
-    /// out of a struct that's written here, or returned by a visible function, with the
-    /// environment that each is written in. Empty if any path leads to something else, or there
-    /// are too many, so the call is one that can't be seen into, as before. Only the value of a
-    /// call is found this way: the output walk still reports such a call as unexamined.
-    fn visible_callees(
-        &mut self,
-        hir: HirId,
-        env: &Env,
-    ) -> Vec<(SymbolId, FunctionSymbol, Vec<Rc<Frame>>)> {
+    /// body of some of them is visible, each with the environment that it's written in, and
+    /// whether the callee can also be something else, whose body isn't. A function is found
+    /// where it's chosen by an `if` or an early `return`, returned by a visible function, or
+    /// read out of a struct, a tuple or a list that's written in the puzzle: by a field, by
+    /// `first` and `rest`, through the struct that an update takes its other fields from, and
+    /// through any of those again, so `h.ops.fee` and `(if f { a } else { b }).fee` are found.
+    /// On a path that leads to anything else, such as a `#[curried]` function or one from the
+    /// solution, the call is one that can't be seen into (see `unseen_call`). None are found
+    /// if there are too many. Only the value of a call is found this way: the output walk still
+    /// reports such a call as unexamined.
+    fn visible_callees(&mut self, hir: HirId, env: &Env) -> (Vec<Callee>, bool) {
         const CALLEES_CAP: usize = 8;
-        let mut callees: Vec<(SymbolId, FunctionSymbol, Vec<Rc<Frame>>)> = Vec::new();
+        // Deeper than `CALLEE_DEPTH`: each binding, field and call on the way is a step
+        const CALLEES_DEPTH: usize = 32;
+        let mut callees: Vec<Callee> = Vec::new();
+        let mut elsewhere = false;
         let mut steps = PREIMAGE_STEPS;
-        let mut stack = vec![(hir, env.to_vec(), CALLEE_DEPTH)];
-        while let Some((hir, env, depth)) = stack.pop() {
+        let mut stack: Vec<CalleePath> = vec![(hir, env.to_vec(), Vec::new(), CALLEES_DEPTH)];
+        while let Some((hir, env, mut fields, depth)) = stack.pop() {
             let Some(left) = steps.checked_sub(1) else {
-                return Vec::new();
+                return (Vec::new(), true);
             };
             steps = left;
             if depth == 0 {
-                return Vec::new();
+                elsewhere = true;
+                continue;
             }
             let depth = depth - 1;
+            // The same function is found once. One that captures what's around it, a lambda or
+            // a loop, is another one in each environment that it's written in.
+            let found = |callees: &mut Vec<Callee>,
+                         symbol: SymbolId,
+                         function: &FunctionSymbol,
+                         captures: bool,
+                         env: Vec<Rc<Frame>>| {
+                let frame = env.last().map(|frame| frame.id);
+                let known = callees.iter().any(|(other, _, other_env)| {
+                    *other == symbol
+                        && (!captures || other_env.last().map(|frame| frame.id) == frame)
+                });
+                if !known {
+                    callees.push((symbol, function.clone(), env));
+                }
+            };
             match self.db.hir(hir).clone() {
                 Hir::Reference(symbol) => match self.db.symbol(symbol) {
-                    Symbol::Function(function) if function.kind != FunctionKind::External => {
-                        callees.push((symbol, function.clone(), env));
+                    Symbol::Function(function)
+                        if function.kind != FunctionKind::External && fields.is_empty() =>
+                    {
+                        let captures = function.kind == FunctionKind::Loop;
+                        found(&mut callees, symbol, function, captures, env);
                     }
-                    Symbol::Binding(binding) => stack.push((binding.value.hir, env, depth)),
-                    Symbol::Constant(constant) => stack.push((constant.value.hir, env, depth)),
+                    Symbol::Binding(binding) => {
+                        stack.push((binding.value.hir, env, fields, depth));
+                    }
+                    Symbol::Constant(constant) => {
+                        stack.push((constant.value.hir, env, fields, depth));
+                    }
                     Symbol::Parameter(_) => match lookup_arg(&env, symbol) {
                         Some((args, frame)) if args.len() == 1 && !frame.is_loop => {
-                            stack.push((args[0], frame.caller.to_vec(), depth));
+                            stack.push((args[0], frame.caller.to_vec(), fields, depth));
                         }
-                        _ => return Vec::new(),
+                        _ => elsewhere = true,
                     },
-                    _ => return Vec::new(),
+                    _ => elsewhere = true,
                 },
                 Hir::Lambda(symbol) => match self.db.symbol(symbol) {
-                    Symbol::Function(function) if function.kind != FunctionKind::External => {
-                        callees.push((symbol, function.clone(), env));
+                    Symbol::Function(function)
+                        if function.kind != FunctionKind::External && fields.is_empty() =>
+                    {
+                        found(&mut callees, symbol, function, true, env);
                     }
-                    _ => return Vec::new(),
+                    _ => elsewhere = true,
                 },
-                // As in `visible_callee`: a cast to another layout would read the arguments by
-                // the wrong names
+                // As in `visible_callee`: a cast to another layout would read the arguments, or
+                // the fields, by the wrong names
                 Hir::Cast(inner) if !cast_reinterprets(self.db, hir, inner) => {
                     self.casts_lost |= see_cast(self.db, &mut self.casts, hir, inner);
-                    stack.push((inner, env, depth));
+                    stack.push((inner, env, fields, depth));
                 }
                 Hir::Const(expression) => {
-                    stack.push((expression.result.unwrap_or(expression.value), env, depth));
+                    let value = expression.result.unwrap_or(expression.value);
+                    stack.push((value, env, fields, depth));
                 }
                 // A branch that raises has no value
                 Hir::If(_, then, else_, _) => {
                     for branch in [else_, then] {
                         if !always_raises(self.db, branch, EXIT_DEPTH) {
-                            stack.push((branch, env.clone(), depth));
+                            stack.push((branch, env.clone(), fields.clone(), depth));
                         }
                     }
                 }
@@ -9025,16 +9097,80 @@ impl Walker<'_> {
                     returned_values(self.db, hir, &mut exits);
                     exits.extend(block.reachable_body());
                     if exits.is_empty() {
-                        return Vec::new();
+                        elsewhere = true;
                     }
                     for exit in exits.into_iter().rev() {
-                        stack.push((exit, env.clone(), depth));
+                        stack.push((exit, env.clone(), fields.clone(), depth));
                     }
                 }
+                // A field is read from what the base is, once that's found
                 Hir::FieldAccess(access) if matches!(access.kind, FieldKind::Path(_)) => {
-                    match self.written_field(access.value, &env, &access.name) {
-                        Some((field, field_env)) => stack.push((field, field_env, depth)),
-                        None => return Vec::new(),
+                    fields.push(access.name.clone());
+                    stack.push((access.value, env, fields, depth));
+                }
+                Hir::Unary(UnaryOp::First, child) => {
+                    fields.push("first".to_string());
+                    stack.push((child, env, fields, depth));
+                }
+                Hir::Unary(UnaryOp::Rest, child) => {
+                    fields.push("rest".to_string());
+                    stack.push((child, env, fields, depth));
+                }
+                Hir::Struct(initializer) => match fields.pop() {
+                    Some(name) => {
+                        let written = initializer.fields.iter().find(|field| field.name == name);
+                        if let Some(field) = written {
+                            stack.push((field.value, env, fields, depth));
+                        } else if let Some(tail) = &initializer.tail {
+                            // A field that isn't written is the one of that name of the value
+                            // that's updated (see `tail_fields`)
+                            let base = match self.db.hir(tail.value) {
+                                Hir::FieldAccess(access) if is_rest_step(&access.name) => {
+                                    access.value
+                                }
+                                _ => tail.value,
+                            };
+                            fields.push(name);
+                            stack.push((base, env, fields, depth));
+                        } else {
+                            elsewhere = true;
+                        }
+                    }
+                    None => elsewhere = true,
+                },
+                Hir::Pair(first, rest) => match fields.pop().as_deref() {
+                    Some("first") => stack.push((first, env, fields, depth)),
+                    Some("rest") => stack.push((rest, env, fields, depth)),
+                    _ => elsewhere = true,
+                },
+                // An item of a list that's written out, or what's read from what's spread
+                // after its items
+                Hir::List(list) => {
+                    let (items, spread) = match list.items.split_last() {
+                        Some((&last, items)) if !list.nil_terminated => (items, Some(last)),
+                        _ => (list.items.as_slice(), None),
+                    };
+                    let mut index = 0;
+                    let mut read = None;
+                    while index < items.len() {
+                        match fields.pop().as_deref() {
+                            Some("rest") => index += 1,
+                            Some("first") => {
+                                read = Some(items[index]);
+                                break;
+                            }
+                            _ => {
+                                fields.clear();
+                                break;
+                            }
+                        }
+                    }
+                    match (read, spread) {
+                        (Some(item), _) => stack.push((item, env, fields, depth)),
+                        (None, Some(spread)) if index == items.len() && !fields.is_empty() => {
+                            stack.push((spread, env, fields, depth));
+                        }
+                        _ => elsewhere = true,
                     }
                 }
                 // What a visible function returns, with its parameters holding the arguments
@@ -9044,50 +9180,25 @@ impl Walker<'_> {
                             if !self.visiting.contains(&symbol)
                                 && !is_unchecked_cast(self.db, &function) =>
                         {
-                            callee_env
-                                .push(self.value_frame(hir, symbol, &function, &call.args, &env));
-                            stack.push((function.body, callee_env, depth));
+                            let frame = self.value_frame(
+                                hir,
+                                (symbol, &function, &callee_env),
+                                &call.args,
+                                &env,
+                            );
+                            callee_env.push(frame);
+                            stack.push((function.body, callee_env, fields, depth));
                         }
-                        _ => return Vec::new(),
+                        _ => elsewhere = true,
                     }
                 }
-                _ => return Vec::new(),
+                _ => elsewhere = true,
             }
             if callees.len() > CALLEES_CAP {
-                return Vec::new();
+                return (Vec::new(), true);
             }
         }
-        callees
-    }
-
-    /// The field of a struct that's written where the analysis can see it, with the environment
-    /// that it's written in: the base is the initializer, or has its value through bindings,
-    /// constants, a helper's parameters, casts that keep the layout and blocks. `None` for
-    /// anything else, such as a struct that a call returns or that's updated from another.
-    fn written_field(
-        &mut self,
-        base: HirId,
-        env: &Env,
-        name: &str,
-    ) -> Option<(HirId, Vec<Rc<Frame>>)> {
-        let (mut hir, mut env) = (base, env.to_vec());
-        for _ in 0..=CALLEE_DEPTH {
-            match self.db.hir(hir) {
-                Hir::Struct(initializer) => {
-                    let field = initializer.fields.iter().find(|field| field.name == name)?;
-                    return Some((field.value, env));
-                }
-                Hir::Cast(inner) => {
-                    if cast_reinterprets(self.db, hir, *inner) {
-                        return None;
-                    }
-                    self.casts_lost |= see_cast(self.db, &mut self.casts, hir, *inner);
-                }
-                _ => {}
-            }
-            (hir, env) = self.same_value(hir, &env)?;
-        }
-        None
+        (callees, elsewhere)
     }
 
     /// The frame a call runs the callee's body in: each parameter mapped to the value of the
