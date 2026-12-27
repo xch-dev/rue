@@ -9543,11 +9543,13 @@ impl Value {
 }
 
 /// One alternative per entry of each alternative: no entry can then anchor another. An entry
-/// keeps what its path was (curried, vouched, out of a call that can't be seen into), but it isn't
-/// a parameter's path any more. A path with no solution data is kept as it is, so a value that's
-/// curried, or fixed, on some path still is after the split.
+/// keeps what its path was (curried, vouched, out of a call that can't be seen into). A path
+/// that's a parameter or a part of one has a single entry, so it still is one after the split:
+/// without that, a puzzle hash that's the pinned value on one of more paths than the cap would
+/// stop being recognized as the coin's own. A path with no solution data is kept as it is, so a
+/// value that's curried, or fixed, on some path still is after the split.
 fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
-    let mut seen: HashSet<(Entry, [bool; 5])> = HashSet::new();
+    let mut seen: HashSet<(Entry, [bool; 6])> = HashSet::new();
     let mut split: Vec<Alternative> = Vec::new();
     for alternative in alternatives {
         if alternative.taint.is_empty() {
@@ -9560,12 +9562,14 @@ fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
             }
             continue;
         }
+        let pure = alternative.pure && alternative.taint.len() == 1;
         let flags = [
             alternative.curried,
             alternative.vouched,
             alternative.opaque,
             alternative.direct,
             alternative.reads_curried,
+            pure,
         ];
         for entry in alternative.taint {
             if seen.insert((entry.clone(), flags)) {
@@ -9574,7 +9578,7 @@ fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
                     curried: alternative.curried,
                     bare: false,
                     vouched: alternative.vouched,
-                    pure: false,
+                    pure,
                     opaque: alternative.opaque,
                     direct: alternative.direct,
                     reads_curried: alternative.reads_curried,
