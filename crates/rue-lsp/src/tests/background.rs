@@ -659,3 +659,70 @@ async fn test_standard_library_survives_copying_the_compiler() {
     assert_eq!(client.hover(&uri, 1, 8).await["contents"], hover);
     assert_eq!(client.compilers(), 1);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_quick_fix_when_the_open_file_changes_target() {
+    const PLUS: &str = "export fn main() -> Int { +42 }\n";
+    let project = TempProject::new(&[("main.rue", PLUS)]);
+    let uri = project.uri("main.rue");
+    let mut client = Client::initialized().await;
+    client.open(&uri, PLUS).await;
+    let diagnostics = client.diagnostics(&uri).await["diagnostics"].clone();
+    assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [0]);
+
+    // While the editor holds a newer version, the path changes targets twice.
+    project.remove("main.rue");
+    project.write("other.txt", PLUS);
+    project.symlink("main.rue", "other.txt");
+    client.change(&uri, 2, &[&PLUS.replace("+42", "-42")]).await;
+    client.sync().await;
+    project.remove("main.rue");
+    project.write("main.rue", PLUS);
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+
+    // An atomic save replaced the link before the editor reported the latest change.
+    client.change(&uri, 3, &[&PLUS.replace("+42", "-43")]).await;
+    client.save(&uri).await;
+    client.sync().await;
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+
+    client.close(&uri).await;
+    client.sync().await;
+    assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [0]);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_atomic_save_over_a_symlink_keeps_newer_text() {
+    const PLUS: &str = "export fn main() -> Int { +42 }\n";
+    let project = TempProject::new(&[("original.txt", PLUS)]);
+    project.symlink("main.rue", "original.txt");
+    let uri = project.uri("main.rue");
+    let mut client = Client::initialized().await;
+    client.open(&uri, PLUS).await;
+    client.sync().await;
+
+    // The change is newer than the file just written but arrives before didSave.
+    project.remove("main.rue");
+    project.write("main.rue", PLUS);
+    client.change(&uri, 2, &[&PLUS.replace("+42", "-42")]).await;
+    client.save(&uri).await;
+    client.sync().await;
+    let (_, kind) = crate::paths::document(&uri).unwrap();
+    assert_eq!(
+        client.backend().shared.text(&kind),
+        Some(PLUS.replace("+42", "-42"))
+    );
+    client.close(&uri).await;
+    client.sync().await;
+    assert_eq!(client.backend().shared.text(&kind), None);
+}

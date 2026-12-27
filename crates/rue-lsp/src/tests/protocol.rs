@@ -120,7 +120,7 @@ impl Client {
             .unwrap()
     }
 
-    fn backend(&self) -> &Backend {
+    pub(super) fn backend(&self) -> &Backend {
         self.service.inner()
     }
 

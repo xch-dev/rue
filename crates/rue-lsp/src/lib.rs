@@ -316,8 +316,11 @@ impl LanguageServer for Backend {
     /// unless the file is still open through another URI (for example, through a symlink and
     /// through its target).
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
-        self.shared.paths.close(&params.text_document.uri);
-        self.reload(&params.text_document.uri);
+        let uri = &params.text_document.uri;
+        self.close_document(uri);
+        if let Some(path) = uri_to_path(uri) {
+            drop(self.worker.compile(Vec::new(), vec![path]));
+        }
     }
 
     /// Recompiles the projects that files changed on disk belong to, outside of the editor (for
@@ -594,12 +597,36 @@ impl Backend {
         self.shared.revision(&kind)
     }
 
+    fn close_document(&self, uri: &Uri) {
+        if let Some(kind) = self.shared.paths.open_kind(uri) {
+            self.shared.paths.close(uri);
+            if !self.shared.paths.is_open(&kind) {
+                self.shared.set_text(kind, None);
+            }
+        }
+    }
+
+    /// Keep the URI and its buffer together when saving replaces a symlink.
+    fn track_target(&self, uri: &Uri, kind: &SourceKind) {
+        if let Some(previous) = self.shared.paths.open_kind(uri)
+            && previous != *kind
+        {
+            let text = self.shared.text(&previous);
+            self.close_document(uri);
+            self.shared.paths.open(uri);
+            if let Some(text) = text {
+                self.shared.set_text(kind.clone(), Some(text));
+            }
+        }
+    }
+
     /// Records the editor's text for a document (or that it should be read from disk), and
     /// returns its path. The text is kept even if the project can't be compiled right now, so
     /// that it's used once it can be.
     fn set_text(&self, uri: &Uri, text: Option<String>) -> Option<PathBuf> {
         // The file may have been deleted, for example before the editor closes it
         let (path, kind) = document(uri)?;
+        self.track_target(uri, &kind);
         self.shared.set_text(kind, text);
         Some(path)
     }
@@ -618,10 +645,7 @@ impl Backend {
             return;
         };
 
-        if !self.shared.paths.is_open(&kind) {
-            self.shared.set_text(kind, None);
-        }
-
+        self.track_target(uri, &kind);
         drop(self.worker.compile(Vec::new(), vec![path]));
     }
 
@@ -1142,7 +1166,7 @@ fn fingerprint(value: impl Hash) -> String {
 fn current_text_hash(shared: &Shared, uri: &Uri, file: &str) -> Option<String> {
     let (path, kind) = document(uri)?;
     // A symlink may have changed since the compile.
-    if fingerprint(&kind) != file {
+    if fingerprint(&kind) != file || shared.paths.open_kind(uri).is_some_and(|open| open != kind) {
         return None;
     }
 
@@ -1166,7 +1190,7 @@ fn code_actions(shared: &Shared, params: &CodeActionParams) -> Option<CodeAction
             continue;
         };
 
-        let Ok(suggestions) = serde_json::from_value::<Vec<SuggestionData>>(data.clone()) else {
+        let Ok(suggestions) = Vec::<SuggestionData>::deserialize(data) else {
             continue;
         };
 

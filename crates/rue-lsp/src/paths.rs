@@ -75,6 +75,14 @@ impl Paths {
         }
     }
 
+    /// The file the editor's last notification for this URI was about. An atomic save can
+    /// replace a symlink with a regular file while the document stays open.
+    pub fn open_kind(&self, uri: &Uri) -> Option<SourceKind> {
+        lock(&self.documents)
+            .iter()
+            .find_map(|(kind, uris)| uris.contains(uri).then(|| kind.clone()))
+    }
+
     /// Forgets the URI of a document the editor closed. The URI is matched as it was opened,
     /// since the file it refers to may have changed (or been deleted) since then.
     pub fn close(&self, uri: &Uri) {
