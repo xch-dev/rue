@@ -2451,6 +2451,10 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         in_list_item: false,
         memo: HashMap::new(),
         frames: HashMap::new(),
+        identities: HashMap::new(),
+        built: HashMap::new(),
+        built_cut: 0,
+        building: Vec::new(),
         cut_loops: HashSet::new(),
         next_frame_id: 0,
         steps: 0,
@@ -3358,6 +3362,15 @@ fn unchecked_recreates(
     let asserts_amount: Flow = (entrypoint, vec!["(own amount)".to_string()], Vec::new());
     let flow_of =
         |entry: &Entry| -> Flow { (entry.parameter, entry.path.clone(), entry.loop_root.clone()) };
+    // An assertion also asserts the value itself, whatever it's built from (see
+    // `Walker::identity`): a flow of its own, like the one above.
+    let same_value = |identity: u64| -> Flow {
+        (
+            entrypoint,
+            vec!["(same value)".to_string(), format!("{identity:016x}")],
+            Vec::new(),
+        )
+    };
     // What an asserted amount holds whichever path it takes: a value that only one branch of an
     // `if` asserts isn't checked on the other. A path with no solution data is an amount that the
     // puzzle knows there, and one that's all what a call that can't be seen into returned asserts
@@ -3414,9 +3427,13 @@ fn unchecked_recreates(
         }
         // An amount that comes from somewhere the analysis can't see, with no solution data that
         // it could be told by, says nothing: it isn't one that the puzzle knows by itself
-        let (amount, puzzle): (Option<Vec<Flow>>, Vec<Flow>) = match opcode {
-            ASSERT_MY_AMOUNT if record.unknown && record.whole.taint.is_empty() => continue,
-            ASSERT_MY_AMOUNT => (Some(common(&record.paths)), Vec::new()),
+        // The value that's asserted is the amount that the coin holds, even then: what's built
+        // from that very value is tied to it.
+        let (amount, puzzle, identity): (Option<Vec<Flow>>, Vec<Flow>, Option<u64>) = match opcode {
+            ASSERT_MY_AMOUNT if record.unknown && record.whole.taint.is_empty() => {
+                (None, Vec::new(), record.identity)
+            }
+            ASSERT_MY_AMOUNT => (Some(common(&record.paths)), Vec::new(), record.identity),
             ASSERT_MY_PUZZLE_HASH => (
                 None,
                 record
@@ -3425,6 +3442,7 @@ fn unchecked_recreates(
                     .filter(|path| path.pure && path.taint.len() == 1)
                     .flat_map(|path| path.taint.iter().map(flow_of))
                     .collect(),
+                None,
             ),
             ASSERT_MY_COIN_ID => match &record.coin {
                 Some(coin) => (
@@ -3435,13 +3453,19 @@ fn unchecked_recreates(
                         .iter()
                         .flat_map(|path| path.taint.iter().map(flow_of))
                         .collect(),
+                    coin.amount_identity,
                 ),
                 None => continue,
             },
             _ => continue,
         };
+        let mut amount = amount.unwrap_or_default();
+        amount.extend(identity.map(same_value));
         // What a fold may drop doesn't tie the amount of a coin that it keeps
-        if let Some(amount) = amount.filter(|_| record.kept) {
+        if !record.kept {
+            amount.clear();
+        }
+        if !amount.is_empty() {
             if !record.via_arg {
                 amount_noarg[record.region].extend(amount.iter().cloned());
             }
@@ -3594,6 +3618,11 @@ fn unchecked_recreates(
         };
         let fixed = amount.whole.taint.is_empty();
         let known = holds(first.region, &asserts_amount);
+        // The amount is built from the very value that's asserted, on every path that it takes
+        let same = amount
+            .built_from
+            .iter()
+            .any(|&identity| holds(first.region, &same_value(identity)));
         // Path-separated alternatives, as for the assertions about other spends: an amount that's
         // built from the asserted one on one path doesn't cover what it's built from on another.
         // A path with no solution data is an amount that the puzzle fixes there. One that's all
@@ -3646,7 +3675,7 @@ fn unchecked_recreates(
         let Some(srcloc) = srcloc else {
             continue;
         };
-        if fixed || untied.is_empty() {
+        if fixed || same || untied.is_empty() {
             continue;
         }
         if !seen.insert((
@@ -4787,6 +4816,9 @@ struct Coin {
     puzzle: Vec<Alternative>,
     amount: Vec<Alternative>,
     unknown_amount: bool,
+    /// Which value the amount is, if every `coinid` is given the same one (see
+    /// `Walker::identity`).
+    amount_identity: Option<u64>,
 }
 
 /// The names of the records for the parts of a spread field that are laid out where a condition's
@@ -4817,6 +4849,13 @@ struct Asserted {
     /// The puzzle hash and the amount, if the value is written as a `coinid` on every path (see
     /// `Walker::coin_parts`).
     coin: Option<Coin>,
+    /// Which value the field is, for a field that's laid out where the opcode reads its first
+    /// argument (see `Walker::identity`): what an `AssertMyAmount` asserts.
+    identity: Option<u64>,
+    /// The values that the field is built from whichever path it takes, for a field that's laid
+    /// out where the opcode reads its second argument (see `Walker::built_from`): what the
+    /// amount of a `CreateCoin` is computed from.
+    built_from: Vec<u64>,
     /// Whether the record isn't a field that's written in the initializer: a field that a struct
     /// update takes from the value that it updates, or the part of a spread field that's laid out
     /// where an argument is read (`ARGUMENT_INSIDE`). Only `unchecked_recreate` reads these.
@@ -4947,6 +4986,14 @@ struct Walker<'a> {
     memo: HashMap<MemoKey, (Value, HashSet<SymbolId>)>,
     /// Memoized frames of the calls evaluated, by the same things (see `value_frame`).
     frames: HashMap<FrameKey, (Rc<Frame>, HashSet<SymbolId>)>,
+    /// Memoized identities, by node and innermost frame (see `identity`).
+    identities: HashMap<(HirId, usize), Option<u64>>,
+    /// Memoized sets of what a value is built from, by node, innermost frame and the functions
+    /// being walked (see `built_from`), how often the steps cut one short, and the functions
+    /// whose bodies it's inside of.
+    built: HashMap<(HirId, usize, u64), HashSet<u64>>,
+    built_cut: usize,
+    building: Vec<SymbolId>,
     /// The loops whose recursive calls were cut while evaluating the current value.
     cut_loops: HashSet<SymbolId>,
     /// The id the next frame gets, so memo keys can name an environment.
@@ -5156,17 +5203,22 @@ impl Walker<'_> {
             puzzle: Vec::new(),
             amount: Vec::new(),
             unknown_amount: false,
+            amount_identity: None,
         };
+        let mut identities: Vec<Option<u64>> = Vec::new();
         for (id, id_env, _) in &ids {
             let Hir::CoinId(_, puzzle, amount) = self.db.hir(*id).clone() else {
                 return None;
             };
+            identities.push(self.identity(amount, id_env, &mut steps));
             let puzzle = self.value_of(puzzle, id_env, FIELDS_DEPTH);
             let amount = self.value_of(amount, id_env, FIELDS_DEPTH);
             coin.unknown_amount |= amount.unknown;
             coin.puzzle.extend(puzzle.paths());
             coin.amount.extend(amount.paths());
         }
+        coin.amount_identity =
+            identities[0].filter(|_| identities.iter().all(|id| *id == identities[0]));
         Some(coin)
     }
 
@@ -5254,6 +5306,201 @@ impl Walker<'_> {
             }
         }
         Some(paths)
+    }
+
+    /// A number for the value that a node has: two nodes with the same one have the same value
+    /// whenever the puzzle runs, so what's asserted of one holds for the other. It's what `let
+    /// my_amount = if first { a } else { b }` is, wherever `my_amount` is used, which the solution
+    /// data that it holds can't say: that's `a` on one path and `b` on the other.
+    ///
+    /// Bindings, constants, casts and blocks that nothing leaves early have the identity of
+    /// their value, and a parameter that of the argument it's called with. A call is the same
+    /// value as another call of the same function with the same arguments, since functions have
+    /// no effects; a `for` loop and a lambda capture what's around them, so they're only the
+    /// same in the same frame. Any other node is itself, given what its children are: the same
+    /// node is the same value in two calls of a helper that pass the same values. `None` if a
+    /// part of it has no identity, or the steps run out.
+    fn identity(&mut self, hir: HirId, env: &Env, steps: &mut usize) -> Option<u64> {
+        let frame = env.last().map_or(0, |frame| frame.id);
+        if let Some(known) = self.identities.get(&(hir, frame)) {
+            return *known;
+        }
+        *steps = steps.checked_sub(1)?;
+        let identity = rue_types::grow_stack(|| self.identity_inner(hir, env, frame, steps));
+        // Not what's unknown only since the steps ran out: another look has steps of its own
+        if identity.is_some() || *steps > 0 {
+            self.identities.insert((hir, frame), identity);
+        }
+        identity
+    }
+
+    fn identity_inner(
+        &mut self,
+        hir: HirId,
+        env: &Env,
+        frame: usize,
+        steps: &mut usize,
+    ) -> Option<u64> {
+        fn number(parts: impl Hash) -> u64 {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            parts.hash(&mut hasher);
+            hasher.finish()
+        }
+        match self.db.hir(hir).clone() {
+            Hir::Unresolved => None,
+            Hir::Reference(symbol) => match self.db.symbol(symbol) {
+                Symbol::Binding(binding) => self.identity(binding.value.hir, env, steps),
+                Symbol::Constant(constant) => self.identity(constant.value.hir, env, steps),
+                Symbol::Parameter(_) => match lookup_arg(env, symbol) {
+                    Some((args, held)) if args.len() == 1 && !held.is_loop => {
+                        let caller = held.caller.clone();
+                        self.identity(args[0], &caller, steps)
+                    }
+                    // A loop's parameter holds something else each iteration, and a spread
+                    // parameter holds several arguments: the same value only where the body
+                    // that reads it is walked
+                    Some((_, held)) => Some(number(("parameter", symbol.index(), held.id))),
+                    None if self.sources.contains(&symbol) || self.curried.contains(&symbol) => {
+                        Some(number(("parameter", symbol.index())))
+                    }
+                    None => None,
+                },
+                Symbol::Function(function) if function.kind == FunctionKind::Loop => {
+                    Some(number(("function", symbol.index(), frame)))
+                }
+                Symbol::Function(_) => Some(number(("function", symbol.index()))),
+                _ => None,
+            },
+            Hir::Cast(inner) => self.identity(inner, env, steps),
+            Hir::Const(expression) => {
+                self.identity(expression.result.unwrap_or(expression.value), env, steps)
+            }
+            // A block that can be left early is only the same value where it's written
+            Hir::Block(_) => match self.same_value(hir, env) {
+                Some((body, body_env)) => self.identity(body, &body_env, steps),
+                None => Some(number(("node", hir.index(), frame))),
+            },
+            // A branch that raises has no value
+            Hir::If(..) if self.same_value(hir, env).is_some() => {
+                let (branch, branch_env) = self.same_value(hir, env)?;
+                self.identity(branch, &branch_env, steps)
+            }
+            Hir::Lambda(symbol) => Some(number(("lambda", symbol.index(), frame))),
+            Hir::Program(symbol) => Some(number(("program", symbol.index()))),
+            Hir::FunctionCall(call) => {
+                let function = self.identity(call.function, env, steps)?;
+                let mut args = Vec::new();
+                for &arg in &call.args {
+                    args.push(self.identity(arg, env, steps)?);
+                }
+                Some(number(("call", function, args, call.nil_terminated)))
+            }
+            node => {
+                let mut children = Vec::new();
+                for child in node.children() {
+                    children.push(self.identity(child, env, steps)?);
+                }
+                Some(number(("node", hir.index(), children)))
+            }
+        }
+    }
+
+    /// The identities of the values that a node's value is built from, whichever path it takes:
+    /// its own, and those of what it's computed from by arithmetic. Bindings, casts, arguments
+    /// and visible functions are looked through; an `if`, or a block with several exits, is
+    /// built from what all of its paths are. `my_amount - fee(w)` is built from `my_amount`,
+    /// and so is `if deposit { my_amount + d } else { my_amount - d }`.
+    ///
+    /// Memoized like a value, by node, innermost frame and the functions being walked: without
+    /// that, a chain of `if`s that are each built from the one before is looked at once for
+    /// every way through it. What the steps cut short isn't kept, and holds less than it could,
+    /// which only ties less.
+    fn built_from(&mut self, hir: HirId, env: &Env, steps: &mut usize) -> HashSet<u64> {
+        let (frame, visiting, _) = self.memo_context(env);
+        let key = (hir, frame, visiting);
+        if let Some(known) = self.built.get(&key) {
+            return known.clone();
+        }
+        let cut = self.built_cut;
+        let held = rue_types::grow_stack(|| self.built_from_inner(hir, env, steps));
+        if *steps == 0 {
+            self.built_cut += 1;
+        }
+        if self.built_cut == cut {
+            self.built.insert(key, held.clone());
+        }
+        held
+    }
+
+    fn built_from_inner(&mut self, hir: HirId, env: &Env, steps: &mut usize) -> HashSet<u64> {
+        let mut held = HashSet::new();
+        let (mut hir, mut env) = (hir, env.to_vec());
+        loop {
+            held.extend(self.identity(hir, &env, steps));
+            let Some(left) = steps.checked_sub(1) else {
+                return held;
+            };
+            *steps = left;
+            match self.same_value(hir, &env) {
+                Some(next) => (hir, env) = next,
+                None => break,
+            }
+        }
+        // What every one of the nodes is built from
+        let mut common = |walker: &mut Self, nodes: Vec<HirId>, env: &Env| {
+            let mut all: Option<HashSet<u64>> = None;
+            for node in nodes {
+                let part = walker.built_from(node, env, steps);
+                all = Some(match all {
+                    None => part,
+                    Some(all) => all.intersection(&part).copied().collect(),
+                });
+            }
+            all.unwrap_or_default()
+        };
+        match self.db.hir(hir).clone() {
+            Hir::If(_, then, else_, _) => held.extend(common(self, vec![then, else_], &env)),
+            Hir::Block(block) => {
+                let mut exits = Vec::new();
+                returned_values(self.db, hir, &mut exits);
+                exits.extend(block.reachable_body());
+                held.extend(common(self, exits, &env));
+            }
+            Hir::Binary(
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod,
+                left,
+                right,
+            ) => {
+                held.extend(common(self, vec![left], &env));
+                held.extend(common(self, vec![right], &env));
+            }
+            Hir::Unary(UnaryOp::Plus | UnaryOp::Neg, child) => {
+                held.extend(common(self, vec![child], &env));
+            }
+            Hir::FunctionCall(call) => {
+                match self.visible_callee(call.function, &env, CALLEE_DEPTH) {
+                    Some((_, function, _)) if is_unchecked_cast(self.db, &function) => {
+                        if let &[arg] = call.args.as_slice() {
+                            held.extend(common(self, vec![arg], &env));
+                        }
+                    }
+                    // A function that calls itself isn't looked into again from inside
+                    Some((symbol, function, mut callee_env))
+                        if !self.visiting.contains(&symbol)
+                            && !self.building.contains(&symbol)
+                            && !is_std_tree_hash(self.db, &function) =>
+                    {
+                        callee_env.push(self.value_frame(hir, symbol, &function, &call.args, &env));
+                        self.building.push(symbol);
+                        held.extend(common(self, vec![function.body], &callee_env));
+                        self.building.pop();
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        held
     }
 
     /// The node that a node has the value of, and the environment it's written in.
@@ -6172,6 +6419,8 @@ impl Walker<'_> {
             paths: value.paths(),
             unknown: value.unknown,
             coin: None,
+            identity: None,
+            built_from: Vec::new(),
             synthetic: true,
             kept: true,
             projections: self.projections.clone(),
@@ -6618,6 +6867,25 @@ impl Walker<'_> {
                     let field_value = self.value_of(field.value, env, FIELDS_DEPTH);
                     let parts = self.preimage_parts(field.value, env);
                     let coin = self.coin_parts(field.value, env);
+                    // Only for the slots that `unchecked_recreate` reads them from
+                    let slot = paths.get(&field.name).map(Vec::as_slice);
+                    let mut steps = PREIMAGE_STEPS;
+                    let identity = if slot == Some(&FIRST_ARGUMENT[..]) {
+                        self.identity(field.value, env, &mut steps)
+                    } else {
+                        None
+                    };
+                    let built_from = if slot == Some(&SECOND_ARGUMENT[..]) {
+                        let mut steps = BUILT_STEPS;
+                        let mut held: Vec<u64> = self
+                            .built_from(field.value, env, &mut steps)
+                            .into_iter()
+                            .collect();
+                        held.sort_unstable();
+                        held
+                    } else {
+                        Vec::new()
+                    };
                     self.asserted.push(Asserted {
                         hir,
                         field: field.name.clone(),
@@ -6631,6 +6899,8 @@ impl Walker<'_> {
                         paths: field_value.paths(),
                         unknown: field_value.unknown,
                         coin,
+                        identity,
+                        built_from,
                         synthetic: false,
                         kept: true,
                         projections: self.projections.clone(),
@@ -6727,6 +6997,8 @@ impl Walker<'_> {
                         },
                         unknown: tail_value.unknown,
                         coin: None,
+                        identity: None,
+                        built_from: Vec::new(),
                         synthetic: false,
                         kept: true,
                         projections: self.projections.clone(),
@@ -9443,6 +9715,9 @@ const FIELD_NODE_CAP: usize = 1024;
 
 /// The cap on how many nodes are looked at to find the paths of an announcement id.
 const PREIMAGE_STEPS: usize = 512;
+
+/// The cap on how many nodes `Walker::built_from` looks at for what one value is built from.
+const BUILT_STEPS: usize = 2048;
 
 impl Value {
     /// The alternatives of a value that isn't one of several depending on the path: a single
