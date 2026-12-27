@@ -1613,7 +1613,7 @@ fn tag(arena: &Arena<Type>, ty: TypeId) -> Option<&[u8]> {
 }
 
 fn different_tags(arena: &Arena<Type>, lhs: TypeId, rhs: TypeId) -> bool {
-    matches!((tag(arena, lhs), tag(arena, rhs)), (Some(a), Some(b)) if a != b)
+    tag(arena, lhs).is_some_and(|a| tag(arena, rhs).is_some_and(|b| a != b))
 }
 
 /// Like `compare_with_inference_limited`, but a comparison that gives up is `Invalid`.
@@ -2908,6 +2908,21 @@ mod tests {
         // Without a summary on one side, the other's is kept
         let joined = (Comparison::Invalid, None).join(&(Comparison::Assign, Some(int.clone())));
         assert_eq!(joined, (Comparison::Invalid, Some(int)));
+    }
+
+    #[test]
+    fn direct_recursive_union_caches_its_members() {
+        let mut db = crate::test_types::Db::new();
+        let list = db.declare_alias("List", &[]);
+        let cons = db.pair(db.builtins.int, list);
+        let nil = db.builtins.nil;
+        let union = db.union(&[cons, nil]);
+        db.define(list, union);
+
+        let mut ctx = ComparisonContext::default();
+        assert_eq!(ctx.monotonicity(&db.arena, list), Monotone::Direct);
+        assert_eq!(ctx.monotone[&cons], Monotone::Direct);
+        assert_eq!(ctx.monotone[&nil], Monotone::Direct);
     }
 
     #[test]
