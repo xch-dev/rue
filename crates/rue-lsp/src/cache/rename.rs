@@ -845,7 +845,7 @@ impl Cache {
                 // Several globs can bring in the same item. Any one may export it.
                 (exported || scope.is_item_exported(item) || used(via, item, file)).then_some(via)
             })
-            .min_by_key(|id| id.index());
+            .min_by_key(ImportId::index);
         if let Some(id) = collision {
             let import = self.ctx.import(id);
             if let Items::All(star) = &import.items
