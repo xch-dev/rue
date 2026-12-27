@@ -1069,6 +1069,11 @@ struct Region {
     loop_body: bool,
     /// The loop function whose body it is.
     loop_symbol: Option<SymbolId>,
+    /// The body of a function that calls itself, set once the walk cuts the recursive call: like
+    /// a loop's body, it's walked once but runs once for each call, so what one branch of an `if`
+    /// in it builds can be output along with what the other one builds, by another call (see
+    /// `unchecked_recreates`).
+    recursive: bool,
     /// The region may not execute (a loop body, the branch of a statement-level `if`), so its
     /// bindings don't hold on every path through the parent.
     optional: bool,
@@ -2422,6 +2427,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
             group: None,
             loop_body: false,
             loop_symbol: None,
+            recursive: false,
             guaranteed_once: false,
             optional: false,
             raising: false,
@@ -3478,7 +3484,9 @@ fn unchecked_recreates(
         }
     };
     // Whether two regions are different branches of one `if`, or inside of them, so nothing
-    // that's built in one is output along with what's built in the other
+    // that's built in one is output along with what's built in the other. That's only so if the
+    // `if` runs once: in the body of a loop, or of a function that calls itself, one iteration
+    // can take one branch and another the other, and a spend outputs what both build.
     let exclusive = |a: usize, b: usize| {
         let mut chain = vec![a];
         while let Some(parent) = regions[chain[chain.len() - 1]].parent {
@@ -3488,6 +3496,12 @@ fn unchecked_recreates(
         let mut region = b;
         loop {
             if let Some(position) = chain.iter().position(|&ancestor| ancestor == region) {
+                let repeats = chain[position..]
+                    .iter()
+                    .any(|&around| regions[around].loop_body || regions[around].recursive);
+                if repeats {
+                    return false;
+                }
                 return match (position.checked_sub(1).map(|index| chain[index]), below) {
                     (Some(a), Some(b)) => {
                         let (a, b): (&Region, &Region) = (&regions[a], &regions[b]);
@@ -7130,6 +7144,19 @@ impl Walker<'_> {
                         self.visiting.remove(&symbol);
                     } else {
                         self.casts_lost |= self.in_cast && function.kind == FunctionKind::Loop;
+                        // The body that's being walked runs again for this call. If the walk
+                        // doesn't know which region that is, it's any of them.
+                        let mut bodies = 0;
+                        for index in 0..self.body_stack.len() {
+                            let (callee, root) = self.body_stack[index];
+                            if callee == symbol {
+                                self.regions[root].recursive = true;
+                                bodies += 1;
+                            }
+                        }
+                        if bodies == 0 {
+                            self.regions[0].recursive = true;
+                        }
                         // Only one field of the loop's result was walked, but the result for the
                         // rest of the list isn't read by the same field: what the body puts in
                         // the others is output by the iteration before, so all of it is walked,
@@ -8510,6 +8537,7 @@ impl Walker<'_> {
             group,
             loop_body: false,
             loop_symbol: None,
+            recursive: false,
             guaranteed_once: false,
             optional,
             raising,
