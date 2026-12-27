@@ -1766,6 +1766,7 @@ dependencies = [
  "rue-formatter",
  "rue-lir",
  "rue-options",
+ "serde_json",
  "sha2 0.11.2",
  "tempfile",
  "toml",

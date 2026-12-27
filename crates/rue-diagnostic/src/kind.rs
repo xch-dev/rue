@@ -26,6 +26,9 @@ impl fmt::Display for SpreadTarget {
 
 #[derive(Debug, Clone, Error)]
 pub enum DiagnosticKind {
+    // NOTE: append new variants at the END of this enum, and never delete one or reuse its code.
+    // Every kind has a stable code (see `code` below) assigned in declaration order and pinned
+    // by a test.
     /// A diagnostic reported by a lint, whose severity depends on the lint's configured level.
     #[error("{message}")]
     Lint { lint: Lint, message: String },
@@ -449,6 +452,539 @@ pub enum DiagnosticKind {
 }
 
 impl DiagnosticKind {
+    /// A stable code for this kind of diagnostic, which `--format json` prints. Lint diagnostics
+    /// use the lint's stable name as their code; every other kind has an `E` code.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Lint { lint, .. } => lint.name(),
+            Self::UnknownToken(..) => "E0001",
+            Self::MisplacedAttribute => "E0002",
+            Self::MisplacedInnerAttribute => "E0003",
+            Self::UnknownAttribute(..) => "E0004",
+            Self::MissingLintNames(..) => "E0005",
+            Self::ForbiddenLintOverride { .. } => "E0006",
+            Self::ForbiddenLintGroupOverride { .. } => "E0007",
+            Self::UnexpectedToken(..) => "E0008",
+            Self::UnparenthesizedStructInitializer(..) => "E0009",
+            Self::UnterminatedBlockComment => "E0010",
+            Self::UnterminatedString => "E0011",
+            Self::UnterminatedHex => "E0012",
+            Self::UnterminatedBinary => "E0013",
+            Self::UnterminatedOctal => "E0014",
+            Self::UnknownEscape(..) => "E0015",
+            Self::InvalidHexEscape => "E0016",
+            Self::HexEscapeOutOfRange => "E0017",
+            Self::InvalidUnicodeEscape => "E0018",
+            Self::InvalidUnicodeCodePoint => "E0019",
+            Self::NestingTooDeep(..) => "E0020",
+            Self::MissingFunctionBody => "E0021",
+            Self::AbsoluteExternalPath => "E0022",
+            Self::InvalidExternalExtension => "E0023",
+            Self::ExternalFromNonFileSource => "E0024",
+            Self::ExternalFileRead(..) => "E0025",
+            Self::InvalidExternalHex(..) => "E0026",
+            Self::InvalidExternalClvm(..) => "E0027",
+            Self::DuplicateSymbol(..) => "E0028",
+            Self::DuplicateType(..) => "E0029",
+            Self::NonContractiveType(..) => "E0030",
+            Self::NonRegularType(..) => "E0031",
+            Self::UndeclaredSymbol(..) => "E0032",
+            Self::UndeclaredType(..) => "E0033",
+            Self::PlaceholderType => "E0034",
+            Self::DuplicateField(..) => "E0035",
+            Self::DuplicateVariant(..) => "E0036",
+            Self::DuplicateDiscriminant(..) => "E0037",
+            Self::UndeclaredSubtypeField(..) => "E0038",
+            Self::ExpectedGenericArguments(..) => "E0039",
+            Self::MissingInitializerGenericArguments(..) => "E0040",
+            Self::IncompatibleType(..) => "E0041",
+            Self::UnassignableType(..) => "E0042",
+            Self::InferredFieldType(..) => "E0043",
+            Self::IncompatibleCast(..) => "E0044",
+            Self::UninhabitedCast(..) => "E0045",
+            Self::IncompatibleGuard(..) => "E0046",
+            Self::NonExhaustiveMatch(..) => "E0047",
+            Self::UnguardedAssignment(..) => "E0048",
+            Self::UnguardedCast(..) => "E0049",
+            Self::TypeCheckDepthExceeded => "E0050",
+            Self::TypeCheckTooLarge => "E0051",
+            Self::TypeComparisonTooComplex(..) => "E0052",
+            Self::RecursiveTypeCheck => "E0053",
+            Self::FunctionTypeCheck => "E0054",
+            Self::GenericTypeCheck => "E0055",
+            Self::IncompatibleBinaryOp(..) => "E0056",
+            Self::IncompatibleUnaryOp(..) => "E0057",
+            Self::MissingLetValue => "E0058",
+            Self::UnexpectedImplicitReturn => "E0059",
+            Self::StatementMatchArmValue => "E0060",
+            Self::MissingElse => "E0061",
+            Self::InlineStatementSharedRest => "E0062",
+            Self::UnexpectedExplicitReturn => "E0063",
+            Self::ReturnInExpressionBlock => "E0064",
+            Self::MissingReturn => "E0065",
+            Self::UnknownField(..) => "E0066",
+            Self::PathSeparatorInFirstSegment => "E0067",
+            Self::SubpathNotSupported(..) => "E0068",
+            Self::PrivateSymbol(..) => "E0069",
+            Self::PrivateType(..) => "E0070",
+            Self::PrivateReexport(..) => "E0071",
+            Self::ExpectedSymbol(..) => "E0072",
+            Self::ExpectedType(..) => "E0073",
+            Self::CannotReferenceModule(..) => "E0074",
+            Self::CannotReferenceBuiltin(..) => "E0075",
+            Self::GenericArgumentsOnSymbolReference => "E0076",
+            Self::NonStructInitializer(..) => "E0077",
+            Self::MissingRequiredFields(..) => "E0078",
+            Self::RecursiveFieldDefault(..) => "E0079",
+            Self::MisplacedStructSpread => "E0080",
+            Self::DuplicateStructSpread => "E0081",
+            Self::StructSpreadType(..) => "E0082",
+            Self::StructSpreadFieldType(..) => "E0083",
+            Self::CannotInferParameterType => "E0084",
+            Self::LambdaParameterCount(..) => "E0085",
+            Self::CannotDisambiguateFunctionTypes(..) => "E0086",
+            Self::InvalidFunctionCall(..) => "E0087",
+            Self::ExpectedArguments(..) => "E0088",
+            Self::CannotInferGeneric(..) => "E0089",
+            Self::ExpectedArgumentsBetween(..) => "E0090",
+            Self::ExpectedEvenArguments => "E0091",
+            Self::RequiresHardFork2(..) => "E0092",
+            Self::KeccakRequiresHardFork2(..) => "E0093",
+            Self::ExpectedOneArgumentEvenAdditional => "E0094",
+            Self::CannotDestructureParameter(..) => "E0095",
+            Self::NonFinalSpread(..) => "E0096",
+            Self::TreeFieldSpread => "E0097",
+            Self::UnexpectedSpread => "E0098",
+            Self::MissingSpread => "E0099",
+            Self::InvalidSpreadBuiltin => "E0100",
+            Self::SpreadListBuiltin(..) => "E0101",
+            Self::MissingField(..) => "E0102",
+            Self::CannotDestructurePair(..) => "E0103",
+            Self::CannotIndexPair(..) => "E0104",
+            Self::SliceWithoutBounds => "E0105",
+            Self::RecursiveInlineFunction(..) => "E0106",
+            Self::RecursiveConstant(..) => "E0107",
+            Self::ConstRuntimeDependency(..) => "E0108",
+            Self::ConstEvalFailed(..) => "E0109",
+            Self::ConstEvalCostExceeded(..) => "E0110",
+            Self::RecursiveConstExpr => "E0111",
+            Self::LoweringTooDeep(..) => "E0112",
+            Self::UnresolvedImport(..) => "E0113",
+            Self::ImportPassLimit(..) => "E0114",
+            Self::UnresolvedSuper => "E0115",
+            Self::SuperAfterNamedImport => "E0116",
+            Self::SuperAtEnd => "E0117",
+            Self::ProjectNotAtStart => "E0118",
+            Self::ProjectAtEnd => "E0119",
+            Self::AmbiguousImport(..) => "E0120",
+            Self::AmbiguousOuterImport(..) => "E0121",
+        }
+    }
+
+    /// Every kind of diagnostic, with a placeholder value, so tests can check them all.
+    /// Generated together with [`Self::code`] and the enum above: adding a variant without
+    /// updating this list fails `codes_are_stable_and_unique`.
+    pub const ALL: &[(&str, DiagnosticKind)] = &[
+        (
+            "Lint",
+            DiagnosticKind::Lint {
+                lint: Lint::ALL[0],
+                message: String::new(),
+            },
+        ),
+        ("UnknownToken", DiagnosticKind::UnknownToken(String::new())),
+        ("MisplacedAttribute", DiagnosticKind::MisplacedAttribute),
+        (
+            "MisplacedInnerAttribute",
+            DiagnosticKind::MisplacedInnerAttribute,
+        ),
+        (
+            "UnknownAttribute",
+            DiagnosticKind::UnknownAttribute(String::new()),
+        ),
+        (
+            "MissingLintNames",
+            DiagnosticKind::MissingLintNames(String::new()),
+        ),
+        (
+            "ForbiddenLintOverride",
+            DiagnosticKind::ForbiddenLintOverride {
+                lint: Lint::ALL[0],
+                level: AttributeLevel::Expect,
+                forbidden_by: ForbiddenBy::Project,
+            },
+        ),
+        (
+            "ForbiddenLintGroupOverride",
+            DiagnosticKind::ForbiddenLintGroupOverride {
+                group: LintGroup::ALL[0],
+                lint: Lint::ALL[0],
+                level: AttributeLevel::Expect,
+                forbidden_by: ForbiddenBy::Project,
+            },
+        ),
+        (
+            "UnexpectedToken",
+            DiagnosticKind::UnexpectedToken(String::new(), Vec::new()),
+        ),
+        (
+            "UnparenthesizedStructInitializer",
+            DiagnosticKind::UnparenthesizedStructInitializer(String::new()),
+        ),
+        (
+            "UnterminatedBlockComment",
+            DiagnosticKind::UnterminatedBlockComment,
+        ),
+        ("UnterminatedString", DiagnosticKind::UnterminatedString),
+        ("UnterminatedHex", DiagnosticKind::UnterminatedHex),
+        ("UnterminatedBinary", DiagnosticKind::UnterminatedBinary),
+        ("UnterminatedOctal", DiagnosticKind::UnterminatedOctal),
+        (
+            "UnknownEscape",
+            DiagnosticKind::UnknownEscape(String::new()),
+        ),
+        ("InvalidHexEscape", DiagnosticKind::InvalidHexEscape),
+        ("HexEscapeOutOfRange", DiagnosticKind::HexEscapeOutOfRange),
+        ("InvalidUnicodeEscape", DiagnosticKind::InvalidUnicodeEscape),
+        (
+            "InvalidUnicodeCodePoint",
+            DiagnosticKind::InvalidUnicodeCodePoint,
+        ),
+        ("NestingTooDeep", DiagnosticKind::NestingTooDeep(0)),
+        ("MissingFunctionBody", DiagnosticKind::MissingFunctionBody),
+        ("AbsoluteExternalPath", DiagnosticKind::AbsoluteExternalPath),
+        (
+            "InvalidExternalExtension",
+            DiagnosticKind::InvalidExternalExtension,
+        ),
+        (
+            "ExternalFromNonFileSource",
+            DiagnosticKind::ExternalFromNonFileSource,
+        ),
+        (
+            "ExternalFileRead",
+            DiagnosticKind::ExternalFileRead(String::new()),
+        ),
+        (
+            "InvalidExternalHex",
+            DiagnosticKind::InvalidExternalHex(String::new()),
+        ),
+        (
+            "InvalidExternalClvm",
+            DiagnosticKind::InvalidExternalClvm(String::new()),
+        ),
+        (
+            "DuplicateSymbol",
+            DiagnosticKind::DuplicateSymbol(String::new()),
+        ),
+        (
+            "DuplicateType",
+            DiagnosticKind::DuplicateType(String::new()),
+        ),
+        (
+            "NonContractiveType",
+            DiagnosticKind::NonContractiveType(String::new()),
+        ),
+        (
+            "NonRegularType",
+            DiagnosticKind::NonRegularType(String::new()),
+        ),
+        (
+            "UndeclaredSymbol",
+            DiagnosticKind::UndeclaredSymbol(String::new()),
+        ),
+        (
+            "UndeclaredType",
+            DiagnosticKind::UndeclaredType(String::new()),
+        ),
+        ("PlaceholderType", DiagnosticKind::PlaceholderType),
+        (
+            "DuplicateField",
+            DiagnosticKind::DuplicateField(String::new()),
+        ),
+        (
+            "DuplicateVariant",
+            DiagnosticKind::DuplicateVariant(String::new()),
+        ),
+        (
+            "DuplicateDiscriminant",
+            DiagnosticKind::DuplicateDiscriminant(String::new(), String::new(), String::new()),
+        ),
+        (
+            "UndeclaredSubtypeField",
+            DiagnosticKind::UndeclaredSubtypeField(String::new()),
+        ),
+        (
+            "ExpectedGenericArguments",
+            DiagnosticKind::ExpectedGenericArguments(0, 0),
+        ),
+        (
+            "MissingInitializerGenericArguments",
+            DiagnosticKind::MissingInitializerGenericArguments(String::new(), String::new()),
+        ),
+        (
+            "IncompatibleType",
+            DiagnosticKind::IncompatibleType(String::new(), String::new()),
+        ),
+        (
+            "UnassignableType",
+            DiagnosticKind::UnassignableType(String::new(), String::new()),
+        ),
+        (
+            "InferredFieldType",
+            DiagnosticKind::InferredFieldType(String::new(), String::new(), String::new()),
+        ),
+        (
+            "IncompatibleCast",
+            DiagnosticKind::IncompatibleCast(String::new(), String::new()),
+        ),
+        (
+            "UninhabitedCast",
+            DiagnosticKind::UninhabitedCast(String::new(), String::new()),
+        ),
+        (
+            "IncompatibleGuard",
+            DiagnosticKind::IncompatibleGuard(String::new(), String::new()),
+        ),
+        (
+            "NonExhaustiveMatch",
+            DiagnosticKind::NonExhaustiveMatch(String::new(), String::new()),
+        ),
+        (
+            "UnguardedAssignment",
+            DiagnosticKind::UnguardedAssignment(String::new(), String::new()),
+        ),
+        (
+            "UnguardedCast",
+            DiagnosticKind::UnguardedCast(String::new(), String::new()),
+        ),
+        (
+            "TypeCheckDepthExceeded",
+            DiagnosticKind::TypeCheckDepthExceeded,
+        ),
+        ("TypeCheckTooLarge", DiagnosticKind::TypeCheckTooLarge),
+        (
+            "TypeComparisonTooComplex",
+            DiagnosticKind::TypeComparisonTooComplex(String::new(), String::new()),
+        ),
+        ("RecursiveTypeCheck", DiagnosticKind::RecursiveTypeCheck),
+        ("FunctionTypeCheck", DiagnosticKind::FunctionTypeCheck),
+        ("GenericTypeCheck", DiagnosticKind::GenericTypeCheck),
+        (
+            "IncompatibleBinaryOp",
+            DiagnosticKind::IncompatibleBinaryOp(String::new(), String::new(), String::new()),
+        ),
+        (
+            "IncompatibleUnaryOp",
+            DiagnosticKind::IncompatibleUnaryOp(String::new(), String::new()),
+        ),
+        ("MissingLetValue", DiagnosticKind::MissingLetValue),
+        (
+            "UnexpectedImplicitReturn",
+            DiagnosticKind::UnexpectedImplicitReturn,
+        ),
+        (
+            "StatementMatchArmValue",
+            DiagnosticKind::StatementMatchArmValue,
+        ),
+        ("MissingElse", DiagnosticKind::MissingElse),
+        (
+            "InlineStatementSharedRest",
+            DiagnosticKind::InlineStatementSharedRest,
+        ),
+        (
+            "UnexpectedExplicitReturn",
+            DiagnosticKind::UnexpectedExplicitReturn,
+        ),
+        (
+            "ReturnInExpressionBlock",
+            DiagnosticKind::ReturnInExpressionBlock,
+        ),
+        ("MissingReturn", DiagnosticKind::MissingReturn),
+        (
+            "UnknownField",
+            DiagnosticKind::UnknownField(String::new(), String::new()),
+        ),
+        (
+            "PathSeparatorInFirstSegment",
+            DiagnosticKind::PathSeparatorInFirstSegment,
+        ),
+        (
+            "SubpathNotSupported",
+            DiagnosticKind::SubpathNotSupported(String::new()),
+        ),
+        (
+            "PrivateSymbol",
+            DiagnosticKind::PrivateSymbol(String::new(), String::new()),
+        ),
+        (
+            "PrivateType",
+            DiagnosticKind::PrivateType(String::new(), String::new()),
+        ),
+        (
+            "PrivateReexport",
+            DiagnosticKind::PrivateReexport(String::new()),
+        ),
+        (
+            "ExpectedSymbol",
+            DiagnosticKind::ExpectedSymbol(String::new()),
+        ),
+        ("ExpectedType", DiagnosticKind::ExpectedType(String::new())),
+        (
+            "CannotReferenceModule",
+            DiagnosticKind::CannotReferenceModule(String::new()),
+        ),
+        (
+            "CannotReferenceBuiltin",
+            DiagnosticKind::CannotReferenceBuiltin(String::new()),
+        ),
+        (
+            "GenericArgumentsOnSymbolReference",
+            DiagnosticKind::GenericArgumentsOnSymbolReference,
+        ),
+        (
+            "NonStructInitializer",
+            DiagnosticKind::NonStructInitializer(String::new()),
+        ),
+        (
+            "MissingRequiredFields",
+            DiagnosticKind::MissingRequiredFields(String::new(), String::new()),
+        ),
+        (
+            "RecursiveFieldDefault",
+            DiagnosticKind::RecursiveFieldDefault(String::new(), String::new()),
+        ),
+        (
+            "MisplacedStructSpread",
+            DiagnosticKind::MisplacedStructSpread,
+        ),
+        (
+            "DuplicateStructSpread",
+            DiagnosticKind::DuplicateStructSpread,
+        ),
+        (
+            "StructSpreadType",
+            DiagnosticKind::StructSpreadType(String::new(), String::new()),
+        ),
+        (
+            "StructSpreadFieldType",
+            DiagnosticKind::StructSpreadFieldType(String::new(), String::new(), String::new()),
+        ),
+        (
+            "CannotInferParameterType",
+            DiagnosticKind::CannotInferParameterType,
+        ),
+        (
+            "LambdaParameterCount",
+            DiagnosticKind::LambdaParameterCount(0, 0),
+        ),
+        (
+            "CannotDisambiguateFunctionTypes",
+            DiagnosticKind::CannotDisambiguateFunctionTypes(String::new()),
+        ),
+        (
+            "InvalidFunctionCall",
+            DiagnosticKind::InvalidFunctionCall(String::new()),
+        ),
+        ("ExpectedArguments", DiagnosticKind::ExpectedArguments(0, 0)),
+        (
+            "CannotInferGeneric",
+            DiagnosticKind::CannotInferGeneric(String::new(), String::new()),
+        ),
+        (
+            "ExpectedArgumentsBetween",
+            DiagnosticKind::ExpectedArgumentsBetween(0, 0, 0),
+        ),
+        (
+            "ExpectedEvenArguments",
+            DiagnosticKind::ExpectedEvenArguments,
+        ),
+        (
+            "RequiresHardFork2",
+            DiagnosticKind::RequiresHardFork2(String::new()),
+        ),
+        (
+            "KeccakRequiresHardFork2",
+            DiagnosticKind::KeccakRequiresHardFork2(String::new()),
+        ),
+        (
+            "ExpectedOneArgumentEvenAdditional",
+            DiagnosticKind::ExpectedOneArgumentEvenAdditional,
+        ),
+        (
+            "CannotDestructureParameter",
+            DiagnosticKind::CannotDestructureParameter(String::new()),
+        ),
+        (
+            "NonFinalSpread",
+            DiagnosticKind::NonFinalSpread(SpreadTarget::ListItem),
+        ),
+        ("TreeFieldSpread", DiagnosticKind::TreeFieldSpread),
+        ("UnexpectedSpread", DiagnosticKind::UnexpectedSpread),
+        ("MissingSpread", DiagnosticKind::MissingSpread),
+        ("InvalidSpreadBuiltin", DiagnosticKind::InvalidSpreadBuiltin),
+        (
+            "SpreadListBuiltin",
+            DiagnosticKind::SpreadListBuiltin(String::new()),
+        ),
+        (
+            "MissingField",
+            DiagnosticKind::MissingField(String::new(), String::new()),
+        ),
+        (
+            "CannotDestructurePair",
+            DiagnosticKind::CannotDestructurePair(String::new()),
+        ),
+        (
+            "CannotIndexPair",
+            DiagnosticKind::CannotIndexPair(String::new()),
+        ),
+        ("SliceWithoutBounds", DiagnosticKind::SliceWithoutBounds),
+        (
+            "RecursiveInlineFunction",
+            DiagnosticKind::RecursiveInlineFunction(String::new()),
+        ),
+        (
+            "RecursiveConstant",
+            DiagnosticKind::RecursiveConstant(String::new()),
+        ),
+        (
+            "ConstRuntimeDependency",
+            DiagnosticKind::ConstRuntimeDependency(String::new()),
+        ),
+        (
+            "ConstEvalFailed",
+            DiagnosticKind::ConstEvalFailed(String::new()),
+        ),
+        (
+            "ConstEvalCostExceeded",
+            DiagnosticKind::ConstEvalCostExceeded(0),
+        ),
+        ("RecursiveConstExpr", DiagnosticKind::RecursiveConstExpr),
+        ("LoweringTooDeep", DiagnosticKind::LoweringTooDeep(0)),
+        (
+            "UnresolvedImport",
+            DiagnosticKind::UnresolvedImport(String::new()),
+        ),
+        ("ImportPassLimit", DiagnosticKind::ImportPassLimit(0)),
+        ("UnresolvedSuper", DiagnosticKind::UnresolvedSuper),
+        (
+            "SuperAfterNamedImport",
+            DiagnosticKind::SuperAfterNamedImport,
+        ),
+        ("SuperAtEnd", DiagnosticKind::SuperAtEnd),
+        ("ProjectNotAtStart", DiagnosticKind::ProjectNotAtStart),
+        ("ProjectAtEnd", DiagnosticKind::ProjectAtEnd),
+        (
+            "AmbiguousImport",
+            DiagnosticKind::AmbiguousImport(String::new()),
+        ),
+        (
+            "AmbiguousOuterImport",
+            DiagnosticKind::AmbiguousOuterImport(String::new()),
+        ),
+    ];
+
     /// The lint this diagnostic was reported by, if any. Diagnostics that aren't lints are errors.
     pub fn lint(&self) -> Option<Lint> {
         match self {
@@ -479,5 +1015,251 @@ fn parameters(count: usize) -> String {
         "1 parameter".to_string()
     } else {
         format!("{count} parameters")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_are_stable_and_unique() {
+        // Every kind in `ALL` has the code it was assigned when this test was written, and no two
+        // kinds share a code, so a code always names one kind. Codes are append-only: add new
+        // variants at the end of the enum, so existing codes never change.
+        let expected: &[(&str, &str)] = &[
+            ("Lint", Lint::ALL[0].name()),
+            ("UnknownToken", "E0001"),
+            ("MisplacedAttribute", "E0002"),
+            ("MisplacedInnerAttribute", "E0003"),
+            ("UnknownAttribute", "E0004"),
+            ("MissingLintNames", "E0005"),
+            ("ForbiddenLintOverride", "E0006"),
+            ("ForbiddenLintGroupOverride", "E0007"),
+            ("UnexpectedToken", "E0008"),
+            ("UnparenthesizedStructInitializer", "E0009"),
+            ("UnterminatedBlockComment", "E0010"),
+            ("UnterminatedString", "E0011"),
+            ("UnterminatedHex", "E0012"),
+            ("UnterminatedBinary", "E0013"),
+            ("UnterminatedOctal", "E0014"),
+            ("UnknownEscape", "E0015"),
+            ("InvalidHexEscape", "E0016"),
+            ("HexEscapeOutOfRange", "E0017"),
+            ("InvalidUnicodeEscape", "E0018"),
+            ("InvalidUnicodeCodePoint", "E0019"),
+            ("NestingTooDeep", "E0020"),
+            ("MissingFunctionBody", "E0021"),
+            ("AbsoluteExternalPath", "E0022"),
+            ("InvalidExternalExtension", "E0023"),
+            ("ExternalFromNonFileSource", "E0024"),
+            ("ExternalFileRead", "E0025"),
+            ("InvalidExternalHex", "E0026"),
+            ("InvalidExternalClvm", "E0027"),
+            ("DuplicateSymbol", "E0028"),
+            ("DuplicateType", "E0029"),
+            ("NonContractiveType", "E0030"),
+            ("NonRegularType", "E0031"),
+            ("UndeclaredSymbol", "E0032"),
+            ("UndeclaredType", "E0033"),
+            ("PlaceholderType", "E0034"),
+            ("DuplicateField", "E0035"),
+            ("DuplicateVariant", "E0036"),
+            ("DuplicateDiscriminant", "E0037"),
+            ("UndeclaredSubtypeField", "E0038"),
+            ("ExpectedGenericArguments", "E0039"),
+            ("MissingInitializerGenericArguments", "E0040"),
+            ("IncompatibleType", "E0041"),
+            ("UnassignableType", "E0042"),
+            ("InferredFieldType", "E0043"),
+            ("IncompatibleCast", "E0044"),
+            ("UninhabitedCast", "E0045"),
+            ("IncompatibleGuard", "E0046"),
+            ("NonExhaustiveMatch", "E0047"),
+            ("UnguardedAssignment", "E0048"),
+            ("UnguardedCast", "E0049"),
+            ("TypeCheckDepthExceeded", "E0050"),
+            ("TypeCheckTooLarge", "E0051"),
+            ("TypeComparisonTooComplex", "E0052"),
+            ("RecursiveTypeCheck", "E0053"),
+            ("FunctionTypeCheck", "E0054"),
+            ("GenericTypeCheck", "E0055"),
+            ("IncompatibleBinaryOp", "E0056"),
+            ("IncompatibleUnaryOp", "E0057"),
+            ("MissingLetValue", "E0058"),
+            ("UnexpectedImplicitReturn", "E0059"),
+            ("StatementMatchArmValue", "E0060"),
+            ("MissingElse", "E0061"),
+            ("InlineStatementSharedRest", "E0062"),
+            ("UnexpectedExplicitReturn", "E0063"),
+            ("ReturnInExpressionBlock", "E0064"),
+            ("MissingReturn", "E0065"),
+            ("UnknownField", "E0066"),
+            ("PathSeparatorInFirstSegment", "E0067"),
+            ("SubpathNotSupported", "E0068"),
+            ("PrivateSymbol", "E0069"),
+            ("PrivateType", "E0070"),
+            ("PrivateReexport", "E0071"),
+            ("ExpectedSymbol", "E0072"),
+            ("ExpectedType", "E0073"),
+            ("CannotReferenceModule", "E0074"),
+            ("CannotReferenceBuiltin", "E0075"),
+            ("GenericArgumentsOnSymbolReference", "E0076"),
+            ("NonStructInitializer", "E0077"),
+            ("MissingRequiredFields", "E0078"),
+            ("RecursiveFieldDefault", "E0079"),
+            ("MisplacedStructSpread", "E0080"),
+            ("DuplicateStructSpread", "E0081"),
+            ("StructSpreadType", "E0082"),
+            ("StructSpreadFieldType", "E0083"),
+            ("CannotInferParameterType", "E0084"),
+            ("LambdaParameterCount", "E0085"),
+            ("CannotDisambiguateFunctionTypes", "E0086"),
+            ("InvalidFunctionCall", "E0087"),
+            ("ExpectedArguments", "E0088"),
+            ("CannotInferGeneric", "E0089"),
+            ("ExpectedArgumentsBetween", "E0090"),
+            ("ExpectedEvenArguments", "E0091"),
+            ("RequiresHardFork2", "E0092"),
+            ("KeccakRequiresHardFork2", "E0093"),
+            ("ExpectedOneArgumentEvenAdditional", "E0094"),
+            ("CannotDestructureParameter", "E0095"),
+            ("NonFinalSpread", "E0096"),
+            ("TreeFieldSpread", "E0097"),
+            ("UnexpectedSpread", "E0098"),
+            ("MissingSpread", "E0099"),
+            ("InvalidSpreadBuiltin", "E0100"),
+            ("SpreadListBuiltin", "E0101"),
+            ("MissingField", "E0102"),
+            ("CannotDestructurePair", "E0103"),
+            ("CannotIndexPair", "E0104"),
+            ("SliceWithoutBounds", "E0105"),
+            ("RecursiveInlineFunction", "E0106"),
+            ("RecursiveConstant", "E0107"),
+            ("ConstRuntimeDependency", "E0108"),
+            ("ConstEvalFailed", "E0109"),
+            ("ConstEvalCostExceeded", "E0110"),
+            ("RecursiveConstExpr", "E0111"),
+            ("LoweringTooDeep", "E0112"),
+            ("UnresolvedImport", "E0113"),
+            ("ImportPassLimit", "E0114"),
+            ("UnresolvedSuper", "E0115"),
+            ("SuperAfterNamedImport", "E0116"),
+            ("SuperAtEnd", "E0117"),
+            ("ProjectNotAtStart", "E0118"),
+            ("ProjectAtEnd", "E0119"),
+            ("AmbiguousImport", "E0120"),
+            ("AmbiguousOuterImport", "E0121"),
+        ];
+
+        assert_eq!(DiagnosticKind::ALL.len(), expected.len());
+
+        let mut codes = Vec::new();
+
+        for (&(name, ref kind), &(_, code)) in DiagnosticKind::ALL.iter().zip(expected) {
+            assert_eq!(kind.code(), code, "the code of `{name}` changed");
+            codes.push(code);
+        }
+
+        let mut unique = codes.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), codes.len(), "two kinds share a code");
+
+        // The E codes are E0001.. in order, so inserting a variant in the middle renumbers the
+        // later ones and fails the expected list above (the lint kind has its name as its code)
+        let mut next = 1;
+        for code in &codes {
+            if *code == Lint::ALL[0].name() {
+                continue;
+            }
+            assert_eq!(*code, format!("E{next:04}").as_str());
+            next += 1;
+        }
+
+        // The registry covers every variant in the enum, so adding one without regenerating
+        // `ALL` (and `code`) fails here
+        let source = include_str!("kind.rs");
+        let enum_body = &source[source.find("pub enum DiagnosticKind").unwrap()..];
+        let enum_body = &enum_body[..enum_body.find("\n}\n").unwrap()];
+        let variants = enum_body
+            .lines()
+            .filter(|line| {
+                line.len() > 4
+                    && line.starts_with("    ")
+                    && line[4..]
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_ascii_uppercase())
+            })
+            .count();
+        assert_eq!(
+            variants,
+            DiagnosticKind::ALL.len(),
+            "a variant isn't in `ALL`"
+        );
+
+        // Lint names are codes too, so pin them: a lint's name is what its diagnostics report as
+        // their `code`
+        let lint_names: &[&str] = &[
+            "unused_function",
+            "unused_constant",
+            "unused_binding",
+            "unused_parameter",
+            "unused_struct",
+            "unused_type_alias",
+            "unused_enum",
+            "unused_generic_type",
+            "unused_import",
+            "unused_value",
+            "unused_struct_field",
+            "unused_struct_spread",
+            "unused_export",
+            "empty_generics",
+            "unnecessary_cast",
+            "unnecessary_guard",
+            "indistinguishable_guard",
+            "unnecessary_plus",
+            "unnecessary_return",
+            "constant_condition",
+            "double_negation",
+            "unreachable_code",
+            "inline_if_may_raise",
+            "inline_match_may_raise",
+            "bool_operator_may_raise",
+            "inline_value_may_fail",
+            "self_comparison",
+            "identical_branches",
+            "duplicate_condition",
+            "unreachable_match_arm",
+            "indistinguishable_match_arm",
+            "redundant_union_member",
+            "indistinguishable_union_member",
+            "imprecise_narrowing",
+            "bool_comparison",
+            "needless_bool",
+            "negated_condition",
+            "collapsible_if",
+            "manual_assert",
+            "needless_let_return",
+            "redundant_field_names",
+            "redundant_match_arm_as",
+            "unnecessary_parens",
+            "naming_convention",
+            "shadowed_binding",
+            "prelude_over_enclosing_item",
+            "debug_statement",
+            "missing_docs",
+            "unconditional_recursion",
+            "needless_keccak256_verify",
+            "manual_sha256tree",
+            "bracketed_for",
+            "bytes_int_confusion",
+            "unknown_lint",
+            "unfulfilled_lint_expectation",
+        ];
+
+        let all_names: Vec<&str> = Lint::ALL.iter().map(|lint| lint.name()).collect();
+        assert_eq!(all_names, lint_names, "a lint's name changed");
     }
 }
