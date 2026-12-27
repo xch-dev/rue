@@ -131,14 +131,28 @@ impl State {
         // A previous notification may already have compiled a recreated file in one
         // project while callers in another still see it as missing. Use the watch events
         // to refresh every tracked entrypoint that includes an added or removed file.
-        let added_or_removed = changed
+        // A failed load also leaves no record of the file, so retry when it is corrected.
+        let rediscover = changed
             .iter()
-            .filter(|(path, event)| {
-                matches!(*event, FileChangeType::CREATED | FileChangeType::DELETED)
-                    && path.extension().is_some_and(|ext| ext == "rue")
+            .filter(|(path, _)| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().ends_with(".rue"))
             })
-            .filter_map(|(path, _)| Some((path, paths::canonical(path)?)))
-            .collect::<Vec<_>>();
+            .filter_map(|(path, event)| {
+                let canonical = paths::canonical(path)?;
+                if *event == FileChangeType::CHANGED {
+                    let kind = SourceKind::File(canonical.to_string_lossy().into_owned());
+                    if self
+                        .published
+                        .values()
+                        .any(|tracked| tracked.files.contains(&kind))
+                    {
+                        return None;
+                    }
+                }
+                Some((path, canonical))
+            })
+            .collect::<HashMap<_, _>>();
         let mut enclosing = IndexMap::new();
 
         // A project may not exist anymore, or may have become part of another one (for example,
@@ -148,12 +162,12 @@ impl State {
             if let Some(found) = FoundProject::find(&tracked.path)
                 && &found.key == key
             {
-                if !added_or_removed.is_empty()
+                if !rediscover.is_empty()
                     && let Ok(project) = &found.project
                 {
                     // A symlink within an entrypoint may put the canonical file outside it.
                     let root = project.entrypoint.canonicalize().ok();
-                    if added_or_removed.iter().any(|(client_path, path)| {
+                    if rediscover.iter().any(|(client_path, path)| {
                         client_path.starts_with(&project.entrypoint)
                             || root.as_ref().is_some_and(|root| path.starts_with(root))
                     }) {
@@ -177,9 +191,7 @@ impl State {
         let mut projects = IndexMap::new();
 
         for path in lookups {
-            if let Some(project) = FoundProject::find(&path)
-                && !enclosing.contains_key(&project.key)
-            {
+            if let Some(project) = FoundProject::find(&path) {
                 projects.entry(project.key.clone()).or_insert(project);
             }
         }
@@ -187,14 +199,22 @@ impl State {
         for (path, _) in changed {
             if let Some(project) = FoundProject::find(path)
                 && self.published.contains_key(&project.key)
-                && !enclosing.contains_key(&project.key)
             {
-                projects.entry(project.key.clone()).or_insert(project);
+                // The nearest project can share other files with the enclosing projects.
+                if rediscover.contains_key(path) {
+                    enclosing.insert(project.key.clone(), project);
+                } else {
+                    projects.entry(project.key.clone()).or_insert(project);
+                }
             }
         }
 
-        // Preserve publication order among the projects that share a recreated file.
-        projects.extend(enclosing);
+        // Keep their publication order even if an edit or another event scheduled one first.
+        if !enclosing.is_empty() {
+            projects.retain(|key, _| !enclosing.contains_key(key));
+            enclosing.sort_by_key(|key, _| self.published.get_index_of(key));
+            projects.extend(enclosing);
+        }
 
         let mut compiled = removed
             .into_iter()

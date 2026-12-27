@@ -940,7 +940,8 @@ async fn test_pending_edit_keeps_enclosing_project_order() {
 
 #[tokio::test]
 async fn test_close_after_delete_clears_all_enclosing_projects() {
-    let project = nested_project(Some(MANIFEST));
+    let root = format!("{MANIFEST}\n[lints]\nunnecessary_plus = \"allow\"\n");
+    let project = nested_project(Some(&root));
     let path = "outer/inner/scratch.rue";
     let scratch = project.uri(path);
     let mut client = Client::initialized().await;
@@ -957,11 +958,15 @@ async fn test_close_after_delete_clears_all_enclosing_projects() {
     client.close(&scratch).await;
     let closed = project.published(&client.sync().await);
     assert!(closed.contains(&format!("{path}: []")), "{closed:?}");
+    assert!(
+        closed.contains(&"outer/main.rue: [2]".to_string()),
+        "{closed:?}"
+    );
     assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
 }
 
 #[tokio::test]
-async fn test_deleting_unreadable_file_restores_outer_project() {
+async fn test_recover_outer_project_after_unreadable_file() {
     let project = nested_project(None);
     let outer = project.uri("outer/main.rue");
     let path = "outer/inner/bad.rue";
@@ -969,19 +974,66 @@ async fn test_deleting_unreadable_file_restores_outer_project() {
     let mut client = Client::initialized().await;
     client.open(&outer, SOURCE).await;
     client.sync().await;
-    project.write(path, [0xff, 0xfe]);
-    client.watched(&[(&bad, CREATED)]).await;
-    client.sync().await;
-    assert_eq!(client.hover(&outer, 2, 6).await, Value::Null);
+    for event in [DELETED, CHANGED] {
+        project.write(path, [0xff, 0xfe]);
+        client.watched(&[(&bad, CREATED)]).await;
+        client.sync().await;
+        assert_eq!(client.hover(&outer, 2, 6).await, Value::Null);
 
-    project.remove(path);
-    client.watched(&[(&bad, DELETED)]).await;
-    let restored = project.published(&client.sync().await);
-    assert!(
-        restored.contains(&"outer/main.rue: [2]".to_string()),
-        "{restored:?}"
+        if event == DELETED {
+            project.remove(path);
+        } else {
+            project.write(path, OTHER);
+        }
+        client.watched(&[(&bad, event)]).await;
+        let restored = project.published(&client.sync().await);
+        assert!(
+            restored.contains(&"outer/main.rue: [2]".to_string()),
+            "{restored:?}"
+        );
+        assert_ne!(client.hover(&outer, 2, 6).await, Value::Null);
+    }
+}
+
+#[tokio::test]
+async fn test_recreation_keeps_inner_project_diagnostics() {
+    let project = nested_project(None);
+    let inner = "outer/inner/src/main.rue";
+    project.write(
+        "outer/inner/Rue.toml",
+        "[compiler]\nentrypoint = \"src\"\nstd = false\n[lints]\nunnecessary_plus = \"allow\"\n",
     );
-    assert_ne!(client.hover(&outer, 2, 6).await, Value::Null);
+    let path = "outer/inner/scratch.rue";
+    let scratch = project.uri(path);
+    let mut client = Client::initialized().await;
+    client.open(&project.uri("outer/main.rue"), SOURCE).await;
+    client.sync().await;
+    project.remove(path);
+    client.watched(&[(&scratch, DELETED)]).await;
+    client.sync().await;
+
+    // Inner was published last. Its lint settings should still apply to the open file.
+    client.open(&project.uri(inner), SOURCE).await;
+    client.sync().await;
+    project.write(path, OTHER);
+    client.watched(&[(&scratch, CREATED)]).await;
+    let created = project.published(&client.sync().await);
+    assert!(created.contains(&format!("{inner}: []")), "{created:?}");
+    assert!(created.contains(&format!("{path}: [2, 1]")), "{created:?}");
+}
+
+#[tokio::test]
+async fn test_watched_dot_rue_file() {
+    let project = nested_project(None);
+    let mut client = Client::initialized().await;
+    client.open(&project.uri("outer/main.rue"), SOURCE).await;
+    client.sync().await;
+    // The compiler checks the suffix, so even this filename is included.
+    let path = "outer/inner/.rue";
+    project.write(path, OTHER);
+    client.watched(&[(&project.uri(path), CREATED)]).await;
+    let created = project.published(&client.sync().await);
+    assert!(created.contains(&format!("{path}: [2, 1]")), "{created:?}");
 }
 
 #[cfg(unix)]
