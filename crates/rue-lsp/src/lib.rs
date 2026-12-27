@@ -40,7 +40,7 @@ use tower_lsp_server::ls_types::{
     LanguageString, Location, MarkedString, MessageType, NumberOrString, OneOf,
     OptionalVersionedTextDocumentIdentifier, ParameterInformation, ParameterLabel, Position,
     PrepareRenameResponse, Range, ReferenceParams, Registration, RenameFile, RenameOptions,
-    RenameParams, ResourceOp, ResourceOperationKind, ServerCapabilities, SignatureHelp,
+    RenameParams, ResourceOp, ResourceOperationKind, ServerCapabilities, ServerInfo, SignatureHelp,
     SignatureHelpOptions, SignatureHelpParams, SignatureInformation, SymbolInformation,
     TextDocumentEdit, TextDocumentPositionParams, TextDocumentSyncCapability, TextDocumentSyncKind,
     TextEdit, Uri, WorkDoneProgressOptions, WorkspaceEdit, WorkspaceSymbol, WorkspaceSymbolParams,
@@ -201,6 +201,10 @@ impl LanguageServer for Backend {
         }
 
         Ok(InitializeResult {
+            server_info: Some(ServerInfo {
+                name: env!("CARGO_PKG_NAME").to_string(),
+                version: Some(env!("CARGO_PKG_VERSION").to_string()),
+            }),
             capabilities: ServerCapabilities {
                 text_document_sync: Some(TextDocumentSyncCapability::Kind(
                     TextDocumentSyncKind::FULL,
@@ -510,7 +514,7 @@ impl LanguageServer for Backend {
     async fn formatting(&self, params: DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         self.catch_panic(Task::Formatting, || self.on_formatting(&params))
             .await
-            .transpose()
+            .unwrap_or(Ok(None))
     }
 
     async fn code_action(&self, params: CodeActionParams) -> Result<Option<CodeActionResponse>> {
@@ -625,22 +629,23 @@ impl Backend {
             .unwrap_or_default()
     }
 
-    fn on_formatting(&self, params: &DocumentFormattingParams) -> Result<Vec<TextEdit>> {
+    fn on_formatting(&self, params: &DocumentFormattingParams) -> Result<Option<Vec<TextEdit>>> {
         self.shared.inject_panic(Task::Formatting);
 
         let (path, source_kind) = document(&params.text_document.uri)
             .ok_or_else(|| Error::invalid_params("document URI is not a file"))?;
         let project =
-            find_project(&path, false).map_err(|error| Error::invalid_params(error.to_string()))?;
+            find_project(&path, false).map_err(|error| request_failed(first_line(&error)))?;
         let options = project.map_or_else(FormatOptions::default, |project| project.format_options);
         let source = match self.shared.text(&source_kind) {
             Some(source) => source,
-            None => fs::read_to_string(&path)
-                .map_err(|error| Error::invalid_params(error.to_string()))?,
+            None => fs::read_to_string(&path).map_err(|error| request_failed(error.to_string()))?,
         };
 
-        formatting_edits(&source, &options)
-            .map_err(|error| Error::invalid_params(error.to_string()))
+        match formatting_edits(&source, &options) {
+            Ok(edits) => Ok(Some(edits)),
+            Err(error) => formatting_error(&error),
+        }
     }
 }
 
@@ -1061,6 +1066,28 @@ fn formatting_edits(
         Range::new(Position::new(0, 0), document_end(source)),
         formatted,
     )])
+}
+
+/// The response when a file can't be formatted. There are no edits for one with syntax errors, rather
+/// than an error, since an editor that formats on save asks for each save of a file that's being
+/// written, and would show it each time. The errors have diagnostics if the file is part of its
+/// project.
+fn formatting_error(error: &FormatError) -> Result<Option<Vec<TextEdit>>> {
+    if matches!(error, FormatError::Parse { .. }) {
+        return Ok(None);
+    }
+
+    // The lines after the first have the file as it was formatted
+    Err(request_failed(format!(
+        "The file was left as it is, since it can't be formatted safely: {}",
+        first_line(error)
+    )))
+}
+
+/// The first line of an error, for one that goes on with details that are too long to show.
+fn first_line(error: &impl fmt::Display) -> String {
+    let message = error.to_string();
+    message.lines().next().unwrap_or_default().to_string()
 }
 
 fn document_end(source: &str) -> Position {

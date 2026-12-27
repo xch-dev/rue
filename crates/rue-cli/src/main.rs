@@ -32,6 +32,7 @@ use fmt::*;
 use trace::{Sidecars, run_with_trace};
 
 #[derive(Debug, Parser)]
+#[command(name = "rue", version)]
 pub enum Command {
     /// Create a new project, with a `Rue.toml` and a `main.rue`
     Init(InitArgs),

@@ -1,14 +1,15 @@
 use expect_test::expect;
+use rue_formatter::FormatError;
 use tower_lsp_server::ls_types::{Position, Range};
 
 use super::TestProject;
-use crate::document_end;
+use crate::{REQUEST_FAILED, document_end, formatting_error};
 
 #[test]
 fn test_formatting_edits_whole_document() {
     let project = TestProject::new(&[("main.rue", "fn main()->Int{\n42\n}")]);
 
-    let edits = project.formatting("main.rue").unwrap();
+    let edits = project.formatting("main.rue").unwrap().unwrap();
     assert_eq!(edits.len(), 1);
     assert_eq!(
         edits[0].range,
@@ -26,7 +27,7 @@ fn test_formatting_edits_whole_document() {
 fn test_formatting_already_formatted() {
     let project = TestProject::new(&[("main.rue", "fn main() -> Int {\n    42\n}\n")]);
 
-    assert_eq!(project.formatting("main.rue").unwrap(), Vec::new());
+    assert_eq!(project.formatting("main.rue").unwrap(), Some(Vec::new()));
 }
 
 #[test]
@@ -35,7 +36,7 @@ fn test_formatting_uses_unsaved_contents() {
 
     project.change("main.rue", Some("fn main()->Int{\n1\n}\n"));
 
-    let edits = project.formatting("main.rue").unwrap();
+    let edits = project.formatting("main.rue").unwrap().unwrap();
     assert_eq!(edits.len(), 1);
     expect![[r#"
         fn main() -> Int {
@@ -52,7 +53,7 @@ fn test_formatting_respects_manifest() {
         &[("main.rue", "fn main() -> Int {\n    42\n}\n")],
     );
 
-    let edits = project.formatting("main.rue").unwrap();
+    let edits = project.formatting("main.rue").unwrap().unwrap();
     assert_eq!(edits.len(), 1);
     expect![[r#"
         fn main() -> Int {
@@ -66,8 +67,35 @@ fn test_formatting_respects_manifest() {
 fn test_formatting_syntax_error() {
     let project = TestProject::new(&[("main.rue", "fn main() -> Int {\n    42\n")]);
 
-    expect!["source contains syntax errors"]
-        .assert_eq(&project.formatting("main.rue").unwrap_err());
+    // It isn't an error, which an editor that formats on save would show each time
+    assert_eq!(project.formatting("main.rue").unwrap(), None);
+}
+
+#[test]
+fn test_formatting_failures() {
+    // A manifest that can't be read is worth saying, but isn't the fault of the request. Its error
+    // goes on with the part of the manifest that it's about
+    let project = TestProject::with_manifest(
+        Some("[compiler]\nentrypoint = \".\"\n\n[formatter]\nindent_width = \"wide\"\n"),
+        &[("main.rue", "fn main() -> Int {\n    42\n}\n")],
+    );
+    let error = project.formatting("main.rue").unwrap_err();
+    assert_eq!(error.code.code(), REQUEST_FAILED);
+    assert!(error.message.contains("Rue.toml"), "{}", error.message);
+    assert_eq!(error.message.lines().count(), 1, "{}", error.message);
+
+    // Neither is a file that doesn't exist
+    let project = TestProject::new(&[("main.rue", "fn main() -> Int {\n    42\n}\n")]);
+    let error = project.formatting("missing.rue").unwrap_err();
+    assert_eq!(error.code.code(), REQUEST_FAILED);
+
+    // The formatter's own checks can fail with the whole file in the message
+    let error = formatting_error(&FormatError::Internal(
+        "formatting was not idempotent\nfirst:\nfn main() {}\nsecond:\n".to_string(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.code.code(), REQUEST_FAILED);
+    expect!["The file was left as it is, since it can't be formatted safely: formatter invariant failed: formatting was not idempotent"].assert_eq(&error.message);
 }
 
 #[test]

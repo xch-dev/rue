@@ -56,7 +56,7 @@ fn test_crlf_diagnostics() {
 fn test_crlf_formatting() {
     let project = TestProject::new(&[("main.rue", "fn main()->Int{\r\n42\r\n}\r\n")]);
 
-    let edits = project.formatting("main.rue").unwrap();
+    let edits = project.formatting("main.rue").unwrap().unwrap();
     assert_eq!(edits.len(), 1);
     assert_eq!(
         edits[0].range,
@@ -108,7 +108,7 @@ fn test_trailing_lone_carriage_return_formatting() {
     // The whole document is replaced, including the `\r` at the end, which starts a new line.
     let project = TestProject::new(&[("main.rue", "fn main()->Int{\n42\n}\r")]);
 
-    let edits = project.formatting("main.rue").unwrap();
+    let edits = project.formatting("main.rue").unwrap().unwrap();
     assert_eq!(edits.len(), 1);
     assert_eq!(
         edits[0].range,

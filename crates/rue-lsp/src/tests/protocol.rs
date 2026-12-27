@@ -160,7 +160,10 @@ impl Client {
     /// the server sent in response, other than the log message saying it's initialized.
     pub(super) async fn initialize_with(&mut self, params: Value) -> Vec<Request> {
         let response = self.request("initialize", Some(params)).await;
-        assert!(response.is_ok());
+        assert_eq!(
+            response.result().unwrap()["serverInfo"],
+            json!({ "name": "rue-lsp", "version": env!("CARGO_PKG_VERSION") })
+        );
 
         self.notify("initialized", json!({})).await;
 
