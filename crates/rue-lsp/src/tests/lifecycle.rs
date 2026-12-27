@@ -1096,22 +1096,24 @@ async fn test_recreated_file_in_symlinked_inner_project() {
         ],
     );
     project.symlink("outer/inner", "../shared");
-    let path = "outer/inner/scratch.rue";
-    let scratch = project.uri(path);
+    project.symlink("alias", "outer");
     let mut client = Client::initialized().await;
     client.open(&project.uri("outer/main.rue"), SOURCE).await;
     client.sync().await;
-    let hover = client.hover(&scratch, 0, 4).await;
-    assert_ne!(hover, Value::Null);
-    project.remove(path);
-    client.watched(&[(&scratch, DELETED)]).await;
-    client.sync().await;
-    assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+    for path in ["outer/inner/scratch.rue", "alias/inner/scratch.rue"] {
+        let scratch = project.uri(path);
+        let hover = client.hover(&scratch, 0, 4).await;
+        assert_ne!(hover, Value::Null);
+        project.remove(path);
+        client.watched(&[(&scratch, DELETED)]).await;
+        client.sync().await;
+        assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
 
-    project.write(path, OTHER);
-    client.watched(&[(&scratch, CREATED)]).await;
-    client.sync().await;
-    assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+        project.write(path, OTHER);
+        client.watched(&[(&scratch, CREATED)]).await;
+        client.sync().await;
+        assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+    }
 }
 
 #[tokio::test]

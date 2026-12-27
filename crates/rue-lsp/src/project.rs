@@ -1,6 +1,7 @@
 //! Finding the projects that files belong to, compiling them, and keeping track of what each one
 //! reported, so that diagnostics and queries never come from a compile that's out of date.
 
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -193,10 +194,21 @@ impl State {
                 continue;
             }
 
-            // A symlink within an entrypoint may put the canonical file outside it.
+            // A link inside the entrypoint can point outside it. If the client also
+            // reaches the entrypoint through an alias, only an intermediate directory
+            // resolves to the entrypoint. Resolve these at most once per watched path.
+            let ancestors = LazyCell::new(|| {
+                client_path
+                    .ancestors()
+                    .skip(1)
+                    .filter_map(|parent| parent.canonicalize().ok())
+                    .collect::<HashSet<_>>()
+            });
             let matches = entrypoints.iter().filter(|(_, _, entrypoint, root)| {
                 client_path.starts_with(entrypoint)
-                    || root.as_ref().is_some_and(|root| path.starts_with(root))
+                    || root.as_ref().is_some_and(|root| {
+                        path.starts_with(root) || (*client_path != path && ancestors.contains(root))
+                    })
             });
             if *event != FileChangeType::CHANGED
                 || matches
