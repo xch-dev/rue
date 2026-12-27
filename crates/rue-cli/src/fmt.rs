@@ -250,6 +250,7 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.to_string().contains("first.rue"), "{error}");
+        assert!(error.to_string().contains("partial changes"), "{error}");
         assert_eq!(fs::read_to_string(first).unwrap(), "Xriginal");
         assert_eq!(fs::read_to_string(next).unwrap(), "original");
     }

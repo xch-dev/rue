@@ -100,3 +100,20 @@ fn check_fails_for_pending_changes_but_skips_syntax_errors() {
     }
     assert_eq!(fs::read_to_string(good).unwrap(), FORMATTED);
 }
+
+#[test]
+fn invalid_configuration_stops_the_batch_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let pending = dir.path().join("a.rue");
+    fs::write(&pending, UNFORMATTED).unwrap();
+    let nested = dir.path().join("b");
+    fs::create_dir(&nested).unwrap();
+    fs::write(nested.join("Rue.toml"), "[compiler").unwrap();
+    fs::write(nested.join("main.rue"), UNFORMATTED).unwrap();
+
+    let (code, stderr) = run(dir.path(), &[]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("Failed to resolve project"), "{stderr}");
+    assert!(stderr.contains("Rue.toml"), "{stderr}");
+    assert_eq!(fs::read_to_string(pending).unwrap(), UNFORMATTED);
+}
