@@ -3704,3 +3704,22 @@ fn test_rename_with_a_private_binding_in_an_exported_glob() {
         .replace("a::OLD", "a::VALUE");
     assert_eq!(before.rename("VALUE"), format!("main.rue:\n{expected}"));
 }
+
+#[test]
+fn test_rename_introducing_a_public_glob_collision() {
+    let source = "const VALUE: Int = 2; export const L: Int = 4;\nmod a { export const $0OLD: Int = 1; export const K: Int = 0; }\nmod both { export super::*; export super::a::*; const OLD: Int = 3; export type VALUE = Int; export fn f() -> Int { OLD + L } }\nmod user { import super::both::VALUE; export fn f() -> VALUE { 0 } }\nfn main() -> Int { a::OLD + both::K + both::f() + user::f() }\n";
+    let before = project(&[("main.rue", source)]);
+    let diagnostics = before.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    let changed = source
+        .replace("$0OLD", "$0VALUE")
+        .replace("a::OLD", "a::VALUE");
+    let after = project(&[("main.rue", &changed)]);
+    let diagnostics = after.diagnostics();
+    assert!(diagnostics.contains("is ambiguous"), "{diagnostics}");
+    let result = before.rename("VALUE");
+    assert!(
+        result.starts_with("error: Renaming `OLD` to `VALUE`"),
+        "{result}"
+    );
+}

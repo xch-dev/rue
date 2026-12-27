@@ -639,7 +639,7 @@ impl Cache {
                 let local = self.ctx.scope(scope);
                 if local.module(new_name).is_none()
                     && (self.has_target(local, &[Namespace::Module], old_name, plan.target)
-                        || imported.contains(&(scope, Namespace::Module)))
+                        || imported.contains_key(&(scope, Namespace::Module)))
                 {
                     hidden.insert(scope, sibling);
                 }
@@ -708,7 +708,7 @@ impl Cache {
 
             let Some(renamed) = scopes.iter().position(|&scope| {
                 has_old(self.ctx.scope(scope))
-                    || shared.iter().any(|&ns| imported.contains(&(scope, ns)))
+                    || shared.iter().any(|&ns| imported.contains_key(&(scope, ns)))
             }) else {
                 continue;
             };
@@ -770,7 +770,7 @@ impl Cache {
                     }
                     let renamed = scopes.iter().position(|&scope| {
                         self.has_target(self.ctx.scope(scope), &[namespace], old_name, plan.target)
-                            || imported.contains(&(scope, namespace))
+                            || imported.contains_key(&(scope, namespace))
                     });
                     let found = scopes.iter().position(|&scope| {
                         self.ctx.scope(scope).item(namespace, new_name).is_some()
@@ -832,7 +832,7 @@ impl Cache {
         // the scopes around the use. Check for ambiguity where the globs meet.
         let collision = imported
             .iter()
-            .filter_map(|&(id, ns)| {
+            .filter_map(|(&(id, ns), &exported)| {
                 let scope = self.ctx.scope(id);
                 let (item, via) = scope.item_with_import(ns, new_name)?;
                 if self.ctx.is_error_item(item)
@@ -843,7 +843,7 @@ impl Cache {
                 let via = via?;
                 let file = self.tree.find(&self.ctx.import(via).source.kind)?;
                 // Several globs can bring in the same item. Any one may export it.
-                (scope.is_item_exported(item) || used(via, item, file)).then_some(via)
+                (exported || scope.is_item_exported(item) || used(via, item, file)).then_some(via)
             })
             .min_by_key(|id| id.index());
         if let Some(id) = collision {
@@ -870,7 +870,7 @@ impl Cache {
         new_name: &str,
         namespaces: &[Namespace],
         scopes: &HashSet<ScopeId>,
-    ) -> HashSet<(ScopeId, Namespace)> {
+    ) -> HashMap<(ScopeId, Namespace), bool> {
         let modules = self
             .syntax_map
             .items()
@@ -933,7 +933,7 @@ impl Cache {
             }
         }
 
-        let mut imported = HashSet::new();
+        let mut imported = HashMap::new();
         let mut visited = HashSet::new();
         while let Some((source, ns, public)) = pending.pop() {
             if !visited.insert((source, ns, public)) {
@@ -950,8 +950,9 @@ impl Cache {
                 {
                     continue;
                 }
-                imported.insert((id, ns));
-                pending.push((id, ns, public && import.exported));
+                let exported = public && import.exported;
+                *imported.entry((id, ns)).or_default() |= exported;
+                pending.push((id, ns, exported));
             }
         }
         imported
