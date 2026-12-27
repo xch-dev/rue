@@ -1,14 +1,13 @@
 use std::cmp::max;
 use std::ops::ControlFlow;
 
-use id_arena::Arena;
 use indexmap::IndexSet;
 use log::{Level, log_enabled, trace};
 use thiserror::Error;
 
 use crate::{
-    AtomRestriction, Atoms, BuiltinTypes, Comparison, ComparisonContext, FxHashMap, FxIndexSet,
-    Memo, Pair, Type, TypeId, Walk, compare_impl, for_each_leaf, grow_stack,
+    Arena, AtomRestriction, Atoms, BuiltinTypes, Comparison, ComparisonContext, FxHashMap,
+    FxIndexSet, Memo, Pair, Type, TypeId, Walk, compare_impl, for_each_leaf, grow_stack,
     reaches_non_contractive_cycle, step, stringify_substituted, substitute, walk_leaves,
 };
 

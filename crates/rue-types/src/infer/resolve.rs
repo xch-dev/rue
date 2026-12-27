@@ -3,13 +3,12 @@ use std::{
     mem,
 };
 
-use id_arena::Arena;
 use indexmap::{IndexMap, IndexSet};
 
 use crate::{
-    AtomRestriction, AtomSemantic, BuiltinTypes, CandidateKind, Comparison, FxHashMap, FxHashSet,
-    Inference, InferenceCandidates, InstancePolicy, Type, TypeId, Union, compare, compare_renamed,
-    free_generics, references_generic, substitute_with_mappings, unwrap_semantic,
+    Arena, AtomRestriction, AtomSemantic, BuiltinTypes, CandidateKind, Comparison, FxHashMap,
+    FxHashSet, Inference, InferenceCandidates, InstancePolicy, Type, TypeId, Union, compare,
+    compare_renamed, free_generics, references_generic, substitute_with_mappings, unwrap_semantic,
     unwrap_semantic_without_substitution,
 };
 

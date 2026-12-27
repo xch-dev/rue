@@ -1,10 +1,10 @@
-use id_arena::Arena;
 use log::{Level, log_enabled, trace};
 
 use crate::{
-    Atom, BuiltinTypes, Comparison, ComparisonContext, FxIndexSet, Memo, OverlapMemo, Pair, Struct,
-    Type, TypeId, Union, compare, compare_impl, grow_stack, reaches_non_contractive_cycle, step,
-    stringify_substituted, substitute, types_may_overlap, unwrap_semantic_without_substitution,
+    Arena, Atom, BuiltinTypes, Comparison, ComparisonContext, FxIndexSet, Memo, OverlapMemo, Pair,
+    Struct, Type, TypeId, Union, compare, compare_impl, grow_stack, reaches_non_contractive_cycle,
+    step, stringify_substituted, substitute, types_may_overlap,
+    unwrap_semantic_without_substitution,
 };
 
 /// The maximum number of nested intersections before giving up on being more precise.

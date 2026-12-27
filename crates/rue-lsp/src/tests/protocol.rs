@@ -142,6 +142,16 @@ impl Client {
         self.backend().shared.compiles.load(Ordering::Relaxed)
     }
 
+    /// The projects whose compiles are kept, in the order they were compiled.
+    pub(super) async fn projects(&self) -> Vec<PathBuf> {
+        self.backend()
+            .worker
+            .run(None, |state| state.projects.keys().cloned().collect())
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
     /// How many compiles stopped partway, because their files were edited.
     pub(super) fn cancelled(&self) -> usize {
         self.backend().shared.cancelled.load(Ordering::Relaxed)

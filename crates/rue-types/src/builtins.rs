@@ -1,7 +1,6 @@
-use id_arena::Arena;
 use rue_diagnostic::Name;
 
-use crate::{Alias, Atom, Generic, Pair, Type, TypeId, Union};
+use crate::{Alias, Arena, Atom, Generic, Pair, Type, TypeId, Union};
 
 #[derive(Debug, Clone, Copy)]
 pub struct BuiltinTypes {

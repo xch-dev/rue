@@ -1,8 +1,6 @@
 use std::collections::HashSet;
 
-use id_arena::Arena;
-
-use crate::{Alias, Struct, Type, TypeId, free_generics, grow_stack, resolve_refs};
+use crate::{Alias, Arena, Struct, Type, TypeId, free_generics, grow_stack, resolve_refs};
 
 /// Returns `true` if the type is part of a cycle of type declarations that, once expanded, has
 /// infinitely many distinct generic arguments.

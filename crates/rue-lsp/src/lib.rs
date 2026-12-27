@@ -1026,8 +1026,8 @@ fn list_symbols(
     }
 }
 
-/// The symbols of every project that's been compiled whose names match the query, best match
-/// first.
+/// The symbols whose names match the query, best match first, in every project with an open file,
+/// and the last few that were compiled without one.
 fn workspace_symbols(state: &State, query: &str) -> Vec<WorkspaceSymbol> {
     state.shared.inject_panic(Task::WorkspaceSymbols);
 
@@ -1053,7 +1053,7 @@ fn workspace_symbols(state: &State, query: &str) -> Vec<WorkspaceSymbol> {
         }
     }
 
-    // The projects are in no particular order
+    // The projects are in the order they were compiled, which means nothing to the user
     symbols.sort_by(|(a_uri, a), (b_uri, b)| {
         b.score.cmp(&a.score).then_with(|| {
             (&a.name, a_uri.as_str(), a.range.start).cmp(&(&b.name, b_uri.as_str(), b.range.start))

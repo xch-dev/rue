@@ -1,6 +1,8 @@
 //! Tests for how the server keeps its state and the editor's diagnostics up to date as documents
 //! are opened and closed, and as files change on disk.
 
+use std::time::Duration;
+
 use serde_json::{Value, json};
 use tower_lsp_server::ls_types::{FileChangeType, Uri};
 
@@ -8,10 +10,14 @@ use super::MANIFEST;
 use super::protocol::{Client, MISMATCH, SOURCE, TempProject};
 use crate::Task;
 use crate::paths::path_to_uri;
+use crate::project::CLOSED_PROJECTS;
 
 const CREATED: FileChangeType = FileChangeType::CREATED;
 const CHANGED: FileChangeType = FileChangeType::CHANGED;
 const DELETED: FileChangeType = FileChangeType::DELETED;
+
+/// Long enough for a compile that's being held to have started.
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Declares `other`, which is unused (a warning) and has a type error.
 const OTHER: &str = "fn other() -> Int {\n    \"hello\"\n}\n";
@@ -591,4 +597,313 @@ async fn test_registers_file_watchers() {
             },
         }])
     );
+}
+
+#[tokio::test]
+async fn test_closed_projects_are_forgotten() {
+    assert_eq!(CLOSED_PROJECTS, 3, "the test has to change with it");
+
+    let project = TempProject::with_manifest(None, &[]);
+    let names = (0..7).map(|i| format!("p{i}")).collect::<Vec<_>>();
+    let mut uris = Vec::new();
+    let text = |name: &str| format!("fn {name}() -> Int {{\n    42\n}}\n");
+
+    for name in &names {
+        project.write(&format!("{name}/Rue.toml"), MANIFEST);
+        project.write(&format!("{name}/main.rue"), text(name));
+        uris.push(project.uri(&format!("{name}/main.rue")));
+    }
+
+    let compiled = async |client: &Client| {
+        let projects = client.projects().await;
+        projects
+            .iter()
+            .map(|key| key.parent().unwrap().file_name().unwrap())
+            .map(|name| name.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+
+    // The first two stay open, and the others are closed again
+    let mut client = Client::initialized().await;
+    for (i, (name, uri)) in names.iter().zip(&uris).take(6).enumerate() {
+        client.open(uri, &text(name)).await;
+
+        if i > 1 {
+            client.close(uri).await;
+        }
+    }
+
+    // The unused functions are still reported in every project
+    let published = project.published(&client.sync().await);
+    for name in &names[..6] {
+        assert!(
+            published.contains(&format!("{name}/main.rue: [2]"))
+                && !published.contains(&format!("{name}/main.rue: []")),
+            "{published:?}"
+        );
+    }
+
+    // The open projects are kept however long ago they were compiled, along with the last few of
+    // the others, and they're the ones that still answer queries
+    assert_eq!(compiled(&client).await, ["p0", "p1", "p3", "p4", "p5"]);
+
+    let mut answered = Vec::new();
+    for (name, uri) in names.iter().zip(&uris).take(6) {
+        if client.hover(uri, 0, 4).await != Value::Null {
+            answered.push(name.as_str());
+        }
+    }
+    assert_eq!(answered, ["p0", "p1", "p3", "p4", "p5"]);
+
+    let response = client
+        .request("workspace/symbol", Some(json!({ "query": "p" })))
+        .await;
+    let symbols = response
+        .result()
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|symbol| symbol["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(symbols, ["p0", "p1", "p3", "p4", "p5"]);
+
+    // Closing a file compiles its project again, so it's now the last of the closed ones
+    client.close(&uris[1]).await;
+    client.sync().await;
+    assert_eq!(compiled(&client).await, ["p0", "p4", "p5", "p1"]);
+
+    // One that's open doesn't take the place of a closed one
+    client.open(&uris[6], &text("p6")).await;
+    client.sync().await;
+    assert_eq!(compiled(&client).await, ["p0", "p4", "p5", "p1", "p6"]);
+
+    // A project that was forgotten is compiled again once it's opened, or its files change
+    client.open(&uris[3], &text("p3")).await;
+    assert_ne!(client.hover(&uris[3], 0, 4).await, Value::Null);
+
+    project.write("p2/main.rue", "fn changed() -> Int {\n    \"hello\"\n}\n");
+    client.sync().await;
+    client.watched(&[(&uris[2], CHANGED)]).await;
+    let published = project.published(&client.sync().await);
+    assert!(
+        published.contains(&"p2/main.rue: [2, 1]".to_string()),
+        "{published:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_projects_that_open_documents_need_are_not_forgotten() {
+    // The outer project includes the files of the inner one, and `aside` only compiles `src`
+    let project = TempProject::with_manifest(
+        None,
+        &[
+            ("outer/Rue.toml", MANIFEST),
+            ("outer/main.rue", SOURCE),
+            ("outer/inner/Rue.toml", MANIFEST),
+            ("outer/inner/x.rue", OTHER),
+            ("aside/Rue.toml", "[compiler]\nentrypoint = \"src\"\n"),
+            ("aside/src/main.rue", SOURCE),
+            ("aside/scratch.rue", OTHER),
+        ],
+    );
+    let outer = project.uri("outer/main.rue");
+    let inner = project.uri("outer/inner/x.rue");
+    let compiled = project.uri("aside/src/main.rue");
+    let scratch = project.uri("aside/scratch.rue");
+
+    let mut client = Client::initialized().await;
+    client.open(&outer, SOURCE).await;
+    client.open(&scratch, OTHER).await;
+
+    // The inner project is compiled last, so it answers for its file
+    client.open(&inner, OTHER).await;
+    client.close(&inner).await;
+
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS + 1).await;
+    assert_eq!(client.projects().await.len(), CLOSED_PROJECTS + 3);
+
+    for uri in [&outer, &inner, &compiled] {
+        assert_ne!(client.hover(uri, 0, 4).await, Value::Null, "{uri:?}");
+    }
+}
+
+async fn fill_closed_projects(client: &mut Client, project: &TempProject, count: usize) {
+    for i in 0..count {
+        project.write(&format!("p{i}/Rue.toml"), MANIFEST);
+        project.write(&format!("p{i}/main.rue"), SOURCE);
+
+        let uri = project.uri(&format!("p{i}/main.rue"));
+        client.open(&uri, SOURCE).await;
+        client.close(&uri).await;
+    }
+
+    client.sync().await;
+}
+
+#[tokio::test]
+async fn test_open_file_compiled_only_by_an_outer_project() {
+    // The nearest manifest excludes scratch.rue, but the outer project answers queries for it.
+    let project = TempProject::with_manifest(
+        Some(&format!(
+            "{MANIFEST}\n[lints]\nunused_function = \"allow\"\n"
+        )),
+        &[
+            ("main.rue", SOURCE),
+            ("outer/Rue.toml", MANIFEST),
+            ("outer/main.rue", SOURCE),
+            (
+                "outer/inner/Rue.toml",
+                "[compiler]\nentrypoint = \"src\"\nstd = false\n",
+            ),
+            ("outer/inner/src/main.rue", SOURCE),
+            ("outer/inner/scratch.rue", OTHER),
+        ],
+    );
+    let scratch = project.uri("outer/inner/scratch.rue");
+    let outer = project.uri("outer/main.rue");
+
+    let mut client = Client::initialized().await;
+    // Both the root and outer projects compile scratch.rue. Only the most recent one,
+    // outer, reports the unused function warning. Refresh it after compiling the root.
+    let root = project.uri("main.rue");
+    for uri in [&outer, &root, &outer] {
+        client.open(uri, SOURCE).await;
+        // Let the compile finish before closing the document can cancel it.
+        client.sync().await;
+        client.close(uri).await;
+        client.sync().await;
+    }
+    client.open(&scratch, OTHER).await;
+    client.sync().await;
+    let hover = client.hover(&scratch, 0, 4).await;
+    assert_ne!(hover, Value::Null);
+
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS).await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+
+    // Reopening the file must also bring back the compile if it was forgotten while closed.
+    client.close(&scratch).await;
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS).await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+    client.open(&scratch, "fn fresh() -> Int { 42 }").await;
+    client.sync().await;
+    let fresh = client.hover(&scratch, 0, 4).await;
+    assert_ne!(fresh, Value::Null);
+    assert_ne!(fresh, hover);
+
+    // Closing discards the editor text and restores the error on disk.
+    client.close(&scratch).await;
+    let published = project.published(&client.sync().await);
+    assert!(
+        published.contains(&"outer/inner/scratch.rue: [2, 1]".to_string()),
+        "{published:?}"
+    );
+    client.open(&scratch, OTHER).await;
+    client.sync().await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+    client.close(&scratch).await;
+
+    // A disk change should also restore the last provider after eviction.
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS).await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+    project.write("outer/inner/scratch.rue", "fn fresh() -> Int { 42 }");
+    client.watched(&[(&scratch, CHANGED)]).await;
+    let published = project.published(&client.sync().await);
+    assert!(
+        published.contains(&"outer/inner/scratch.rue: [2]".to_string()),
+        "{published:?}"
+    );
+    assert_eq!(client.hover(&scratch, 0, 4).await, fresh);
+}
+
+#[tokio::test]
+async fn test_open_project_that_is_out_of_date_is_not_closed() {
+    let edited = format!("// An edit\n{SOURCE}");
+    let project = TempProject::with_manifest(
+        None,
+        &[("open/Rue.toml", MANIFEST), ("open/main.rue", SOURCE)],
+    );
+    let uri = project.uri("open/main.rue");
+
+    let mut client = Client::initialized().await;
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS).await;
+    assert_eq!(client.projects().await.len(), CLOSED_PROJECTS);
+    client.set_debounce(TIMEOUT);
+
+    // The project's first compile stops, since the document is edited
+    let (started, release) = client.hold_compile();
+    client.open(&uri, SOURCE).await;
+    started.recv_timeout(TIMEOUT).unwrap();
+    client.change(&uri, 2, &[&edited]).await;
+    release.send(()).unwrap();
+
+    // The one for a request doesn't stop, so it's kept, though it's out of date and so nothing is
+    // published for it
+    let (started, release) = client.hold_compile();
+    let backend = client.backend();
+    let compiled = backend.worker.run(None, |state| state.projects.len());
+    started.recv_timeout(TIMEOUT).unwrap();
+    backend.set_text(&uri, Some(SOURCE.to_string()));
+    release.send(()).unwrap();
+
+    assert_eq!(compiled.await.unwrap().unwrap(), CLOSED_PROJECTS + 1);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_project_with_a_file_open_through_a_symlink_is_not_closed() {
+    let project = TempProject::with_manifest(
+        None,
+        &[
+            ("a/Rue.toml", MANIFEST),
+            ("a/shared.rue", SOURCE),
+            ("b/Rue.toml", MANIFEST),
+        ],
+    );
+    project.symlink("b/link.rue", "../a/shared.rue");
+    let shared = project.uri("a/shared.rue");
+    let link = project.uri("b/link.rue");
+
+    let mut client = Client::initialized().await;
+    client.open(&shared, SOURCE).await;
+    client.open(&link, SOURCE).await;
+    client.sync().await;
+
+    // The other project is compiled last, so it answers for the file
+    client.change(&shared, 2, &[OTHER]).await;
+    client.sync().await;
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS).await;
+
+    assert_eq!(client.projects().await.len(), CLOSED_PROJECTS + 2);
+}
+
+#[tokio::test]
+async fn test_compilers_for_earlier_options_are_forgotten() {
+    let manifest = |level: &str| format!("{MANIFEST}\n[lints]\nunused_binding = \"{level}\"\n");
+
+    let project = TempProject::with_manifest(Some(&manifest("allow")), &[("main.rue", SOURCE)]);
+    let uri = project.uri("main.rue");
+    let manifest_uri = project.uri("Rue.toml");
+
+    let mut client = Client::initialized().await;
+    client.open(&uri, SOURCE).await;
+    client.sync().await;
+    assert_eq!(client.compilers(), 1);
+
+    // Nothing uses the compiler for the first options anymore, so it's built again for them
+    for (level, compilers) in [("deny", 2), ("allow", 3)] {
+        project.write("Rue.toml", manifest(level));
+        client.watched(&[(&manifest_uri, CHANGED)]).await;
+        client.sync().await;
+        assert_eq!(client.compilers(), compilers);
+    }
+
+    // One is kept for a project that can't be compiled, since it's tried again on each change
+    project.remove("main.rue");
+    for _ in 0..2 {
+        client.watched(&[(&manifest_uri, CHANGED)]).await;
+        client.sync().await;
+        assert_eq!(client.compilers(), 3);
+    }
 }
