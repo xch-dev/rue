@@ -784,11 +784,9 @@ impl Cache {
 
         // A private glob that nobody uses can share a name with another glob.
         let used = |id: ImportId, item: Item, file: &File| {
-            self.ctx.import(id).exported
-                || self
-                    .ctx
-                    .import_uses(id)
-                    .any(|(decl, _)| decl == item.into())
+            self.ctx
+                .import_uses(id)
+                .any(|(decl, _)| decl == item.into())
                 || plan
                     .resolved
                     .unresolved_uses(file, new_name)
@@ -819,7 +817,7 @@ impl Cache {
                 let Some(file) = self.tree.find(&import.source.kind) else {
                     continue;
                 };
-                if used(id, sibling, file)
+                if (import.exported || used(id, sibling, file))
                     && let Some(location) = star.srcloc()
                 {
                     return Err(format!(
@@ -835,7 +833,8 @@ impl Cache {
         let collision = imported
             .iter()
             .filter_map(|&(id, ns)| {
-                let (item, via) = self.ctx.scope(id).item_with_import(ns, new_name)?;
+                let scope = self.ctx.scope(id);
+                let (item, via) = scope.item_with_import(ns, new_name)?;
                 if self.ctx.is_error_item(item)
                     || self.declaration_target(item.into()) == plan.target
                 {
@@ -843,7 +842,8 @@ impl Cache {
                 }
                 let via = via?;
                 let file = self.tree.find(&self.ctx.import(via).source.kind)?;
-                used(via, item, file).then_some(via)
+                // Several globs can bring in the same item. Any one may export it.
+                (scope.is_item_exported(item) || used(via, item, file)).then_some(via)
             })
             .min_by_key(|id| id.index());
         if let Some(id) = collision {

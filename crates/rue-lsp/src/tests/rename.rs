@@ -3672,3 +3672,35 @@ fn test_rename_with_unused_private_glob_collision() {
     assert!(!diagnostics.contains(" Error"), "{diagnostics}");
     assert_eq!(before.rename("VALUE"), format!("main.rue:\n{expected}"));
 }
+
+#[test]
+fn test_rename_through_globs_sharing_a_public_binding() {
+    let lib = "mod a { export const $0OLD: Int = 1; export const K: Int = 0; }\nmod b { export const VALUE: Int = 2; }\nmod c { export super::b::*; }\nexport mod both { import super::b::*; export super::c::*; export super::a::*; const OLD: Int = 3; }\n";
+    for expr in ["lib::both::VALUE", "nope(lib::both::VALUE)"] {
+        let main = format!("fn main() -> Int {{ {expr} + lib::both::K }}\n");
+        let before = project(&[("lib.rue", lib), ("main.rue", &main)]);
+        let diagnostics = before.diagnostics();
+        assert_eq!(
+            diagnostics.contains(" Error"),
+            expr.starts_with("nope"),
+            "{diagnostics}"
+        );
+        let result = before.rename("VALUE");
+        assert!(
+            result.starts_with("error: Renaming `OLD` to `VALUE` could make `VALUE` ambiguous"),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn test_rename_with_a_private_binding_in_an_exported_glob() {
+    let source = "const VALUE: Int = 2; export const L: Int = 4;\nmod a { export const $0OLD: Int = 1; export const K: Int = 0; }\nmod both { import super::a::*; export super::*; const OLD: Int = 3; export fn f() -> Int { OLD + K + L } }\nfn main() -> Int { a::OLD + VALUE + both::f() }\n";
+    let before = project(&[("main.rue", source)]);
+    let diagnostics = before.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    let expected = source
+        .replace("$0OLD", "VALUE")
+        .replace("a::OLD", "a::VALUE");
+    assert_eq!(before.rename("VALUE"), format!("main.rue:\n{expected}"));
+}
