@@ -3440,7 +3440,8 @@ fn unchecked_recreates(
             },
             _ => continue,
         };
-        if let Some(amount) = amount {
+        // What a fold may drop doesn't tie the amount of a coin that it keeps
+        if let Some(amount) = amount.filter(|_| record.kept) {
             if !record.via_arg {
                 amount_noarg[record.region].extend(amount.iter().cloned());
             }
@@ -4634,8 +4635,10 @@ struct LoopBody {
     region: usize,
     /// The field of its result that's walked, if it's only one of them.
     field: Option<Position>,
-    /// How many candidates, reads, projections and positions there were before it.
+    /// How many candidates, records of struct fields, reads, projections and positions there
+    /// were before it.
     candidates: usize,
+    asserted: usize,
     reads: usize,
     projections: usize,
     positions: usize,
@@ -4818,6 +4821,15 @@ struct Asserted {
     /// update takes from the value that it updates, or the part of a spread field that's laid out
     /// where an argument is read (`ARGUMENT_INSIDE`). Only `unchecked_recreate` reads these.
     synthetic: bool,
+    /// Unset once a fold that the struct is built in may not output it: a later iteration can
+    /// drop what an earlier one built, so an assertion of the coin's amount there may not be
+    /// output along with the coins that the fold keeps (see `Walker::drop_unkept`). Only
+    /// `unchecked_recreate` reads it, and only for what ties an amount: a pin that may be
+    /// dropped can still be output.
+    kept: bool,
+    /// See `Candidate::projections` and `Candidate::positions`.
+    projections: Vec<SymbolId>,
+    positions: Vec<Position>,
     /// See `Candidate::structure`, `Candidate::from_cut` and `Candidate::via_arg`.
     structure: bool,
     from_cut: bool,
@@ -5944,16 +5956,37 @@ impl Walker<'_> {
             // A recursive call, cut where the function is already being walked. Fail
             // closed: the result derives from the arguments, non-structurally, and is
             // unknown — deeper iterations aren't examined (see the module docs).
+            let mut holds_curried = false;
             for &arg in args {
                 let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                // On any path: the merged flag is unset if another path is solution data alone
+                holds_curried |= arg_value.curried
+                    || arg_value
+                        .alternatives
+                        .iter()
+                        .any(|path| path.curried || path.reads_curried);
                 value.curried |= arg_value.curried;
                 value.taint.extend(derived(arg_value.taint));
                 value.unknown = true;
                 value.opaque |= arg_value.opaque;
                 value.direct |= arg_value.direct;
             }
-            // What a deeper call does with the arguments isn't seen
-            value.computed = value.curried;
+            // What a deeper call does with the arguments isn't seen: it may return what it
+            // computes from a curried value that one of them holds, even one that this call
+            // returns as it is. (`nth(xs.rest, n - 1)` doesn't, but telling that apart takes
+            // more than the arguments: a deeper call can hash an item that this one skips, swap
+            // two fields of what it returns, or be passed another function to call.)
+            value.computed = holds_curried;
+            if value.computed && !value.curried {
+                // The value isn't an anchor, since an argument is solution data alone on some
+                // path, but it may still be what's computed from the curried value on another
+                value.alternatives = value.single_alternative();
+                value.alternatives.push(Alternative {
+                    computed: true,
+                    reads_curried: true,
+                    ..Alternative::default()
+                });
+            }
             if function.kind == FunctionKind::Loop {
                 value.repeats = true;
                 self.cut_loops.insert(symbol);
@@ -6140,6 +6173,9 @@ impl Walker<'_> {
             unknown: value.unknown,
             coin: None,
             synthetic: true,
+            kept: true,
+            projections: self.projections.clone(),
+            positions: self.positions.clone(),
             structure,
             from_cut: self.in_cut_args,
             via_arg: self.in_arg_walk,
@@ -6596,6 +6632,9 @@ impl Walker<'_> {
                         unknown: field_value.unknown,
                         coin,
                         synthetic: false,
+                        kept: true,
+                        projections: self.projections.clone(),
+                        positions: self.positions.clone(),
                         structure,
                         from_cut: self.in_cut_args,
                         via_arg: self.in_arg_walk,
@@ -6689,6 +6728,9 @@ impl Walker<'_> {
                         unknown: tail_value.unknown,
                         coin: None,
                         synthetic: false,
+                        kept: true,
+                        projections: self.projections.clone(),
+                        positions: self.positions.clone(),
                         structure,
                         from_cut: self.in_cut_args,
                         via_arg: self.in_arg_walk,
@@ -8318,6 +8360,7 @@ impl Walker<'_> {
                 region,
                 field,
                 candidates: self.candidates.len(),
+                asserted: self.asserted.len(),
                 reads: self.loop_reads.len(),
                 projections: self.projections.len(),
                 positions: self.positions.len(),
@@ -8425,6 +8468,26 @@ impl Walker<'_> {
                 self.candidates[index].structure = false;
             }
         }
+        // The same for what's asserted of the coin's amount: an assertion that a later iteration
+        // can drop doesn't tie the amount of a coin that it keeps
+        for index in body.asserted..self.asserted.len() {
+            let record = &self.asserted[index];
+            if !record.kept {
+                continue;
+            }
+            let mut projections = record.projections.iter();
+            let is_item = projections.any(|parameter| parameters.contains(parameter));
+            let is_same = record.whole.taint.iter().all(|entry| {
+                entry
+                    .loop_root
+                    .iter()
+                    .all(|&(symbol, _)| self.loop_bodies.iter().any(|outer| outer.symbol == symbol))
+            });
+            let built_in = is_same.then_some(record.region);
+            if is_item || !self.keeps(body, &record.positions, built_in) {
+                self.asserted[index].kept = false;
+            }
+        }
         // What's read can be what the loop around it has so far
         for index in body.reads..self.loop_reads.len() {
             let read = &self.loop_reads[index];
@@ -8450,6 +8513,9 @@ impl Walker<'_> {
             candidate
                 .positions
                 .insert(body.positions, Position::Elsewhere);
+        }
+        for record in &mut self.asserted[body.asserted..] {
+            record.positions.insert(body.positions, Position::Elsewhere);
         }
         for read in &mut self.loop_reads[body.reads..] {
             read.positions.insert(body.positions, Position::Elsewhere);
