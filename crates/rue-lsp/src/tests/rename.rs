@@ -2791,3 +2791,935 @@ fn test_rename_in_unfinished_struct_update() {
         "#]],
     );
 }
+
+#[test]
+fn test_rename_refused_by_unresolved_uses() {
+    let refused = |source: &str, place: &str| {
+        let name = source.split_once("$0").unwrap().1;
+        let name = &name[..name
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap()];
+
+        let project = project(&[("main.rue", source)]);
+        let diagnostics = project.diagnostics();
+        assert!(diagnostics.contains(" Error"), "{diagnostics}");
+
+        let error = format!(
+            "error: `{name}` can't be renamed until the errors around main.rue:{place} are fixed, \
+            since it might also be used there\n"
+        );
+
+        assert_eq!(project.prepare_rename(), error, "{source}");
+        assert_eq!(project.rename("other"), error, "{source}");
+    };
+
+    // The arguments of a call to something unknown aren't compiled. Leaving `amount` behind here
+    // would make it refer to the parameter
+    refused(
+        "fn main(amount: Int, fee: Int) -> Int {\n    let $0amount = amount - fee;\n    assert check(amount);\n    amount\n}\n",
+        "3:18",
+    );
+
+    // A type argument can refer to a declared underscore.
+    refused(
+        "type $0_ = Bytes;\nfn main(a: _) -> _ {\n    let v: Nope<_> = a;\n    a\n}\n",
+        "3:17",
+    );
+
+    refused(
+        "type $0_ = Bytes;\nfn main(v: _) -> _ {\n    let x = Nope::<_> { value: v };\n    v\n}\n",
+        "3:20",
+    );
+
+    // A generic can shadow the type without hiding its module.
+    refused(
+        "enum $0Color { Red, Blue }\nfn f<Color>(x: Color) -> Int {\n    nope(Color::Red)\n}\nfn main() -> Int { f(1) }\n",
+        "3:10",
+    );
+
+    // A binding on a mixed union isn't a reference to the built-in pair field.
+    refused(
+        "struct P { $0first: Int }\nstruct R { y: Int, z: Int }\nfn main(p: P, q: P | R) -> Int {\n    let { first } = q;\n    first + p.first\n}\n",
+        "4:11",
+    );
+
+    // Either glob could have supplied the skipped argument.
+    for (first, second) in [("$0X", "X"), ("X", "$0X")] {
+        refused(
+            &format!(
+                "import a::*;\nimport b::*;\nmod a {{ export const {first}: Int = 1; }}\nmod b {{ export const {second}: Int = 2; }}\nfn main() -> Int {{\n    nope(X)\n}}\n"
+            ),
+            "6:10",
+        );
+    }
+
+    // Extra arguments, and the fields of an unknown struct
+    refused(
+        "fn one(a: Int) -> Int { a }\nfn main($0value: Int) -> Int {\n    one(value, value)\n}\n",
+        "3:16",
+    );
+    refused(
+        "fn main($0value: Int) -> Int {\n    let a = Nope { a: value };\n    value\n}\n",
+        "2:23",
+    );
+    refused(
+        "fn main($0value: Int) -> Int {\n    let a = Nope { value };\n    value\n}\n",
+        "2:20",
+    );
+
+    // Types and functions, with or without a path before them
+    refused(
+        "struct $0Point { x: Int }\nfn main(point: Point) -> Int {\n    let a: Nope<Point> = 1;\n    point.x\n}\n",
+        "3:17",
+    );
+    refused(
+        "fn $0greet() -> Int { 1 }\nfn main() -> Int { nope::greet() + greet() }\n",
+        "2:26",
+    );
+    refused(
+        "import nope::greet;\nfn $0greet() -> Int { 1 }\nfn main() -> Int { greet() }\n",
+        "1:14",
+    );
+
+    // Everything else that a path can lead to
+    refused(
+        "struct $0Point { x: Int }\nfn main(point: Point) -> Int {\n    let a: nope::Point = 1;\n    point.x\n}\n",
+        "3:18",
+    );
+    refused(
+        "type $0Amount = Int;\nfn main(amount: Amount) -> Int {\n    let a: nope::Amount = 1;\n    amount\n}\n",
+        "3:18",
+    );
+    refused(
+        "const $0LIMIT: Int = 1;\nfn main() -> Int { nope::LIMIT + LIMIT }\n",
+        "2:26",
+    );
+    refused(
+        "mod $0inner { export fn one() -> Int { 1 } }\nfn main() -> Int { nope::inner::one() + inner::one() }\n",
+        "2:26",
+    );
+    refused(
+        "enum $0Color { Red, Blue }\nfn main(color: Color) -> Bool { nope::Color::Red == color }\n",
+        "2:39",
+    );
+    refused(
+        "enum Color { $0Red, Blue }\nfn main(color: Color) -> Bool { nope::Color::Red == color }\n",
+        "2:46",
+    );
+
+    // Fields of something unknown
+    refused(
+        "struct Point { $0x: Int }\nfn main(point: Point) -> Int {\n    let a = Nope { x: 1 };\n    point.x\n}\n",
+        "3:20",
+    );
+    refused(
+        "struct Point { $0x: Int }\nfn main(point: Point, x: Int) -> Int {\n    let a = Nope { x };\n    point.x\n}\n",
+        "3:20",
+    );
+    refused(
+        "struct Point { $0x: Int }\nfn main(point: Point) -> Int { nope.x + point.x }\n",
+        "2:37",
+    );
+    refused(
+        "struct Point { $0x: Int }\nfn main(point: Point) -> Int { let { x } = nope; point.x }\n",
+        "2:38",
+    );
+
+    // Fields that are recorded for a type that doesn't have them, or that isn't known through an
+    // alias or a union
+    refused(
+        "type Q = Nope;\nstruct P { $0x: Int }\nfn main(p: P, q: Q) -> Int { q.x + p.x }\n",
+        "3:32",
+    );
+    refused(
+        "struct P { $0x: Int }\nstruct R { y: Int, k: Int }\nfn main(v: P | R) -> Int {\n    match v {\n        Nope { x } => x,\n        _ => 1,\n    }\n}\n",
+        "5:16",
+    );
+    refused(
+        "struct P { $0x: Int }\nstruct R { y: Int, k: Int }\nfn main(e: R) -> Int {\n    match e {\n        P { x } => x,\n    }\n}\n",
+        "5:13",
+    );
+    refused(
+        "struct P { $0x: Int }\nfn main(p: P, q: Nope | P) -> Int {\n    let { x } = q;\n    x + p.x\n}\n",
+        "3:11",
+    );
+    refused(
+        "struct P { $0x: Int }\nstruct R { y: Int }\nfn main(p: P) -> Int {\n    let r = R { x: 1 };\n    p.x\n}\n",
+        "4:17",
+    );
+
+    // Names that the parser skipped
+    refused(
+        "fn main($0value: Int) -> Int {\n    value\n    value value\n}\n",
+        "3:11",
+    );
+    refused(
+        "struct Point { $0x: Int }\nfn main(point: Point) -> Int { point.x x }\n",
+        "2:40",
+    );
+
+    // The extra `}` ends the function before the rest of it, which is skipped
+    refused(
+        "fn main(amount: Int, fee: Int) -> Int {\n    let $0amount = amount - fee; }\n    assert amount > 0;\n    amount\n}\n",
+        "3:12",
+    );
+    refused(
+        "const fee: Int = 1;\nfn main(a: Int) -> Int {\n    let $0fee = a; }\n    assert fee > 0;\n    fee\n}\n",
+        "4:12",
+    );
+
+    // The names of the fields that types have without declaring them
+    refused(
+        "struct P { $0first: Int }\nfn main(p: P, q: Nope | P) -> Int {\n    q.first + p.first\n}\n",
+        "3:7",
+    );
+}
+
+#[test]
+fn test_rename_refused_by_unresolved_uses_in_another_file() {
+    let files = [
+        (
+            "main.rue",
+            "import utils::greet;\n\nfn main() -> Int {\n    gre$0et()\n}\n",
+        ),
+        (
+            "utils.rue",
+            "export fn greet() -> Int {\n    1\n}\n\nfn other() -> Int {\n    nope(greet())\n}\n",
+        ),
+    ];
+
+    check_with_errors(
+        &files,
+        "hello",
+        expect![[r#"
+            error: `greet` can't be renamed until the errors around utils.rue:6:10 are fixed, since it might also be used there
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_refused_by_unresolved_glob_import() {
+    let files = |import, again| {
+        [
+            (
+                "main.rue",
+                format!("{import}\nfn main() -> Int {{\n    greet()\n}}\n"),
+            ),
+            (
+                "utils.rue",
+                "export fn gre$0et() -> Int {\n    1\n}\n".to_string(),
+            ),
+            (
+                "empty.rue",
+                "export fn other() -> Int {\n    1\n}\n".to_string(),
+            ),
+            ("again.rue", format!("export {again}::*;\n")),
+        ]
+    };
+    let rename = |import, again| {
+        let files = files(import, again);
+        let files = files
+            .iter()
+            .map(|(name, text)| (*name, text.as_str()))
+            .collect::<Vec<_>>();
+        let project = project(&files);
+        let diagnostics = project.diagnostics();
+        assert!(diagnostics.contains(" Error"), "{diagnostics}");
+        project.rename("hello")
+    };
+
+    // The name is meant to be found through the import, which can't be resolved
+    expect![[r#"
+        error: `greet` can't be renamed until the errors around main.rue:3:5 are fixed, since it might also be used there
+    "#]].assert_eq(&rename("import util::*;", "empty"));
+
+    expect![[r#"
+        error: `greet` can't be renamed until the errors around main.rue:3:5 are fixed, since it might also be used there
+    "#]].assert_eq(&rename("import util::{*};", "empty"));
+
+    // The import can be in another file, whose names are found through one that's resolved
+    expect![[r#"
+        error: `greet` can't be renamed until the errors around main.rue:3:5 are fixed, since it might also be used there
+    "#]].assert_eq(&rename("import again::*;", "missing"));
+
+    // It isn't when every import is resolved
+    expect![[r#"
+        utils.rue:
+        export fn hello() -> Int {
+            1
+        }
+    "#]]
+    .assert_eq(&rename("import empty::{*};", "empty"));
+}
+
+#[test]
+fn test_rename_field_named_like_a_spread_binding() {
+    // The `rest` after `...` is a binding, which isn't about the field
+    check(
+        &[(
+            "main.rue",
+            "struct Pair { $0rest: Int, y: Int }\n\nfn main(pair: Pair) -> Int {\n    let { y, ...rest } = pair;\n    y + rest.rest\n}\n",
+        )],
+        "other",
+        expect![[r#"
+            main.rue:
+            struct Pair { other: Int, y: Int }
+
+            fn main(pair: Pair) -> Int {
+                let { y, ...rest } = pair;
+                y + rest.other
+            }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_refused_by_unresolved_uses_of_a_file() {
+    check_with_errors(
+        &[
+            (
+                "main.rue",
+                "fn main() -> Int {\n    uti$0ls::greet() + nope::utils::greet()\n}\n",
+            ),
+            ("utils.rue", "export fn greet() -> Int {\n    1\n}\n"),
+        ],
+        "helpers",
+        expect![[r#"
+            error: `utils` can't be renamed until the errors around main.rue:2:28 are fixed, since it might also be used there
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_with_unrelated_unresolved_uses() {
+    let renamed = |source: &str, expected: &str| {
+        let project = project(&[("main.rue", source)]);
+        let diagnostics = project.diagnostics();
+        assert!(diagnostics.contains(" Error"), "{diagnostics}");
+        assert_eq!(project.rename("other"), format!("main.rue:\n{expected}"));
+    };
+
+    // What isn't resolved can only refer to the inner `amount`
+    renamed(
+        "fn main($0amount: Int, fee: Int) -> Int {\n    let amount = amount - fee;\n    check(amount)\n}\n",
+        "fn main(other: Int, fee: Int) -> Int {\n    let amount = other - fee;\n    check(amount)\n}\n",
+    );
+
+    // Neither a parameter of another function nor a path is about this one
+    renamed(
+        "fn first($0value: Int) -> Int { value }\nfn main(value: Int) -> Int { nope(value) + nope::value }\n",
+        "fn first(other: Int) -> Int { other }\nfn main(value: Int) -> Int { nope(value) + nope::value }\n",
+    );
+
+    // A field and a binding with the same name aren't the same thing
+    renamed(
+        "fn main($0value: Int) -> Int { nope.value + Nope { value: 1 } + value }\n",
+        "fn main(other: Int) -> Int { nope.value + Nope { value: 1 } + other }\n",
+    );
+    renamed(
+        "struct Point { $0x: Int }\nfn main(x: Int, p: Point) -> Int { nope(x) + p.x }\n",
+        "struct Point { other: Int }\nfn main(x: Int, p: Point) -> Int { nope(x) + p.other }\n",
+    );
+
+    // Only what's declared in a module can be found through an import
+    renamed(
+        "import nope::*;\nfn main($0x: Int) -> Int { x + g() }\nfn g() -> Int { x }\n",
+        "import nope::*;\nfn main(other: Int) -> Int { other + g() }\nfn g() -> Int { x }\n",
+    );
+
+    // Nothing has the name that `other` uses, so it might be how the error is fixed
+    renamed(
+        "fn main($0value: Int) -> Int { nope(other) + value }\n",
+        "fn main(other: Int) -> Int { nope(other) + other }\n",
+    );
+
+    // The `other` that isn't resolved is found before what's renamed, or isn't looked up in the
+    // same place
+    renamed(
+        "fn main($0value: Int) -> Int {\n    let x = value;\n    if x > 1 {\n        let other = 1;\n        nope(other)\n    } else {\n        x\n    }\n}\n",
+        "fn main(other: Int) -> Int {\n    let x = other;\n    if x > 1 {\n        let other = 1;\n        nope(other)\n    } else {\n        x\n    }\n}\n",
+    );
+    renamed(
+        "fn other() -> Int { 1 }\nfn main($0value: Int) -> Int { nope::other() + value }\n",
+        "fn other() -> Int { 1 }\nfn main(other: Int) -> Int { nope::other() + other }\n",
+    );
+}
+
+#[test]
+fn test_rename_with_skipped_names_in_another_file() {
+    // The parser skips the second `value`, which can't be about a parameter in another file
+    check_with_errors(
+        &[
+            (
+                "main.rue",
+                "import utils::one;\n\nfn main($0value: Int) -> Int {\n    one(value)\n}\n",
+            ),
+            (
+                "utils.rue",
+                "export fn one(value: Int) -> Int {\n    value value\n}\n",
+            ),
+        ],
+        "other",
+        expect![[r#"
+            main.rue:
+            import utils::one;
+
+            fn main(other: Int) -> Int {
+                one(other)
+            }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_field_named_like_a_builtin_one() {
+    check(
+        &[(
+            "main.rue",
+            "struct P { $0length: Int }\n\nfn main(p: P, b: Bytes) -> Int {\n    b.length + p.length\n}\n",
+        )],
+        "size",
+        expect![[r#"
+            main.rue:
+            struct P { size: Int }
+
+            fn main(p: P, b: Bytes) -> Int {
+                b.length + p.size
+            }
+        "#]],
+    );
+    check(
+        &[(
+            "main.rue",
+            "struct P { $0first: Int }\n\nfn main(p: P, b: (Int, Int)) -> Int {\n    b.first + p.first\n}\n",
+        )],
+        "start",
+        expect![[r#"
+            main.rue:
+            struct P { start: Int }
+
+            fn main(p: P, b: (Int, Int)) -> Int {
+                b.first + p.start
+            }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_generic_parameter_named_like_a_placeholder() {
+    check(
+        &[(
+            "main.rue",
+            "struct Wrap<T> { value: T }\n\nfn main(value: Int) -> Int {\n    wrap(value).value\n}\n\nfn wrap<$0_>(value: _) -> Wrap<_> {\n    Wrap::<_> { value }\n}\n",
+        )],
+        "T",
+        expect![[r#"
+            main.rue:
+            struct Wrap<T> { value: T }
+
+            fn main(value: Int) -> Int {
+                wrap(value).value
+            }
+
+            fn wrap<T>(value: T) -> Wrap<T> {
+                Wrap::<T> { value }
+            }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_that_would_be_found_by_an_unresolved_use() {
+    check_with_errors(
+        &[(
+            "main.rue",
+            "fn main(fee: Int) -> Int {\n    let am$0ount = fee;\n    nope(fee) + amount\n}\n",
+        )],
+        "fee",
+        expect![[r#"
+            error: Renaming `amount` to `fee` would change what `fee` refers to at main.rue:3:10
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_unresolved_namespaces() {
+    check_with_errors(
+        &[(
+            "main.rue",
+            "type fee = Int;\nfn main($0fee: Int) -> Int { let x: Nope<fee> = 1; fee }\n",
+        )],
+        "amount",
+        expect![[r#"
+            main.rue:
+            type fee = Int;
+            fn main(amount: Int) -> Int { let x: Nope<fee> = 1; amount }
+        "#]],
+    );
+    check_with_errors(
+        &[(
+            "main.rue",
+            "type fee = Int;\nfn main(fee: Int) -> Int { let $0amount = fee; let x: Nope<fee> = 1; amount }\n",
+        )],
+        "fee",
+        expect![[r#"
+            main.rue:
+            type fee = Int;
+            fn main(fee: Int) -> Int { let fee = fee; let x: Nope<fee> = 1; fee }
+        "#]],
+    );
+    check(
+        &[(
+            "main.rue",
+            "type $0_ = Bytes;\nfn id<T>(v: T) -> T { v }\nfn main(v: _) -> _ { id::<_>(v) }\n",
+        )],
+        "Blob",
+        expect![[r#"
+            main.rue:
+            type Blob = Bytes;
+            fn id<T>(v: T) -> T { v }
+            fn main(v: Blob) -> Blob { id::<_>(v) }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_skipped_name_after_a_stray_brace() {
+    check_with_errors(
+        &[(
+            "main.rue",
+            "fn main(fee: Int) -> Int {\n    let $0amount = fee - 1; }\n    assert fee > 0;\n    fee\n}\n",
+        )],
+        "fee",
+        expect![[r#"
+            error: Renaming `amount` to `fee` might change what `fee` refers to at main.rue:3:12. Fix the syntax error first
+        "#]],
+    );
+    check_with_errors(
+        &[
+            ("main.rue", "fn $0greet() -> Int { 1 }\n"),
+            ("other.rue", "greet"),
+        ],
+        "hello",
+        expect![[r#"
+            error: `greet` can't be renamed until the errors around other.rue:1:1 are fixed, since it might also be used there
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_shadowed_enum_and_wildcard() {
+    check_with_errors(
+        &[(
+            "main.rue",
+            "enum $0Color { Red, Blue }\nfn f<Color>(x: Color) -> Int { let y: Nope<Color> = x; 1 }\nfn main() -> Int { f(1) }\n",
+        )],
+        "Shade",
+        expect![[r#"
+            main.rue:
+            enum Shade { Red, Blue }
+            fn f<Color>(x: Color) -> Int { let y: Nope<Color> = x; 1 }
+            fn main() -> Int { f(1) }
+        "#]],
+    );
+    check(
+        &[(
+            "main.rue",
+            "type $0_ = Bytes;\nfn main(v: _) -> _ { match v { _ => v, } }\n",
+        )],
+        "Blob",
+        expect![[r#"
+            main.rue:
+            type Blob = Bytes;
+            fn main(v: Blob) -> Blob { match v { _ => v, } }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_enum_hiding_a_module_in_a_skipped_argument() {
+    check_with_errors(
+        &[
+            (
+                "main.rue",
+                "enum $0Shade { Red, Blue }\nfn f<Color>(x: Color) -> Int {\n    nope(Color::number())\n}\nfn main() -> Int { f(1) }\n",
+            ),
+            ("Color.rue", "export fn number() -> Int { 1 }\n"),
+        ],
+        "Color",
+        expect![[r#"
+            error: Renaming `Shade` to `Color` would change what `Color` refers to at main.rue:3:10
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_hiding_a_sibling_after_super() {
+    check_with_errors(
+        &[
+            (
+                "main.rue",
+                "mod $0helpers { export fn number() -> Int { 1 } }\nmod user { export fn f() -> Int {\n    nope(super::utils::number())\n} }\nfn main() -> Int { user::f() }\n",
+            ),
+            ("utils.rue", "export fn number() -> Int { 2 }\n"),
+        ],
+        "utils",
+        expect![[r#"
+            error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:3:17
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_type_around_a_skipped_shorthand() {
+    check_with_errors(
+        &[(
+            "main.rue",
+            "type fee = Int;\nfn f<$0Amount>(fee: Int, x: Amount) -> Int { let y = Nope { fee }; fee }\n",
+        )],
+        "fee",
+        expect![[r#"
+            main.rue:
+            type fee = Int;
+            fn f<fee>(fee: Int, x: fee) -> Int { let y = Nope { fee }; fee }
+        "#]],
+    );
+    check_with_errors(
+        &[(
+            "main.rue",
+            "type $0fee = Int;\nfn f(fee: Int) -> Int { let y = Nope { fee }; fee }\n",
+        )],
+        "Amount",
+        expect![[r#"
+            main.rue:
+            type Amount = Int;
+            fn f(fee: Int) -> Int { let y = Nope { fee }; fee }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_hiding_a_sibling_through_an_import() {
+    for import in ["super::utils", "super::{utils}"] {
+        let source = format!(
+            "mod $0helpers {{ export fn number() -> Int {{ 1 }} }}\nmod user {{\n    import {import};\n    export fn f() -> Int {{ nope(utils::number()) }}\n}}\nfn main() -> Int {{ user::f() }}\n"
+        );
+        let project = project(&[
+            ("main.rue", &source),
+            ("utils.rue", "export fn number() -> Int { 2 }\n"),
+        ]);
+        let result = project.rename("utils");
+        assert!(result.starts_with("error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:3:"), "{result}");
+    }
+}
+
+#[test]
+fn test_rename_hiding_a_sibling_through_a_glob() {
+    for (first, second) in [("$0helpers", "helpers"), ("helpers", "$0helpers")] {
+        let source = format!(
+            "import a::*;\nimport b::*;\nmod a {{ export mod {first} {{ export fn number() -> Int {{ 1 }} }} }}\nmod b {{ export mod {second} {{ export fn number() -> Int {{ 2 }} }} }}\nfn main() -> Int {{\n    nope(utils::number())\n}}\n"
+        );
+        check_with_errors(
+            &[
+                ("main.rue", &source),
+                ("utils.rue", "export fn number() -> Int { 3 }\n"),
+            ],
+            "utils",
+            expect![[r#"
+                error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:6:10
+            "#]],
+        );
+    }
+}
+
+#[test]
+fn test_rename_around_a_nested_super_path() {
+    let source = "mod $0helpers {}\nmod user {\n    mod utils { export fn number() -> Int { 1 } }\n    mod inner { export fn f() -> Int {\n        nope(super::utils::number())\n    } }\n}\nfn main() -> Int { 0 }\n";
+    let sibling = ("utils.rue", "export fn number() -> Int { 2 }\n");
+    let renamed = project(&[("main.rue", source), sibling]).rename("utils");
+    assert_eq!(
+        renamed,
+        format!("main.rue:\n{}", source.replace("$0helpers", "utils"))
+    );
+    check_with_errors(
+        &[
+            ("main.rue", &source.replace("super::", "super::super::")),
+            sibling,
+        ],
+        "utils",
+        expect![[r#"
+            error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:5:28
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_hiding_a_sibling_through_a_parent_glob() {
+    check_with_errors(
+        &[
+            (
+                "main.rue",
+                "mod $0helpers { export fn number() -> Int { 1 } }\nmod user {\n    import super::*;\n    mod helpers {}\n    export fn f() -> Int {\n        nope(utils::number())\n    }\n}\nfn main() -> Int { user::f() }\n",
+            ),
+            ("utils.rue", "export fn number() -> Int { 2 }\n"),
+        ],
+        "utils",
+        expect![[r#"
+            error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:6:14
+        "#]],
+    );
+    check(
+        &[
+            (
+                "main.rue",
+                "mod $0helpers { export fn number() -> Int { 1 } }\nmod user {\n    import super::*;\n    mod helpers {}\n    export fn f() -> Int {\n        utils::number()\n    }\n}\nfn main() -> Int { user::f() }\n",
+            ),
+            ("utils.rue", "export fn number() -> Int { 2 }\n"),
+        ],
+        "utils",
+        expect![[r#"
+            error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:6:9
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_with_a_sibling_imported_from_the_project() {
+    let source = "mod $0helpers { export fn number() -> Int { 1 } }\nmod user {\n    import project::utils;\n    export fn f() -> Int { utils::number() }\n}\nfn main() -> Int { user::f() }\n";
+    check(
+        &[
+            ("main.rue", source),
+            ("utils.rue", "export fn number() -> Int { 2 }\n"),
+        ],
+        "utils",
+        expect![[r#"
+            main.rue:
+            mod utils { export fn number() -> Int { 1 } }
+            mod user {
+                import project::utils;
+                export fn f() -> Int { utils::number() }
+            }
+            fn main() -> Int { user::f() }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_redirecting_a_sibling_through_globs() {
+    let sibling = ("utils.rue", "export fn number() -> Int { 2 }\n");
+    for (modules, call) in [
+        (
+            "mod a { export mod helpers { export fn number() -> Int { 1 } } export fn keep() -> Int { 0 } }\nmod b { export super::a::*; mod helpers {} }\nimport b::*;",
+            "keep() + utils::number()",
+        ),
+        (
+            "export mod helpers { export fn number() -> Int { 1 } }\nmod user { export super::*; mod helpers {} }",
+            "user::utils::number()",
+        ),
+        (
+            "mod a { export mod helpers { export fn number() -> Int { 1 } } }\nimport a::*;\nmod helpers {}",
+            "utils::number()",
+        ),
+    ] {
+        for expr in [call.to_string(), format!("nope({call})")] {
+            let source = format!(
+                "{}\nfn main() -> Int {{ {expr} }}\n",
+                modules.replacen("helpers", "$0helpers", 1)
+            );
+            let project = project(&[("main.rue", &source), sibling]);
+            let diagnostics = project.diagnostics();
+            assert_eq!(
+                diagnostics.contains(" Error"),
+                expr != call,
+                "{diagnostics}"
+            );
+            let result = project.rename("utils");
+            assert!(
+                result.starts_with("error: Renaming `helpers` to `utils`"),
+                "{source}\n{result}"
+            );
+        }
+    }
+
+    for (imports, path) in [("", "super::utils"), ("import super::*;", "utils")] {
+        let source = format!(
+            "mod $0helpers {{ export fn number() -> Int {{ 1 }} }}\nmod user {{\n    import super::*;\n    mod helpers {{}}\n    mod inner {{ {imports} export fn f() -> Int {{ nope({path}::number()) }} }}\n    export fn g() -> Int {{ inner::f() }}\n}}\nfn main() -> Int {{ user::g() }}\n"
+        );
+        let project = project(&[("main.rue", &source), sibling]);
+        let result = project.rename("utils");
+        assert!(
+            result.starts_with("error: Renaming `helpers` to `utils`"),
+            "{source}\n{result}"
+        );
+    }
+}
+
+#[test]
+fn test_rename_hiding_a_prelude_function_through_a_glob() {
+    for call in ["deep_equal(K, K)", "nope(deep_equal(K, K))"] {
+        let source = format!(
+            "mod a {{ export fn $0same(x: Any, y: Any) -> Bool {{ false }} export const K: Int = 1; }}\nimport a::*;\nfn same() -> Int {{ 0 }}\nfn main() -> Bool {{ {call} }}\n"
+        );
+        let project = TestProject::with_manifest(
+            Some("[compiler]\nentrypoint = \".\"\n"),
+            &[("main.rue", &source)],
+        );
+        let diagnostics = project.diagnostics();
+        assert_eq!(
+            diagnostics.contains(" Error"),
+            call.starts_with("nope"),
+            "{diagnostics}"
+        );
+        let result = project.rename("deep_equal");
+        assert!(
+            result.starts_with("error: Renaming `same` to `deep_equal`"),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn test_rename_through_a_private_parent_glob() {
+    for (call, col) in [("deep_equal(K, K)", 29), ("nope(deep_equal(K, K))", 34)] {
+        let source = format!(
+            "fn $0same(x: Any, y: Any) -> Bool {{ false }}\nconst K: Int = 1;\nmod user {{\n    import super::*;\n    fn same() -> Int {{ 0 }}\n    export fn f() -> Bool {{ {call} }}\n}}\nfn main() -> Bool {{ user::f() }}\n"
+        );
+        let project = TestProject::with_manifest(
+            Some("[compiler]\nentrypoint = \".\"\n"),
+            &[("main.rue", &source)],
+        );
+        let diagnostics = project.diagnostics();
+        assert_eq!(
+            diagnostics.contains(" Error"),
+            call.starts_with("nope"),
+            "{diagnostics}"
+        );
+        let result = project.rename("deep_equal");
+        assert_eq!(
+            result,
+            format!(
+                "error: Renaming `same` to `deep_equal` would change what `deep_equal` refers to at main.rue:6:{col}\n"
+            )
+        );
+    }
+}
+
+#[test]
+fn test_rename_creating_an_ambiguous_reexport() {
+    for use_site in ["both::VALUE", "nope(both::VALUE)"] {
+        let source = format!(
+            "mod a {{ export const $0OLD: Int = 1; export const K: Int = 0; }}\nmod b {{ export const VALUE: Int = 2; }}\nmod both {{ export super::a::*; export super::b::*; const OLD: Int = 3; }}\nfn main() -> Int {{ {use_site} + both::K }}\n"
+        );
+        let project = project(&[("main.rue", &source)]);
+        let diagnostics = project.diagnostics();
+        assert_eq!(
+            diagnostics.contains(" Error"),
+            use_site.starts_with("nope"),
+            "{diagnostics}"
+        );
+        let result = project.rename("VALUE");
+        assert_eq!(
+            result,
+            "error: Renaming `OLD` to `VALUE` could make `VALUE` ambiguous through the glob import at main.rue:3:49\n"
+        );
+    }
+}
+
+#[test]
+fn test_rename_through_a_parent_glob_keeps_private_items_private() {
+    let source = "mod a {\n    fn $0same(x: Any, y: Any) -> Bool { false }\n    export const K: Int = 1;\n    export mod b { export super::*; fn same() -> Int { 0 } }\n}\nimport a::b::*;\nfn main() -> Bool { deep_equal(K, K) }\n";
+    let project = TestProject::with_manifest(
+        Some("[compiler]\nentrypoint = \".\"\n"),
+        &[("main.rue", source)],
+    );
+    let diagnostics = project.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    assert_eq!(
+        project.rename("deep_equal"),
+        format!("main.rue:\n{}", source.replace("$0same", "deep_equal"))
+    );
+}
+
+#[test]
+fn test_rename_sibling_ambiguous_reexport() {
+    let source = "mod b { export mod utils { export fn number() -> Int { 2 } } }\nmod both { export super::*; export super::b::*; mod helpers {} }\nfn main() -> Int { project::$0helpers::number() + both::utils::number() }\n";
+    let sibling = "export fn number() -> Int { 1 }\n";
+    let before = project(&[("main.rue", source), ("helpers.rue", sibling)]);
+    let diagnostics = before.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    let changed = source.replace("$0helpers", "$0utils");
+    let after = project(&[("main.rue", &changed), ("utils.rue", sibling)]);
+    let diagnostics = after.diagnostics();
+    assert!(diagnostics.contains("is ambiguous"), "{diagnostics}");
+    let result = before.rename("utils");
+    assert!(
+        result.starts_with("error: Renaming `helpers` to `utils`"),
+        "{result}"
+    );
+}
+
+#[test]
+fn test_rename_with_unused_private_glob_collision() {
+    let source = "mod a { export const $0OLD: Int = 1; export const K: Int = 0; }\nmod b { export const VALUE: Int = 2; export const L: Int = 4; }\nmod both { import super::a::*; import super::b::*; const OLD: Int = 3; export fn f() -> Int { OLD + K + L } }\nfn main() -> Int { a::OLD + b::VALUE + both::f() }\n";
+    let expected = source
+        .replace("$0OLD", "VALUE")
+        .replace("a::OLD", "a::VALUE");
+    let after = project(&[("main.rue", &expected.replace("a::VALUE", "a::$0VALUE"))]);
+    let diagnostics = after.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    let before = project(&[("main.rue", source)]);
+    let diagnostics = before.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    assert_eq!(before.rename("VALUE"), format!("main.rue:\n{expected}"));
+}
+
+#[test]
+fn test_rename_through_globs_sharing_a_public_binding() {
+    let lib = "mod a { export const $0OLD: Int = 1; export const K: Int = 0; }\nmod b { export const VALUE: Int = 2; }\nmod c { export super::b::*; }\nexport mod both { import super::b::*; export super::c::*; export super::a::*; const OLD: Int = 3; }\n";
+    for expr in ["lib::both::VALUE", "nope(lib::both::VALUE)"] {
+        let main = format!("fn main() -> Int {{ {expr} + lib::both::K }}\n");
+        let before = project(&[("lib.rue", lib), ("main.rue", &main)]);
+        let diagnostics = before.diagnostics();
+        assert_eq!(
+            diagnostics.contains(" Error"),
+            expr.starts_with("nope"),
+            "{diagnostics}"
+        );
+        let result = before.rename("VALUE");
+        assert!(
+            result.starts_with("error: Renaming `OLD` to `VALUE` could make `VALUE` ambiguous"),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn test_rename_with_a_private_binding_in_an_exported_glob() {
+    let source = "const VALUE: Int = 2; export const L: Int = 4;\nmod a { export const $0OLD: Int = 1; export const K: Int = 0; }\nmod both { import super::a::*; export super::*; const OLD: Int = 3; export fn f() -> Int { OLD + K + L } }\nfn main() -> Int { a::OLD + VALUE + both::f() }\n";
+    let before = project(&[("main.rue", source)]);
+    let diagnostics = before.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    let expected = source
+        .replace("$0OLD", "VALUE")
+        .replace("a::OLD", "a::VALUE");
+    assert_eq!(before.rename("VALUE"), format!("main.rue:\n{expected}"));
+}
+
+#[test]
+fn test_rename_introducing_a_public_glob_collision() {
+    let source = "const VALUE: Int = 2; export const L: Int = 4;\nmod a { export const $0OLD: Int = 1; export const K: Int = 0; }\nmod both { export super::*; export super::a::*; const OLD: Int = 3; export type VALUE = Int; export fn f() -> Int { OLD + L } }\nmod user { import super::both::VALUE; export fn f() -> VALUE { 0 } }\nfn main() -> Int { a::OLD + both::K + both::f() + user::f() }\n";
+    let before = project(&[("main.rue", source)]);
+    let diagnostics = before.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    let changed = source
+        .replace("$0OLD", "$0VALUE")
+        .replace("a::OLD", "a::VALUE");
+    let after = project(&[("main.rue", &changed)]);
+    let diagnostics = after.diagnostics();
+    assert!(diagnostics.contains("is ambiguous"), "{diagnostics}");
+    let result = before.rename("VALUE");
+    assert!(
+        result.starts_with("error: Renaming `OLD` to `VALUE`"),
+        "{result}"
+    );
+}
