@@ -79,3 +79,24 @@ fn formats_the_other_files_after_one_that_cannot_be_written() {
     assert_eq!(fs::read_to_string(path("b.rue")).unwrap(), UNFORMATTED);
     assert_eq!(fs::read_to_string(path("c.rue")).unwrap(), FORMATTED);
 }
+
+#[test]
+fn check_fails_for_pending_changes_but_skips_syntax_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = dir.path().join("good.rue");
+    let bad = dir.path().join("bad.rue");
+    fs::write(&good, UNFORMATTED).unwrap();
+    fs::write(&bad, "fn incomplete(").unwrap();
+
+    let (code, stderr) = run(dir.path(), &["--check"]);
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stderr.contains("Needs formatting: good.rue"), "{stderr}");
+    assert_eq!(fs::read_to_string(&good).unwrap(), UNFORMATTED);
+    for args in [&[][..], &["--check"][..]] {
+        let (code, stderr) = run(dir.path(), args);
+        assert_eq!(code, Some(0), "{stderr}");
+        assert!(stderr.contains("Skipped bad.rue"), "{stderr}");
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "fn incomplete(");
+    }
+    assert_eq!(fs::read_to_string(good).unwrap(), FORMATTED);
+}

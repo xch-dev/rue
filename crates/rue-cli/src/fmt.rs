@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeSet,
     env, fs,
+    io::Write,
     path::{Path, PathBuf},
     process,
 };
@@ -96,10 +97,18 @@ fn format_files(
     }
 
     for (path, formatted) in pending {
-        if let Err(error) = fs::write(&path, formatted) {
-            fail(Error::new(error).context(format!("Failed to write {}", path.display())));
-            continue;
-        }
+        let mut file = match fs::OpenOptions::new().write(true).open(&path) {
+            Ok(file) => file,
+            Err(error) => {
+                fail(Error::new(error).context(format!("Failed to write {}", path.display())));
+                continue;
+            }
+        };
+        // Once a write starts, an error such as a full disk could leave a partial file.
+        // Stop before risking another one. Only shorten a file after writing all the text.
+        file.write_all(formatted.as_bytes())
+            .and_then(|()| file.set_len(formatted.len() as u64))
+            .with_context(|| format!("Failed to write {}", path.display()))?;
         println!(
             "{}",
             format!("Formatted {}", display_path(&path, &current_dir))

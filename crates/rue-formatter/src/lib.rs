@@ -66,21 +66,7 @@ pub enum FormatError {
 pub fn format_source(source: &str, options: &FormatOptions) -> Result<String, FormatError> {
     let input = parse(source)?;
     let formatted = format_once(&input, options)?;
-    // The source has no syntax errors, so any in the output are the formatter's fault
-    let output = parse(&formatted).map_err(|error| match error {
-        FormatError::Parse { diagnostics } => {
-            let errors = diagnostics
-                .iter()
-                .map(|diagnostic| format!("{}: {}", diagnostic.start(), diagnostic.kind))
-                .collect::<Vec<_>>()
-                .join("\n");
-
-            FormatError::Internal(format!(
-                "formatted source contains syntax errors\n{errors}\nformatted:\n{formatted}"
-            ))
-        }
-        error => error,
-    })?;
+    let output = parse_output(&formatted)?;
 
     verify_equivalence(&input, &output)?;
 
@@ -92,6 +78,22 @@ pub fn format_source(source: &str, options: &FormatOptions) -> Result<String, Fo
     }
 
     Ok(formatted)
+}
+
+fn parse_output(formatted: &str) -> Result<Parsed, FormatError> {
+    // The source has no syntax errors, so any in the output are the formatter's fault
+    parse(formatted).map_err(|error| match error {
+        FormatError::Parse { diagnostics } => {
+            let errors = diagnostics
+                .iter()
+                .map(|diagnostic| format!("{}: {}", diagnostic.start(), diagnostic.kind))
+                .collect::<Vec<_>>()
+                .join("\n");
+
+            FormatError::Internal(format!("formatted source contains syntax errors\n{errors}"))
+        }
+        error => error,
+    })
 }
 
 fn format_once(parsed: &Parsed, options: &FormatOptions) -> Result<String, FormatError> {
