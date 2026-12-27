@@ -634,8 +634,17 @@ impl Backend {
 
         let (path, source_kind) = document(&params.text_document.uri)
             .ok_or_else(|| Error::invalid_params("document URI is not a file"))?;
-        let project =
-            find_project(&path, false).map_err(|error| request_failed(first_line(&error)))?;
+        let project = find_project(&path, false).map_err(|error| {
+            let mut message = first_line(&error);
+            if let rue_options::Error::Toml { error, .. } = &error {
+                let reason = first_line(&error.message());
+                if !message.contains(&reason) {
+                    message.push_str(": ");
+                    message.push_str(&reason);
+                }
+            }
+            request_failed(message)
+        })?;
         let options = project.map_or_else(FormatOptions::default, |project| project.format_options);
         let source = match self.shared.text(&source_kind) {
             Some(source) => source,

@@ -69,6 +69,15 @@ fn test_formatting_syntax_error() {
 
     // It isn't an error, which an editor that formats on save would show each time
     assert_eq!(project.formatting("main.rue").unwrap(), None);
+
+    let project = TestProject::with_manifest(
+        Some("[compiler]\nentrypoint = \"src\"\nstd = false\n"),
+        &[
+            ("src/main.rue", "fn main() -> Int { 42 }"),
+            ("scratch.rue", "fn unfinished("),
+        ],
+    );
+    assert_eq!(project.formatting("scratch.rue").unwrap(), None);
 }
 
 #[test]
@@ -82,6 +91,7 @@ fn test_formatting_failures() {
     let error = project.formatting("main.rue").unwrap_err();
     assert_eq!(error.code.code(), REQUEST_FAILED);
     assert!(error.message.contains("Rue.toml"), "{}", error.message);
+    assert!(error.message.contains("invalid type"), "{}", error.message);
     assert_eq!(error.message.lines().count(), 1, "{}", error.message);
 
     // Neither is a file that doesn't exist
