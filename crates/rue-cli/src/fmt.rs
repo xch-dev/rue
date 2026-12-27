@@ -96,8 +96,22 @@ fn format_files(
         return Ok(!failed && pending.is_empty());
     }
 
+    write_files(pending, &current_dir, fail, |mut file, text| {
+        file.write_all(text.as_bytes())?;
+        // Only shorten the file after all the text has been written.
+        file.set_len(text.len() as u64)
+    })?;
+    Ok(!failed)
+}
+
+fn write_files(
+    pending: Vec<(PathBuf, String)>,
+    current_dir: &Path,
+    mut fail: impl FnMut(Error),
+    write: impl Fn(fs::File, &str) -> std::io::Result<()>,
+) -> Result<()> {
     for (path, formatted) in pending {
-        let mut file = match fs::OpenOptions::new().write(true).open(&path) {
+        let file = match fs::OpenOptions::new().write(true).open(&path) {
             Ok(file) => file,
             Err(error) => {
                 fail(Error::new(error).context(format!("Failed to write {}", path.display())));
@@ -105,19 +119,22 @@ fn format_files(
             }
         };
         // Once a write starts, an error such as a full disk could leave a partial file.
-        // Stop before risking another one. Only shorten a file after writing all the text.
-        file.write_all(formatted.as_bytes())
-            .and_then(|()| file.set_len(formatted.len() as u64))
-            .with_context(|| format!("Failed to write {}", path.display()))?;
+        // Stop before risking another one.
+        write(file, &formatted).with_context(|| {
+            format!(
+                "Stopped formatting because writing {} failed. Check this file for partial changes.",
+                path.display()
+            )
+        })?;
         println!(
             "{}",
-            format!("Formatted {}", display_path(&path, &current_dir))
+            format!("Formatted {}", display_path(&path, current_dir))
                 .green()
                 .bold()
         );
     }
 
-    Ok(!failed)
+    Ok(())
 }
 
 fn resolve_targets(inputs: &[String], current_dir: &Path) -> Result<Vec<PathBuf>> {
@@ -209,6 +226,33 @@ fn display_path(path: &Path, current_dir: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stops_after_a_partial_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first.rue");
+        let next = dir.path().join("next.rue");
+        for path in [&first, &next] {
+            fs::write(path, "original").unwrap();
+        }
+        let pending = vec![
+            (first.clone(), "changed".to_string()),
+            (next.clone(), "changed".to_string()),
+        ];
+        let error = write_files(
+            pending,
+            dir.path(),
+            |error| panic!("{error}"),
+            |mut file, _| {
+                file.write_all(b"X")?;
+                Err(std::io::Error::other("disk full"))
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("first.rue"), "{error}");
+        assert_eq!(fs::read_to_string(first).unwrap(), "Xriginal");
+        assert_eq!(fs::read_to_string(next).unwrap(), "original");
+    }
 
     #[test]
     fn formats_the_other_files_after_one_that_the_formatter_refuses() {

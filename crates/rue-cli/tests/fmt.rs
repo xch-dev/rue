@@ -27,7 +27,7 @@ fn formats_the_other_files_after_one_that_cannot_be_read() {
     // The files are formatted in order, so there's one on either side of the one that fails
     fs::write(path("a.rue"), UNFORMATTED).unwrap();
     fs::write(path("b.rue"), [0xff, 0xfe]).unwrap();
-    fs::write(path("c.rue"), UNFORMATTED).unwrap();
+    fs::write(path("c.rue"), format!("{UNFORMATTED}{}", " ".repeat(100))).unwrap();
 
     let (code, stderr) = run(dir.path(), &["--check"]);
     assert_eq!(code, Some(1), "{stderr}");
