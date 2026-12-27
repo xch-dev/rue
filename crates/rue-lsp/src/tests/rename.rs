@@ -3267,3 +3267,56 @@ fn test_rename_unresolved_namespaces() {
         "#]],
     );
 }
+
+#[test]
+fn test_rename_skipped_name_after_a_stray_brace() {
+    check_with_errors(
+        &[(
+            "main.rue",
+            "fn main(fee: Int) -> Int {\n    let $0amount = fee - 1; }\n    assert fee > 0;\n    fee\n}\n",
+        )],
+        "fee",
+        expect![[r#"
+            error: Renaming `amount` to `fee` would change what `fee` refers to at main.rue:3:12
+        "#]],
+    );
+    check_with_errors(
+        &[
+            ("main.rue", "fn $0greet() -> Int { 1 }\n"),
+            ("other.rue", "greet"),
+        ],
+        "hello",
+        expect![[r#"
+            error: `greet` can't be renamed until the errors around other.rue:1:1 are fixed, since it might also be used there
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_shadowed_enum_and_wildcard() {
+    check_with_errors(
+        &[(
+            "main.rue",
+            "enum $0Color { Red, Blue }\nfn f<Color>(x: Color) -> Int { let y: Nope<Color> = x; 1 }\nfn main() -> Int { f(1) }\n",
+        )],
+        "Shade",
+        expect![[r#"
+            main.rue:
+            enum Shade { Red, Blue }
+            fn f<Color>(x: Color) -> Int { let y: Nope<Color> = x; 1 }
+            fn main() -> Int { f(1) }
+        "#]],
+    );
+    check(
+        &[(
+            "main.rue",
+            "type $0_ = Bytes;\nfn main(v: _) -> _ { match v { _ => v, } }\n",
+        )],
+        "Blob",
+        expect![[r#"
+            main.rue:
+            type Blob = Bytes;
+            fn main(v: Blob) -> Blob { match v { _ => v, } }
+        "#]],
+    );
+}

@@ -1021,3 +1021,16 @@ fn main(point: Point, y: Int) -> Int {
         "#]],
     );
 }
+
+#[test]
+fn test_references_fields_of_distinct_unresolved_aliases() {
+    check_references(
+        &[(
+            "main.rue",
+            "type A = MissingA;\ntype B = MissingB;\nfn main(a: A, b: B) -> Int {\n    a.$0x + b.x\n}\n",
+        )],
+        expect![[r#"
+            main.rue:3:6-3:7
+        "#]],
+    );
+}

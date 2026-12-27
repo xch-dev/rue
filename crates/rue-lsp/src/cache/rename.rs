@@ -10,7 +10,7 @@
 //! one of them could be about the same thing.
 
 use std::cell::LazyCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
@@ -473,11 +473,13 @@ impl Cache {
                     }
 
                     // A generic can hide the type of an enum without hiding its module.
-                    let scopes = self
-                        .scopes_in(&file.source.kind, token.text_range().start().into())
-                        .0;
-                    if self.other_namespace(token, &scopes, &namespaces) {
-                        return false;
+                    let scopes = plan.resolved.scopes(self, file, token.text_range());
+                    if let Some(namespace) = preferred_namespace(token)
+                        && let Some(item) = scopes
+                            .iter()
+                            .find_map(|&scope| self.ctx.scope(scope).item(namespace, name))
+                    {
+                        return self.item_target(item) == plan.target;
                     }
 
                     let mut found = false;
@@ -703,7 +705,21 @@ impl Cache {
                 }
 
                 let span = token.text_range();
-                let scopes = self.scopes_in(&file.source.kind, span.start().into()).0;
+                // An extra closing brace may have put a skipped token outside the scope it
+                // belongs to. Check what the new name could hide inside that scope too.
+                if possible.name == Some(Lookup::Unknown)
+                    && plan.resolved.file_scopes(file).any(|(_, id)| {
+                        has_old(self.ctx.scope(id))
+                            && self
+                                .scope_chain(Some(id))
+                                .0
+                                .iter()
+                                .any(|&parent| has_new(self.ctx.scope(parent), &namespaces))
+                    })
+                {
+                    return Err(conflict(file, span));
+                }
+                let scopes = plan.resolved.scopes(self, file, span);
 
                 if self.other_namespace(&token, &scopes, &namespaces) {
                     continue;
@@ -842,6 +858,7 @@ fn possible_uses(file: &File, name: &str) -> Vec<(SyntaxToken, PossibleUse)> {
 struct Resolved<'a> {
     names: HashSet<(&'a SourceKind, TextRange)>,
     fields: HashSet<(&'a SourceKind, TextRange)>,
+    scopes: HashMap<&'a SourceKind, Vec<(TextRange, ScopeId)>>,
 }
 
 impl<'a> Resolved<'a> {
@@ -849,7 +866,15 @@ impl<'a> Resolved<'a> {
         let mut resolved = Self::default();
         for item in cache.syntax_map.items() {
             let key = (&item.source_kind, item.span);
+            if let SyntaxItemKind::Scope(scope) = item.kind {
+                resolved
+                    .scopes
+                    .entry(&item.source_kind)
+                    .or_default()
+                    .push((item.span, scope));
+            }
             match cache.classify(&item.kind) {
+                Some((_, Role::FileModule)) => {}
                 Some((Target::Field(owner, name), _)) => {
                     if cache.has_field(owner, name, &item.kind) {
                         resolved.fields.insert(key);
@@ -862,6 +887,23 @@ impl<'a> Resolved<'a> {
             }
         }
         resolved
+    }
+
+    fn file_scopes(&self, file: &File) -> impl Iterator<Item = (TextRange, ScopeId)> + '_ {
+        self.scopes
+            .get(&file.source.kind)
+            .into_iter()
+            .flatten()
+            .copied()
+    }
+
+    fn scopes(&self, cache: &Cache, file: &File, span: TextRange) -> Vec<ScopeId> {
+        cache
+            .scope_chain(super::innermost_scope(
+                self.file_scopes(file),
+                span.start().into(),
+            ))
+            .0
     }
 
     fn unresolved_uses(&self, file: &File, name: &str) -> Vec<(SyntaxToken, PossibleUse)> {
