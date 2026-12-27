@@ -903,9 +903,11 @@ fn reachable_references(db: &Database, root: HirId) -> HashMap<SymbolId, HashSet
 
 /// Every function whose body can run when a node is evaluated, as far as the program says: the
 /// functions and lambdas that it refers to, through bindings, constants and the bodies of those
-/// functions in turn. What a parameter holds isn't known here.
-fn reachable_functions(db: &Database, root: HirId) -> HashSet<SymbolId> {
+/// functions in turn. What a parameter holds isn't known here, so the parameters that are read
+/// on the way are returned with them (see `Walker::functions_reached`).
+fn reachable_symbols(db: &Database, root: HirId) -> (HashSet<SymbolId>, HashSet<SymbolId>) {
     let mut functions: HashSet<SymbolId> = HashSet::new();
+    let mut parameters: HashSet<SymbolId> = HashSet::new();
     let mut visited: HashSet<HirId> = HashSet::new();
     let mut stack = vec![root];
     while let Some(hir) = stack.pop() {
@@ -920,6 +922,9 @@ fn reachable_functions(db: &Database, root: HirId) -> HashSet<SymbolId> {
                 Symbol::Function(function) => {
                     functions.insert(*symbol);
                     stack.push(function.body);
+                }
+                Symbol::Parameter(_) => {
+                    parameters.insert(*symbol);
                 }
                 _ => {}
             },
@@ -942,7 +947,7 @@ fn reachable_functions(db: &Database, root: HirId) -> HashSet<SymbolId> {
         }
         stack.extend(node.children());
     }
-    functions
+    (functions, parameters)
 }
 
 /// A number for what's hashed (see `Walker::identity`).
@@ -2529,6 +2534,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
     // it mutably, and runs once the walk is done.
     let mut walker = Walker {
         db,
+        entrypoint,
         curried: &curried,
         asserted: Vec::new(),
         shape,
@@ -2601,7 +2607,11 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         reach_trusted: false,
         reach_hidden: None,
     };
+    // The entrypoint's body is one that a call can run again, like any other function's (see
+    // `Walker::exit_loop`)
+    walker.enter_loop(entrypoint, 0, None);
     walker.walk_output(function.body, &Vec::new(), 0, true);
+    walker.exit_loop(entrypoint);
     let Walker {
         asserted,
         regions,
@@ -3520,14 +3530,16 @@ fn unchecked_recreates(
         let held: Vec<Vec<Flow>> = paths
             .iter()
             .map(|path| {
-                // Nor does a part of a value whose parts aren't told apart: its solution data
-                // names all of them (see `Value::inexact`)
-                if path.chosen_elsewhere() || path.inexact {
+                // Nor does the solution data that the value isn't known to hold: that of a
+                // value whose parts aren't told apart names all of them, and what a recursive
+                // call returns is one of what it's given (see `Value::inexact`)
+                if path.chosen_elsewhere() {
                     Vec::new()
                 } else if path.taint.is_empty() {
                     vec![asserts_amount.clone()]
                 } else {
-                    path.taint.iter().map(flow_of).collect()
+                    let held = path.taint.iter().filter(|entry| !path.is_inexact(entry));
+                    held.map(flow_of).collect()
                 }
             })
             .collect();
@@ -4873,8 +4885,11 @@ struct Alternative {
     /// only holds curried values as they are, what's read from it is a destination, until
     /// something is computed from it in turn. Only alternatives have it.
     reads_curried: bool,
-    /// See `Value::inexact`.
-    inexact: bool,
+    /// The solution data on this path that the value isn't known to hold: a part of it, or
+    /// nothing of it (see `Value::inexact`). Kept by entry, since what's computed from such a
+    /// value and from another one does hold the other one's: asserting `change + total(payments)`
+    /// asserts `change`, whatever the recursion in `total` gives for the rest of the list.
+    inexact: Taint,
 }
 
 impl Alternative {
@@ -4882,6 +4897,30 @@ impl Alternative {
     /// that can't be seen into, so it's the callee's to choose.
     fn chosen_elsewhere(&self) -> bool {
         self.opaque && !self.direct
+    }
+
+    /// Whether the value isn't known to hold the entry on this path (see `inexact`): it's one
+    /// that's marked, or a part of one.
+    fn is_inexact(&self, entry: &Entry) -> bool {
+        self.inexact.iter().any(|marked| {
+            marked.parameter == entry.parameter && is_prefix(&marked.path, &entry.path)
+        })
+    }
+
+    /// None of the solution data on this path is known to be held.
+    fn set_inexact(&mut self) {
+        self.inexact.clone_from(&self.taint);
+    }
+
+    /// Whether the value is known to hold what the entry names on this path: it has the entry,
+    /// or all of what the entry is a part of, and that isn't marked.
+    fn holds(&self, entry: &Entry) -> bool {
+        self.taint.iter().any(|held| {
+            held.parameter == entry.parameter
+                && held.loop_root == entry.loop_root
+                && is_prefix(&held.path, &entry.path)
+                && !self.is_inexact(held)
+        })
     }
 }
 
@@ -4908,6 +4947,10 @@ type Callee = (SymbolId, FunctionSymbol, Vec<Rc<Frame>>);
 /// the fields that are still to be read from its value (the first one to read last), and how
 /// many more steps the path to it may take.
 type CalleePath = (HirId, Vec<Rc<Frame>>, Vec<String>, usize);
+
+/// What `Walker::visible_callees` looks at once: a node, the innermost frame of the environment
+/// that it's written in, and the fields that are still to be read from its value.
+type CalleeKey = (HirId, Option<usize>, Vec<String>);
 
 /// What `Walker::paths_of` looks for.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5047,6 +5090,9 @@ struct Asserted {
 #[allow(clippy::struct_excessive_bools)] // each flag is a distinct path property
 struct Walker<'a> {
     db: &'a Database,
+    /// The function that's analysed. Its body is walked without a call, so its parameters hold
+    /// the solution and what's curried, with no frame.
+    entrypoint: SymbolId,
     /// The entrypoint's parameters that are marked `#[curried]`.
     curried: &'a HashSet<SymbolId>,
     /// The first arguments of the assertions about other spends (see `Asserted`).
@@ -5636,7 +5682,9 @@ impl Walker<'_> {
                 }
                 Some(identity_number(("parameter", symbol.index(), held.id)))
             }
+            // The entrypoint's own: another value if the puzzle calls its entrypoint again
             None if self.sources.contains(&symbol) || self.curried.contains(&symbol) => {
+                self.identity_reads.insert(self.entrypoint);
                 Some(identity_number(("parameter", symbol.index())))
             }
             None => None,
@@ -5746,6 +5794,8 @@ impl Walker<'_> {
     /// lambda that's written outside of a loop and called inside of it has a frame whose
     /// caller is the loop's body, though its own environment doesn't have the loop's frame.
     fn read_frames(&mut self, env: &Env) {
+        // The entrypoint's parameters are in scope everywhere
+        self.identity_reads.insert(self.entrypoint);
         let mut seen: HashSet<usize> = HashSet::new();
         let mut stack: Vec<Rc<Frame>> = env.to_vec();
         while let Some(frame) = stack.pop() {
@@ -6184,8 +6234,11 @@ impl Walker<'_> {
         value.view = base.view;
         value.inexact = base.inexact || (!precise && !base.taint.is_empty());
         value.split_projection(read_paths(&base.alternatives, read, true));
-        for alternative in &mut value.alternatives {
-            alternative.inexact |= value.inexact && !alternative.taint.is_empty();
+        if value.inexact {
+            value
+                .alternatives
+                .iter_mut()
+                .for_each(Alternative::set_inexact);
         }
     }
 
@@ -6357,9 +6410,11 @@ impl Walker<'_> {
                 // also be something else, such as a curried function on another path, the call
                 // returns what that does on that path, which isn't seen.
                 let (callees, elsewhere) =
-                    match self.visible_callee(call.function, env, CALLEE_DEPTH) {
-                        Some(callee) => (vec![callee], false),
-                        None => self.visible_callees(call.function, env),
+                    if let Some(callee) = self.visible_callee(call.function, env, CALLEE_DEPTH) {
+                        (vec![callee], false)
+                    } else {
+                        let (callees, elsewhere, _) = self.visible_callees(call.function, env);
+                        (callees, elsewhere)
                     };
                 if !callees.is_empty() {
                     let mut results = Vec::new();
@@ -6632,6 +6687,10 @@ impl Walker<'_> {
             // more than the arguments: a deeper call can hash an item that this one skips, swap
             // two fields of what it returns, or be passed another function to call.)
             value.computed = holds_curried;
+            // Nor which of the arguments it returns: `best(xs.rest, if xs.first > m { xs.first }
+            // else { m })` is one of the two, and `pick(b, a, n - 1)` the other one every time. So
+            // the result isn't known to hold any of the solution data that it's given.
+            value.inexact = true;
             if value.computed && !value.curried {
                 // The value isn't an anchor, since an argument is solution data alone on some
                 // path, but it may still be what's computed from the curried value on another
@@ -8082,7 +8141,11 @@ impl Walker<'_> {
                     // The callee expression itself can capture solution data — a closure over
                     // a solution value calls with no arguments at all — so its taint is
                     // reported too.
-                    self.mark_reentered(hir, call.function, env);
+                    // What it returns can be what a body that it runs again returns, which this
+                    // one may then output only a part of, as with a call of itself by name
+                    for symbol in self.mark_reentered(hir, call.function, env) {
+                        self.read_loop(symbol, region, structure, cut_field.as_ref());
+                    }
                     let callee_value = self.value_of(call.function, env, FIELDS_DEPTH);
                     for entry in &callee_value.taint {
                         self.unexamined.push(Unexamined {
@@ -9408,17 +9471,39 @@ impl Walker<'_> {
     /// name. The callee is one of the functions that `visible_callees` finds, each of which can
     /// call any function that its body refers to. If it can also be something that isn't
     /// found, anything may run again, so no two branches are told apart any more.
-    fn mark_reentered(&mut self, call: HirId, callee: HirId, env: &Env) {
-        let (callees, elsewhere) = self.visible_callees(callee, env);
+    ///
+    /// Returns the functions that can run again whose bodies are being walked, the entrypoint's
+    /// included: the call's result can be the result of any of them, which the body that's
+    /// walked then outputs all or a part of (see `read_loop`). That's every one of them if the
+    /// callee can be a function of the puzzle's own that isn't found. A callee from outside of
+    /// the puzzle, such as a curried function, can only run what it's given. Loops aren't
+    /// among them, since a loop only runs again inside of the function that it's written in.
+    fn mark_reentered(&mut self, call: HirId, callee: HirId, env: &Env) -> Vec<SymbolId> {
+        let mut walked: Vec<SymbolId> = Vec::new();
+        for body in &self.call_bodies {
+            if !walked.contains(&body.symbol) {
+                walked.push(body.symbol);
+            }
+        }
+        let (callees, elsewhere, lost) = self.visible_callees(callee, env);
         if elsewhere || callees.is_empty() {
             self.regions[0].recursive = true;
-            return;
         }
-        let mut reached = reachable_functions(self.db, call);
-        for (symbol, function, _) in &callees {
+        if lost {
+            return walked;
+        }
+        let mut reached = self.functions_reached(&[call], env);
+        for (symbol, function, callee_env) in &callees {
             reached.insert(*symbol);
-            reached.extend(reachable_functions(self.db, function.body));
+            reached.extend(self.functions_reached(&[function.body], callee_env));
         }
+        self.mark_reached(&reached);
+        walked.retain(|symbol| reached.contains(symbol));
+        walked
+    }
+
+    /// Marks the bodies being walked of the functions as ones that can run again.
+    fn mark_reached(&mut self, reached: &HashSet<SymbolId>) {
         for index in 0..self.body_stack.len() {
             let (walked, root) = self.body_stack[index];
             if reached.contains(&walked) {
@@ -9426,14 +9511,36 @@ impl Walker<'_> {
             }
         }
         // One that's being walked without a body of its own, such as the entrypoint
-        let walked = |symbol: &SymbolId| self.body_stack.iter().any(|(body, _)| body == symbol);
-        if self
-            .visiting
-            .iter()
-            .any(|symbol| reached.contains(symbol) && !walked(symbol))
+        let has_body = |symbol: &SymbolId| self.body_stack.iter().any(|(body, _)| body == symbol);
+        if (self.visiting.iter().chain([&self.entrypoint]))
+            .any(|symbol| reached.contains(symbol) && !has_body(symbol))
         {
             self.regions[0].recursive = true;
         }
+    }
+
+    /// Every function whose body can run when one of the nodes is evaluated (see
+    /// `reachable_symbols`), also through what a parameter holds where that's known: the
+    /// arguments of the calls that are being walked, each in the environment that it's written
+    /// in. A parameter of a function that isn't being walked holds what isn't known here.
+    fn functions_reached(&self, roots: &[HirId], env: &Env) -> HashSet<SymbolId> {
+        let mut functions: HashSet<SymbolId> = HashSet::new();
+        let mut seen: HashSet<(HirId, usize)> = HashSet::new();
+        let mut stack: Vec<(HirId, Vec<Rc<Frame>>)> =
+            roots.iter().map(|&root| (root, env.to_vec())).collect();
+        while let Some((root, env)) = stack.pop() {
+            if !seen.insert((root, env.last().map_or(0, |frame| frame.id))) {
+                continue;
+            }
+            let (found, parameters) = reachable_symbols(self.db, root);
+            functions.extend(found);
+            for parameter in parameters {
+                if let Some((args, frame)) = lookup_arg(&env, parameter) {
+                    stack.extend(args.into_iter().map(|arg| (arg, frame.caller.to_vec())));
+                }
+            }
+        }
+        functions
     }
 
     /// The function a call targets, if its body is visible: a direct reference or lambda, or
@@ -9496,28 +9603,42 @@ impl Walker<'_> {
     /// solution, the call is one that can't be seen into (see `unseen_call`). None are found
     /// if there are too many. Only the value of a call is found this way: the output walk still
     /// reports such a call as unexamined.
-    fn visible_callees(&mut self, hir: HirId, env: &Env) -> (Vec<Callee>, bool) {
+    ///
+    /// The last value says whether what the callee can also be may be a function of the
+    /// puzzle's own that the search lost track of, rather than only something from outside of
+    /// it: a parameter of the entrypoint or an `extern fn`.
+    fn visible_callees(&mut self, hir: HirId, env: &Env) -> (Vec<Callee>, bool, bool) {
         const CALLEES_CAP: usize = 8;
         // Deeper than `CALLEE_DEPTH`: each binding, field and call on the way is a step
         const CALLEES_DEPTH: usize = 32;
         let mut callees: Vec<Callee> = Vec::new();
+        // What the callee can be besides the functions that are found: one of the puzzle's own
+        // that the search lost track of, or something from outside of the puzzle
         let mut elsewhere = false;
+        let mut outside = false;
         let mut steps = PREIMAGE_STEPS;
         let mut stack: Vec<CalleePath> = vec![(hir, env.to_vec(), Vec::new(), CALLEES_DEPTH)];
-        let mut seen: HashSet<(HirId, Option<usize>, Vec<String>)> = HashSet::new();
+        // The nodes looked at, each with the fields to read from it and the most steps that a
+        // path came to it with, and the ones that a path came to with none left
+        let mut seen: HashMap<CalleeKey, usize> = HashMap::new();
+        let mut given_up: Vec<CalleeKey> = Vec::new();
         while let Some((hir, env, mut fields, depth)) = stack.pop() {
+            let key = (hir, env.last().map(|frame| frame.id), fields.clone());
             if depth == 0 {
-                elsewhere = true;
+                given_up.push(key);
                 continue;
             }
             // Paths that lead to the same node, to read the same fields from, find the same
             // functions: without this, `if`s that each choose between two uses of the one
-            // before double the paths at every level
-            if !seen.insert((hir, env.last().map(|frame| frame.id), fields.clone())) {
+            // before double the paths at every level. A path that comes to the node with more
+            // steps left can get further from it, though, so it's looked at again: a long path
+            // that gives up below the node says nothing about a short one.
+            if seen.get(&key).is_some_and(|&left| left >= depth) {
                 continue;
             }
+            seen.insert(key, depth);
             let Some(left) = steps.checked_sub(1) else {
-                return (Vec::new(), true);
+                return (Vec::new(), true, true);
             };
             steps = left;
             let depth = depth - 1;
@@ -9555,8 +9676,14 @@ impl Walker<'_> {
                         Some((args, frame)) if args.len() == 1 && !frame.is_loop => {
                             stack.push((args[0], frame.caller.to_vec(), fields, depth));
                         }
-                        _ => elsewhere = true,
+                        Some(_) => elsewhere = true,
+                        // The entrypoint's own parameter: what the solution or the currier
+                        // gives the puzzle
+                        None => outside = true,
                     },
+                    Symbol::Function(function) if function.kind == FunctionKind::External => {
+                        outside = true;
+                    }
                     _ => elsewhere = true,
                 },
                 Hir::Lambda(symbol) => match self.db.symbol(symbol) {
@@ -9688,10 +9815,15 @@ impl Walker<'_> {
                 _ => elsewhere = true,
             }
             if callees.len() > CALLEES_CAP {
-                return (Vec::new(), true);
+                return (Vec::new(), true, true);
             }
         }
-        (callees, elsewhere)
+        // A path that ran out of steps at a node only leaves the callee unknown if no other
+        // path got there with some left
+        if given_up.iter().any(|key| !seen.contains_key(key)) {
+            elsewhere = true;
+        }
+        (callees, elsewhere || outside, elsewhere)
     }
 
     /// The frame a call runs the callee's body in: each parameter mapped to the value of the
@@ -9713,14 +9845,15 @@ impl Walker<'_> {
             })
             .collect();
         for alternative in &mut value.alternatives {
-            alternative.taint = alternative
-                .taint
-                .drain()
-                .map(|mut entry| {
-                    entry.loop_root.push((callee, entry.path.clone()));
-                    entry
-                })
-                .collect();
+            for taint in [&mut alternative.taint, &mut alternative.inexact] {
+                *taint = taint
+                    .drain()
+                    .map(|mut entry| {
+                        entry.loop_root.push((callee, entry.path.clone()));
+                        entry
+                    })
+                    .collect();
+            }
         }
         for field in value.fields.values_mut() {
             Self::tag_loop_root(field, callee);
@@ -9980,7 +10113,11 @@ impl Walker<'_> {
                     ) {
                         let mut whole = Self::read_whole(read_as, kind);
                         whole.extend(base_as.iter().cloned());
+                        // The argument is what the field is read from, not the item that the
+                        // field is (see `field_base`)
+                        self.field_base += 1;
                         self.walk_same(&whole, arg, arg_env, region, false);
+                        self.field_base -= 1;
                         self.unresolved = true;
                     }
                 }
@@ -10130,8 +10267,11 @@ fn read_field(base: &Value, name: &str, is_struct: bool, structural: bool) -> Va
     value.bare = base.bare && structural;
     value.inexact = base.inexact || (structural && !precise && !base.taint.is_empty());
     value.split_projection(read_paths(&base.alternatives, read, structural));
-    for alternative in &mut value.alternatives {
-        alternative.inexact |= value.inexact && !alternative.taint.is_empty();
+    if value.inexact {
+        value
+            .alternatives
+            .iter_mut()
+            .for_each(Alternative::set_inexact);
     }
     value
 }
@@ -10322,9 +10462,11 @@ struct Value {
     /// it's read from a value whose fields aren't told apart, such as one that's cast to another
     /// layout, so `p.first` and `p.rest.first` both name all of the parameter that `p` is. For a
     /// use that's the safe side, since the whole parameter is reported. For what an assertion
-    /// asserts it isn't: asserting one part would cover every other. So an assertion of the
-    /// coin's amount asserts none of the solution data on such a path (see
-    /// `unchecked_recreates`), and only ties what's built from the very value that it asserts.
+    /// asserts it isn't: asserting one part would cover every other. The same goes for what a
+    /// recursive call returns where it's cut: it's given all of its arguments' solution data,
+    /// but the deeper calls can return any one of them. So an assertion of the coin's amount
+    /// asserts none of that solution data (see `unchecked_recreates` and
+    /// `Alternative::inexact`), and only ties what's built from the very value that it asserts.
     inexact: bool,
 }
 
@@ -10356,7 +10498,11 @@ impl Value {
             direct: self.direct,
             computed: self.computed,
             reads_curried: false,
-            inexact: self.inexact,
+            inexact: if self.inexact {
+                self.taint.clone()
+            } else {
+                Taint::new()
+            },
         }]
     }
 
@@ -10559,9 +10705,9 @@ impl Value {
                 rest.alternatives = rest.single_alternative();
             } else {
                 rest.split_projection(list.paths());
-                for alternative in &mut rest.alternatives {
-                    alternative.inexact |= !alternative.taint.is_empty();
-                }
+                rest.alternatives
+                    .iter_mut()
+                    .for_each(Alternative::set_inexact);
                 if rest.alternatives.is_empty() {
                     rest.set_single_alternative();
                 }
@@ -10579,7 +10725,7 @@ impl Value {
 /// stop being recognized as the coin's own. A path with no solution data is kept as it is, so a
 /// value that's curried, or fixed, on some path still is after the split.
 fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
-    let mut seen: HashSet<(Entry, [bool; 8])> = HashSet::new();
+    let mut seen: HashSet<(Entry, [bool; 7], bool)> = HashSet::new();
     let mut split: Vec<Alternative> = Vec::new();
     for alternative in alternatives {
         if alternative.taint.is_empty() {
@@ -10601,12 +10747,11 @@ fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
             alternative.reads_curried,
             pure,
             alternative.computed,
-            alternative.inexact,
         ];
-        for entry in alternative.taint {
-            if seen.insert((entry.clone(), flags)) {
+        for entry in alternative.taint.iter().cloned() {
+            let inexact = alternative.is_inexact(&entry);
+            if seen.insert((entry.clone(), flags, inexact)) {
                 split.push(Alternative {
-                    taint: std::iter::once(entry).collect(),
                     curried: alternative.curried,
                     bare: false,
                     vouched: alternative.vouched,
@@ -10615,7 +10760,8 @@ fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
                     direct: alternative.direct,
                     computed: alternative.computed,
                     reads_curried: alternative.reads_curried,
-                    inexact: alternative.inexact,
+                    inexact: inexact.then(|| entry.clone()).into_iter().collect(),
+                    taint: std::iter::once(entry).collect(),
                 });
             }
         }
@@ -10665,6 +10811,7 @@ fn read_paths(
         .iter()
         .map(|alternative| Alternative {
             taint: alternative.taint.iter().map(&read).collect(),
+            inexact: alternative.inexact.iter().map(&read).collect(),
             bare: alternative.bare && structural,
             computed: alternative.computed || (!structural && alternative.curried),
             ..alternative.clone()
@@ -10708,7 +10855,11 @@ fn combine(a: Vec<Alternative>, b: Vec<Alternative>) -> Vec<Alternative> {
                 direct: x.direct || y.direct,
                 computed: x.computed || y.computed,
                 reads_curried: x.reads_curried || y.reads_curried,
-                inexact: x.inexact || y.inexact,
+                // What either one holds, both do together
+                inexact: (x.inexact.iter().filter(|marked| !y.holds(marked)))
+                    .chain(y.inexact.iter().filter(|marked| !x.holds(marked)))
+                    .cloned()
+                    .collect(),
             });
         }
     }
