@@ -824,11 +824,39 @@ impl Cache {
                 }
             }
         }
+
+        // A qualified path can use a glob binding without looking up its name in
+        // the scopes around the use. Check for ambiguity where the globs meet.
+        let collision = imported
+            .iter()
+            .filter_map(|&(id, ns)| {
+                let (item, via) = self.ctx.scope(id).item_with_import(ns, new_name)?;
+                if self.ctx.is_error_item(item)
+                    || self.declaration_target(item.into()) == plan.target
+                {
+                    return None;
+                }
+                via
+            })
+            .min_by_key(|id| id.index());
+        if let Some(id) = collision {
+            let import = self.ctx.import(id);
+            if let Items::All(star) = &import.items
+                && let Some(location) = star.srcloc()
+                && let Some(file) = self.tree.find(&import.source.kind)
+            {
+                return Err(format!(
+                    "Renaming `{old_name}` to `{new_name}` could make `{new_name}` ambiguous through the glob import at {}",
+                    self.place(file, location.span.start.try_into().unwrap())
+                ));
+            }
+        }
+
         Ok(())
     }
 
     /// A declaration can shadow the old spelling in a glob import without shadowing
-    /// the new one. Follow exported names from their source through any re-exports.
+    /// the new one. Follow the new name through imports, tracking its visibility.
     fn glob_bindings(
         &self,
         plan: &Plan<'_>,
@@ -859,10 +887,9 @@ impl Cache {
             let scope = self.ctx.scope(id);
             for &ns in namespaces {
                 if let Some(binding) = scope.item_with_import(ns, &plan.name)
-                    && scope.is_item_exported(binding.0)
                     && self.could_refer_to(binding, plan.target)
                 {
-                    pending.push((id, ns));
+                    pending.push((id, ns, scope.is_item_exported(binding.0)));
                 }
             }
 
@@ -881,17 +908,21 @@ impl Cache {
                 } else {
                     import.base_scope
                 };
-                globs.entry(source).or_default().push((id, import.exported));
+                globs.entry(source).or_default().push((id, import));
             }
         }
 
         let mut imported = HashSet::new();
         let mut visited = HashSet::new();
-        while let Some((source, ns)) = pending.pop() {
-            if !visited.insert((source, ns)) {
+        while let Some((source, ns, public)) = pending.pop() {
+            if !visited.insert((source, ns, public)) {
                 continue;
             }
-            for &(id, exported) in globs.get(&source).into_iter().flatten() {
+            for &(id, import) in globs.get(&source).into_iter().flatten() {
+                // A direct parent glob also brings in private items, but can't export them.
+                if !public && !import.path.is_empty() {
+                    continue;
+                }
                 // A local declaration or named import still wins over a glob.
                 if let Some((_, via)) = self.ctx.scope(id).item_with_import(ns, new_name)
                     && via.is_none_or(|via| !matches!(self.ctx.import(via).items, Items::All(_)))
@@ -899,9 +930,7 @@ impl Cache {
                     continue;
                 }
                 imported.insert((id, ns));
-                if exported {
-                    pending.push((id, ns));
-                }
+                pending.push((id, ns, public && import.exported));
             }
         }
         imported

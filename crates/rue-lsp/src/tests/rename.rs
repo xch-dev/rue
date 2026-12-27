@@ -3577,3 +3577,63 @@ fn test_rename_hiding_a_prelude_function_through_a_glob() {
         );
     }
 }
+
+#[test]
+fn test_rename_through_a_private_parent_glob() {
+    for call in ["deep_equal(K, K)", "nope(deep_equal(K, K))"] {
+        let source = format!(
+            "fn $0same(x: Any, y: Any) -> Bool {{ false }}\nconst K: Int = 1;\nmod user {{\n    import super::*;\n    fn same() -> Int {{ 0 }}\n    export fn f() -> Bool {{ {call} }}\n}}\nfn main() -> Bool {{ user::f() }}\n"
+        );
+        let project = TestProject::with_manifest(
+            Some("[compiler]\nentrypoint = \".\"\n"),
+            &[("main.rue", &source)],
+        );
+        let diagnostics = project.diagnostics();
+        assert_eq!(
+            diagnostics.contains(" Error"),
+            call.starts_with("nope"),
+            "{diagnostics}"
+        );
+        let result = project.rename("deep_equal");
+        assert!(
+            result.starts_with("error: Renaming `same` to `deep_equal`"),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn test_rename_creating_an_ambiguous_reexport() {
+    for use_site in ["both::VALUE", "nope(both::VALUE)"] {
+        let source = format!(
+            "mod a {{ export const $0OLD: Int = 1; export const K: Int = 0; }}\nmod b {{ export const VALUE: Int = 2; }}\nmod both {{ export super::a::*; export super::b::*; const OLD: Int = 3; }}\nfn main() -> Int {{ {use_site} + both::K }}\n"
+        );
+        let project = project(&[("main.rue", &source)]);
+        let diagnostics = project.diagnostics();
+        assert_eq!(
+            diagnostics.contains(" Error"),
+            use_site.starts_with("nope"),
+            "{diagnostics}"
+        );
+        let result = project.rename("VALUE");
+        assert!(
+            result.starts_with("error: Renaming `OLD` to `VALUE` could make `VALUE` ambiguous"),
+            "{result}"
+        );
+    }
+}
+
+#[test]
+fn test_rename_through_a_parent_glob_keeps_private_items_private() {
+    let source = "mod a {\n    fn $0same(x: Any, y: Any) -> Bool { false }\n    export const K: Int = 1;\n    export mod b { export super::*; fn same() -> Int { 0 } }\n}\nimport a::b::*;\nfn main() -> Bool { deep_equal(K, K) }\n";
+    let project = TestProject::with_manifest(
+        Some("[compiler]\nentrypoint = \".\"\n"),
+        &[("main.rue", source)],
+    );
+    let diagnostics = project.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    assert_eq!(
+        project.rename("deep_equal"),
+        format!("main.rue:\n{}", source.replace("$0same", "deep_equal"))
+    );
+}
