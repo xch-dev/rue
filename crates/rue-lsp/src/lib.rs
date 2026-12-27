@@ -607,13 +607,17 @@ impl Backend {
     }
 
     /// Keep the URI and its buffer together when saving replaces a symlink.
-    fn track_target(&self, uri: &Uri, kind: &SourceKind) {
+    fn track_target(&self, uri: &Uri, kind: &SourceKind, keep_text: bool) {
         if let Some(previous) = self.shared.paths.open_kind(uri)
             && previous != *kind
         {
-            let text = self.shared.text(&previous);
+            let text = if keep_text {
+                self.shared.text(&previous)
+            } else {
+                None
+            };
             self.close_document(uri);
-            self.shared.paths.open(uri);
+            self.shared.paths.open_as(uri, kind.clone());
             if let Some(text) = text {
                 self.shared.set_text(kind.clone(), Some(text));
             }
@@ -626,7 +630,7 @@ impl Backend {
     fn set_text(&self, uri: &Uri, text: Option<String>) -> Option<PathBuf> {
         // The file may have been deleted, for example before the editor closes it
         let (path, kind) = document(uri)?;
-        self.track_target(uri, &kind);
+        self.track_target(uri, &kind, false);
         self.shared.set_text(kind, text);
         Some(path)
     }
@@ -645,7 +649,7 @@ impl Backend {
             return;
         };
 
-        self.track_target(uri, &kind);
+        self.track_target(uri, &kind, true);
         drop(self.worker.compile(Vec::new(), vec![path]));
     }
 
@@ -1164,7 +1168,9 @@ fn fingerprint(value: impl Hash) -> String {
 }
 
 fn current_text_hash(shared: &Shared, uri: &Uri, file: &str) -> Option<String> {
-    let (path, kind) = document(uri)?;
+    let path = paths::canonical(&uri_to_path(uri)?)?;
+    // A lossy path could make a different symlink target look like the original file.
+    let kind = SourceKind::File(path.to_str()?.to_owned());
     // A symlink may have changed since the compile.
     if fingerprint(&kind) != file || shared.paths.open_kind(uri).is_some_and(|open| open != kind) {
         return None;

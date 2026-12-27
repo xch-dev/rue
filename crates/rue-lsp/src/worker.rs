@@ -251,18 +251,22 @@ impl Shared {
     pub fn wait_at_gate(&self) {}
 
     async fn publish(&self, diagnostics: &Diagnostics) {
+        // A URI can change targets during a save. Clearing it for the old target mustn't
+        // overwrite the new target's diagnostics, whichever comes first.
+        let mut pending = IndexMap::new();
         for (kind, diagnostics) in diagnostics {
             let (uris, stale) = self.paths.publish(kind);
-
             for uri in stale {
-                self.client.publish_diagnostics(uri, Vec::new(), None).await;
+                pending.entry(uri).or_default();
             }
-
             for uri in uris {
-                self.client
-                    .publish_diagnostics(uri, diagnostics.clone(), None)
-                    .await;
+                pending.insert(uri, diagnostics.clone());
             }
+        }
+        for (uri, diagnostics) in pending {
+            self.client
+                .publish_diagnostics(uri, diagnostics, None)
+                .await;
         }
     }
 
