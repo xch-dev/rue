@@ -206,14 +206,17 @@
 //!   `AssertMyPuzzleHash` asserts as it is, or that the puzzle hash of the `coinid` that an
 //!   `AssertMyCoinId` asserts is built from. The assertion only has to be one that can be output
 //!   along with the `CreateCoin`, which is any that isn't in another branch of the same `if`: on
-//!   the path that outputs both, the coin is recreated;
-//! - **computed**: derived from a `#[curried]` parameter (`Value::curried`) without being one or a
-//!   part of one as it is (`Value::bare`), and without being what a curried function returns
+//!   the path that outputs both, the coin is recreated. In the body of a loop, or of a function
+//!   that calls itself, the other branch counts too, since one iteration can take one branch
+//!   and another the other (`Region::recursive`);
+//! - **computed**: computed from a `#[curried]` parameter (`Value::computed`), by hashing it or
+//!   deriving a value from it in another way, rather than being one or a part of one as it is
+//!   (`Value::bare`), a struct, tuple or list that holds one, or what a curried function returns
 //!   (`Value::vouched`). A puzzle can't hold its own hash, so it's given its mod hash when the
 //!   coin is created and hashes the next coin's state into it; a curried puzzle hash that's used
-//!   as it is, is a destination. What's read from a value whose parts aren't told apart, and
-//!   that's built from a curried value, may be the part that's computed from it
-//!   (`Alternative::reads_curried`).
+//!   as it is, is a destination, also when it's read back out of a list of payments. What's read
+//!   from a value whose parts aren't told apart, and that holds something that's computed from a
+//!   curried value, may be that part (`Alternative::reads_curried`).
 //!
 //! An argument's slot is a field of the condition; a field that a struct update takes from the
 //! value that it updates, which is read from that value by name (`Walker::tail_fields`); or the
@@ -235,46 +238,76 @@
 //! don't count, unlike for the malleable findings: there the question is whether someone who
 //! relays the spend can change a value, here whoever signs is who makes the claim.
 //!
+//! An assertion also ties an amount that's built from the very value that it asserts, whatever
+//! that value holds on each path: after `let my_amount = if first { launcher_amount } else {
+//! proof.amount }`, asserting `my_amount` ties `my_amount - withdrawal`. Which value a node is,
+//! is a number that two nodes share when they're the same whenever the puzzle runs
+//! (`Walker::identity`): a binding wherever it's used, and two calls of a function with the same
+//! arguments. An amount is built from a value when it's that value or computed from it by
+//! arithmetic, on every path that it takes (`Walker::built_from`).
+//!
+//! An assertion that's built in a fold doesn't tie anything if a later iteration can drop it
+//! while keeping the coins (`Asserted::kept`, by the rule that `Walker::drop_unkept` has for what
+//! binds).
+//!
 //! For the value of a call, the callee is also seen into when it's one of several functions of
-//! the puzzle's own: chosen by an `if` or an early `return`, held in a struct that's written in
-//! the puzzle, or returned by another function (`Walker::visible_callees`). The output walk
+//! the puzzle's own: chosen by an `if` or an early `return`, returned by another function, or
+//! read out of a struct, a tuple or a list that's written in the puzzle, through fields, `first`
+//! and `rest` and the struct that an update takes its other fields from
+//! (`Walker::visible_callees`). On a path where the callee is something else, such as a curried
+//! function, the call is one that can't be seen into, on that path only. The output walk
 //! doesn't follow such a call, and still reports it as one that it can't see into.
 //!
 //! Known limits, on top of the general ones below. Silent where there may be harm: one flow in
-//! common ties a path, so an amount that's built from the asserted one and from an unrelated
-//! claim isn't judged further, and neither is one that's built from a part of what's asserted
+//! common ties a path, so an amount that's built from the asserted one and from an unrelated claim
+//! isn't judged further, and neither is one that's built from a part of what's asserted
 //! (`AssertMyAmount { amount: a + b }` ties `a - w`); likewise, an asserted amount that the puzzle
 //! knows ties whatever is built from any curried value, not only from that one; an amount with no
 //! solution data is never reported, though the coin may hold more than the puzzle gives the next
-//! one; an amount that's all what a call that can't be seen into returned isn't judged, even
-//! when the puzzle has rules about it, and that includes a function from the solution, a struct
-//! of functions that a call returns, a callee that's found by recursion and one of more than
-//! eight; a puzzle hash is only recognized as the coin's own when it's pinned or computed from a
-//! `#[curried]` value, so a puzzle without markers is only recognized by a pin, and one whose
-//! curried values are captured by a fold's state isn't (`captured_by_loop` carries taint only); a
-//! pinned puzzle hash has to be the asserted value itself, so `AssertMyPuzzleHash { puzzle_hash:
-//! wrap(inner) }` pins nothing that's recognized; a curried function's result is a destination,
-//! even if it wraps the coin's own puzzle; only struct initializers of a condition variant are
-//! examined, so a `CreateCoin` that's built by a cast or as a raw pair, passed through from the
-//! solution or returned by an inner puzzle isn't; an argument inside of a spread field is only
-//! found where the types say how the field is laid out; entrypoints whose return type lists no
-//! condition element are skipped; a recursive function's deeper iterations aren't examined;
-//! whether the coin itself is one that the puzzle made (its lineage), and whether the state in a
-//! computed puzzle hash matches the new amount, aren't checked.
+//! one; an amount that's all what a call that can't be seen into returned isn't judged, even when
+//! the puzzle has rules about it, and that includes a function from the solution, one of the
+//! puzzle's own that's an item of the list that a loop goes through, that's read by another layout
+//! than it's written in, that's reached through more than 32 bindings, fields and calls, or that's
+//! one of more than eight; a puzzle hash is only recognized as the coin's own when it's pinned or
+//! computed from a `#[curried]` value, so a puzzle without markers is only recognized by a pin, and
+//! one whose curried values are captured by a fold's state isn't (`captured_by_loop` carries taint
+//! only); a pinned puzzle hash has to be the asserted value itself, so `AssertMyPuzzleHash {
+//! puzzle_hash: wrap(inner) }` pins nothing that's recognized; a curried function's result is a
+//! destination, even if it wraps the coin's own puzzle; only struct initializers of a condition
+//! variant are examined, so a `CreateCoin` that's built by a cast or as a raw pair, passed through
+//! from the solution or returned by an inner puzzle isn't; an argument inside of a spread field is
+//! only found where the types say how the field is laid out; entrypoints whose return type lists no
+//! condition element are skipped; a recursive function's deeper iterations aren't examined; whether
+//! the coin itself is one that the puzzle made (its lineage), and whether the state in a computed
+//! puzzle hash matches the new amount, aren't checked.
 //!
 //! Extra warnings on safe code: the paths of the puzzle hash and of the amount aren't matched up,
 //! so `if close { (destination, rest) } else { (own, my_amount) }` is reported when `rest` isn't
-//! tied, though it never goes to the coin's own puzzle; a new amount that's only compared with
+//! tied, though it never goes to the coin's own puzzle; a pin in the other branch of an `if` counts
+//! inside of a loop or a recursive function even when the `if` goes the same way for every item
+//! (`for a in amounts { if close { pin } else { coin } }`); a new amount that's only compared with
 //! the asserted one (`assert new_amount > my_amount`) is reported, since checks inside of the
 //! program aren't seen; the fields of a struct that a `fold` or a recursion carries aren't told
 //! apart once it's cut, so `state.left` is one of everything in the state, and it's reported even
 //! if `left` starts from the asserted amount (an `Int` state, or subtracting the state's sum
-//! afterwards, is silent); for the same reason a field that's read from a struct that's a
-//! solution value on one path names the whole value there; an asserted amount that's a constant
-//! on one of its paths, such as the base case of a recursive sum in `AssertMyAmount { amount:
-//! total(payments) }`, asserts nothing (asserting `change + total(payments)` does); an inner
-//! puzzle's amount that the puzzle changes by a value from the solution is judged, and the value
-//! named; a coin that's created for another puzzle whose hash is computed from a `#[curried]`
+//! afterwards, is silent); for the same reason a field that's read from a struct that's a solution
+//! value on one path names the whole value there; an asserted amount that's a constant on one of
+//! its paths, such as the base case of a recursive sum in `AssertMyAmount { amount: total(payments)
+//! }`, asserts nothing but that very value (so it ties `total(payments) - fee`, not
+//! `payments.first.amount`; asserting `change + total(payments)` ties `change` too); the same
+//! expression that's written twice isn't known to be the same value (`AssertMyAmount { amount: if f
+//! { a } else { b } }` next to `amount: if f { a } else { b }`), and neither is a field that's read
+//! twice from a value that an `if` chooses, so such a value has to be bound once and used twice; an
+//! amount that's built from the asserted value on some of its paths only is reported with what it's
+//! built from on all of them; an asserted amount that's a constant ties what's built from a
+//! `#[curried]` value, but not what's built from the same constant and a value from the solution
+//! (`AssertMyAmount { amount: 1000 }` next to `amount: 1000 - withdrawal`), which looks the same as
+//! a claim that has nothing to do with it (a constant that's named or bound once is the same value
+//! in both places, and ties it); a destination that a recursive function picks out of a curried
+//! list (`nth(destinations, index)`) is taken for a hash that's computed from the list, since what
+//! the deeper calls do with their arguments isn't seen (a `for` loop over the list is silent); an
+//! inner puzzle's amount that the puzzle changes by a value from the solution is judged, and the
+//! value named; a coin that's created for another puzzle whose hash is computed from a `#[curried]`
 //! value is taken for a recreation, and so is a destination that's read from a value that holds
 //! such a hash along with solution data, when its parts aren't told apart; a coin id that's
 //! computed with `sha256` instead of `coinid`, read back out of a struct, returned by a function
@@ -358,7 +391,10 @@
 //! - A diamond of calls, each calling the next twice, is walked once per call site in the
 //!   structure walk, which is exponential in the depth of the diamond (the value walk is
 //!   memoized); a step budget and a taint-set cap stop runaway walks, overflowing fail-loud
-//!   with a "(budget exceeded)" finding per solution parameter.
+//!   with a "(budget exceeded)" finding per solution parameter. The value of a call whose callee
+//!   is one of two functions is evaluated for both, so a chain of helpers that each choose
+//!   between the two of the level below (`let f = if k > 0 { g } else { h }; f(x)`) doubles at
+//!   every level too, and runs out of budget at 13 levels.
 //! - A binding reached through a parameter's argument walk proves only that the parameter is
 //!   evaluated, not that the argument is output: in a loop's base case the parameter holds the
 //!   accumulated value, so such bindings are kept out of the base-case extension (a signature
@@ -3311,9 +3347,10 @@ fn unbound_announcements(
 /// that can't be seen into returned, and isn't tied to the amount that the coin holds: no
 /// `AssertMyAmount`, and no `AssertMyCoinId` whose id is built with `coinid` on every path, that's
 /// output on every path that outputs it asserts a value that the amount is built from, whichever
-/// path the asserted value takes. An asserted amount that the puzzle knows without the solution
-/// ties what's built from a `#[curried]` value. A signature doesn't count: whoever signs can claim
-/// an amount that the coin doesn't hold.
+/// path the asserted value takes, or the very value that the amount is built from on every path
+/// of its own. An asserted amount that the puzzle knows without the solution ties what's built
+/// from a `#[curried]` value. A signature doesn't count: whoever signs can claim an amount that
+/// the coin doesn't hold.
 #[allow(clippy::too_many_arguments)]
 fn unchecked_recreates(
     db: &mut Database,

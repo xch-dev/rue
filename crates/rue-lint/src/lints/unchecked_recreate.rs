@@ -16,27 +16,32 @@
 //! signature on a wrong amount is still a wrong amount. Only an assertion makes the chain check
 //! it.
 //!
-//! A `CreateCoin` **recreates the coin** when its puzzle hash is
+//! A `CreateCoin` **recreates the coin** when, on some path, its puzzle hash is
 //!
-//! - **pinned**: a value from the solution that's pinned to the coin's own puzzle hash on every
-//!   path, by an `AssertMyPuzzleHash`, or as the puzzle hash of the `coinid` that an
-//!   `AssertMyCoinId` asserts (also when it's inside of what's hashed there, as an inner puzzle
-//!   hash is); or
+//! - **pinned**: a value from the solution that's pinned to the coin's own puzzle hash by an
+//!   `AssertMyPuzzleHash`, or as the puzzle hash of the `coinid` that an `AssertMyCoinId` asserts,
+//!   which can be output along with it. That's any that isn't in another branch of the same
+//!   `if`, and in a loop or a recursive function that one too, since another iteration can take
+//!   the other branch; or
 //! - **computed** from a `#[curried]` value: the puzzle's own hash, which it can only know by
 //!   being given it when the coin is created, with the state that the next coin has. A
-//!   `#[curried]` puzzle hash as it is, and what a `#[curried]` function returns, is a
-//!   destination instead.
+//!   `#[curried]` puzzle hash as it is, also when it's read back out of a struct or a list that
+//!   holds it, and what a `#[curried]` function returns, is a destination instead.
 //!
-//! It's reported when its amount is built from the solution and, on some path that outputs it,
-//! none of the values that it's built from is asserted to be the amount that the coin holds: by
-//! an `AssertMyAmount`, or by an `AssertMyCoinId` whose id is built with `coinid`, which holds the
-//! amount. An assertion of an amount with no solution data in it (`AssertMyAmount { amount: 1 }`,
-//! a curried balance) says what the coin holds without the solution, so it covers every
-//! recreation on its paths. An amount that the puzzle fixes isn't reported, and neither is one
-//! that comes out of a call that can't be seen into: a layer that wraps the coins of its inner
-//! puzzle has no say in their amounts. Conditions are recognized by opcode, and which path
-//! outputs what is the same must analysis as `malleable_condition`'s, so an assertion in one
-//! branch of an `if` doesn't cover a recreation in the other.
+//! It's reported when its amount is built from the solution and, on some path of the amount and
+//! some path that outputs it, nothing that it's built from is asserted to be the amount that the
+//! coin holds: by an `AssertMyAmount`, or by an `AssertMyCoinId` whose id is built with `coinid`,
+//! which holds the amount. An assertion asserts what its value holds on every path that the
+//! value takes, and the value itself: after `let my_amount = if first { launcher_amount } else {
+//! proof.amount }`, asserting `my_amount` ties `my_amount - withdrawal`, though neither of the
+//! two values is asserted on every path. An assertion of an amount with no solution data in it
+//! (`AssertMyAmount { amount: 1 }`, a curried balance) says what the coin holds without the
+//! solution, which ties a new amount that's built from a `#[curried]` value. An amount that the
+//! puzzle fixes isn't reported, and neither is one that comes out of a call that can't be seen
+//! into: a layer that wraps the coins of its inner puzzle has no say in their amounts.
+//! Conditions are recognized by opcode, and which path outputs what is the same must analysis as
+//! `malleable_condition`'s, so an assertion in one branch of an `if` doesn't cover a recreation
+//! in the other, and neither does one that a fold may drop.
 //!
 //! The analysis ([`rue_hir::solution_flows`]) shares one walk with `malleable_condition`,
 //! `passthrough_conditions` and `unbound_announcement`.
@@ -44,14 +49,17 @@
 //! Known limits (see the analysis's module docs for the full list): one value in common is
 //! enough, so an amount that's built from the asserted one and from others isn't judged further;
 //! a new amount that's only compared with the asserted one (`assert new_amount > my_amount`) is
-//! reported, since checks inside of the program aren't seen; a puzzle whose parameters aren't
-//! marked `#[curried]` is only recognized by a pinned puzzle hash; a coin that's created for
-//! another puzzle whose hash is computed from a `#[curried]` value is taken for a recreation; an
-//! amount that the puzzle fixes isn't reported, though the coin may hold more; an amount that an
-//! inner puzzle chooses isn't judged, even where the layer has rules about it; a `CreateCoin`
-//! that's built by a cast, passed through from the solution or returned by an inner puzzle isn't
-//! examined; a coin id that's hashed with `sha256` instead of `coinid` asserts nothing that's
-//! recognized; and that the coin itself is one that the puzzle made (its lineage) isn't checked.
+//! reported, since checks inside of the program aren't seen; the same expression that's written
+//! twice isn't known to be the same value, so a value that an `if` chooses has to be bound once
+//! to be asserted and continued; a puzzle whose parameters aren't marked `#[curried]` is only
+//! recognized by a pinned puzzle hash; a coin that's created for another puzzle whose hash is
+//! computed from a `#[curried]` value is taken for a recreation, and so is a destination that a
+//! recursive function picks out of a curried list; an amount that the puzzle fixes isn't
+//! reported, though the coin may hold more; an amount that an inner puzzle chooses isn't judged,
+//! even where the layer has rules about it; a `CreateCoin` that's built by a cast, passed
+//! through from the solution or returned by an inner puzzle isn't examined; a coin id that's
+//! hashed with `sha256` instead of `coinid` asserts nothing that's recognized; and that the coin
+//! itself is one that the puzzle made (its lineage) isn't checked.
 
 use std::collections::HashSet;
 

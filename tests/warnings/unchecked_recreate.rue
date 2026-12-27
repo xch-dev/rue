@@ -810,3 +810,426 @@ export fn folded_state(
         CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: state.balance },
     ]
 }
+
+// The cases below are the ones that the second review of the lint found.
+
+struct Nine {
+    a: Bytes32,
+    b: Bytes32,
+    c: Bytes32,
+    d: Bytes32,
+    e: Bytes32,
+    f: Bytes32,
+    g: Bytes32,
+    h: Bytes32,
+    i: Bytes32,
+}
+
+struct Tools {
+    fees: Fees,
+    limit: Int,
+}
+
+fn keep_one(amount: Int) -> Int {
+    amount - 1
+}
+
+fn chosen_amount(first: Bool, a: Int, b: Int) -> Int {
+    if first {
+        a
+    } else {
+        b
+    }
+}
+
+fn one_of_nine(index: Int, nine: Nine) -> Bytes32 {
+    if index == 1 {
+        nine.a
+    } else if index == 2 {
+        nine.b
+    } else if index == 3 {
+        nine.c
+    } else if index == 4 {
+        nine.d
+    } else if index == 5 {
+        nine.e
+    } else if index == 6 {
+        nine.f
+    } else if index == 7 {
+        nine.g
+    } else if index == 8 {
+        nine.h
+    } else {
+        nine.i
+    }
+}
+
+fn pin_or_coin(puzzle_hash: Bytes32, amounts: List<Int>) -> List<Condition> {
+    if amounts is nil {
+        return nil;
+    }
+    let condition: Condition = if amounts.first == 0 {
+        AssertMyPuzzleHash { puzzle_hash }
+    } else {
+        // Reported (pinned): see `pin_or_coin_by_recursion`.
+        CreateCoin { puzzle_hash, amount: amounts.first }
+    };
+    [condition, ...pin_or_coin(puzzle_hash, amounts.rest)]
+}
+
+fn nth(destinations: List<Bytes32>, index: Int) -> Bytes32 {
+    assert !(destinations is nil);
+    if index == 0 {
+        return destinations.first;
+    }
+    nth(destinations.rest, index - 1)
+}
+
+fn nth_hashed(items: List<Bytes32>, index: Int, other: List<Bytes32>) -> Bytes32 {
+    assert !(items is nil);
+    if index == 0 {
+        return sha256(items.first + items.first);
+    }
+    nth_hashed(
+        if index == 5 {
+            other
+        } else {
+            items.rest
+        },
+        index - 1,
+        nil,
+    )
+}
+
+fn always(amount: Int) -> fn(ignored: Int) -> Int {
+    fn(_ignored: Int) => amount
+}
+
+// Reported (pinned): the pin and the coin are in different branches, but the `if` runs once for
+// each item, so one spend outputs the pin for one item and the coin for another.
+export fn pin_or_coin_in_a_loop(
+    #[curried] owner: PublicKey,
+    my_puzzle_hash: Bytes32,
+    amounts: List<Int>,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash([my_puzzle_hash as Any, amounts]) },
+        ...for amount in amounts {
+            if amount == 0 {
+                AssertMyPuzzleHash { puzzle_hash: my_puzzle_hash }
+            } else {
+                CreateCoin { puzzle_hash: my_puzzle_hash, amount }
+            }
+        },
+    ]
+}
+
+// Reported (pinned), inside of `pin_or_coin`: the same with a function that calls itself.
+export fn pin_or_coin_by_recursion(
+    #[curried] owner: PublicKey,
+    my_puzzle_hash: Bytes32,
+    amounts: List<Int>,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash([my_puzzle_hash as Any, amounts]) },
+        ...pin_or_coin(my_puzzle_hash, amounts),
+    ]
+}
+
+// Reported (pinned): a pin after the loop is output whatever the loop does.
+export fn pin_after_a_loop(
+    #[curried] owner: PublicKey,
+    my_puzzle_hash: Bytes32,
+    amounts: List<Int>,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash([my_puzzle_hash as Any, amounts]) },
+        ...for amount in amounts { CreateCoin { puzzle_hash: my_puzzle_hash, amount } },
+        AssertMyPuzzleHash { puzzle_hash: my_puzzle_hash },
+    ]
+}
+
+// Not reported: the `if` runs once, with the loop inside of one branch, so the pin is never
+// output along with a coin.
+export fn loop_in_the_other_branch(
+    #[curried] owner: PublicKey,
+    puzzle_hash: Bytes32,
+    amounts: List<Int>,
+    pin: Bool,
+) -> List<Condition> {
+    if pin {
+        [AssertMyPuzzleHash { puzzle_hash }]
+    } else {
+        [
+            AggSigMe { public_key: owner, message: tree_hash([puzzle_hash as Any, amounts]) },
+            ...for amount in amounts { CreateCoin { puzzle_hash, amount } },
+        ]
+    }
+}
+
+// Reported (pinned): the puzzle hash is the pinned value on one of more paths than a value's
+// paths are kept apart for.
+export fn pinned_among_many(
+    #[curried] owner: PublicKey,
+    my_puzzle_hash: Bytes32,
+    my_amount: Int,
+    group: Int,
+    index: Int,
+    s0: Nine,
+    s1: Nine,
+    s2: Nine,
+    s3: Nine,
+    s4: Nine,
+    s5: Nine,
+    s6: Nine,
+    s7: Nine,
+) -> List<Condition> {
+    let puzzle_hash = if group == 1 {
+        one_of_nine(index, s0)
+    } else if group == 2 {
+        one_of_nine(index, s1)
+    } else if group == 3 {
+        one_of_nine(index, s2)
+    } else if group == 4 {
+        one_of_nine(index, s3)
+    } else if group == 5 {
+        one_of_nine(index, s4)
+    } else if group == 6 {
+        one_of_nine(index, s5)
+    } else if group == 7 {
+        one_of_nine(index, s6)
+    } else if group == 8 {
+        one_of_nine(index, s7)
+    } else {
+        my_puzzle_hash
+    };
+    [
+        AggSigMe {
+            public_key: owner,
+            message: tree_hash([my_amount as Any, group, index, s0, s1, s2, s3, s4, s5, s6, s7]),
+        },
+        AssertMyPuzzleHash { puzzle_hash: my_puzzle_hash },
+        CreateCoin { puzzle_hash, amount: my_amount },
+    ]
+}
+
+// Reported (computed): the amount is computed by a function of the puzzle's own on one path, and
+// by a curried function on the other.
+export fn own_or_curried_function(
+    #[curried] vault: Vault,
+    #[curried] inner: fn(amount: Int) -> Int,
+    my_amount: Int,
+    own: Bool,
+) -> List<Condition> {
+    let next: fn(amount: Int) -> Int = if own {
+        keep_one
+    } else {
+        inner
+    };
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([own as Any, my_amount]) },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: next(my_amount) },
+    ]
+}
+
+// Reported (computed): the function is held in a struct that's in another struct.
+export fn function_in_a_nested_struct(#[curried] vault: Vault, my_amount: Int) -> List<Condition> {
+    let tools = Tools { fees: Fees { fee: keep_one }, limit: 1 };
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([my_amount, tools.limit]) },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: tools.fees.fee(my_amount) },
+    ]
+}
+
+// Reported (computed): the function is in a tuple, and in a struct that's updated from another.
+export fn function_in_a_tuple(#[curried] vault: Vault, my_amount: Int) -> List<Condition> {
+    let pair: (fn(amount: Int) -> Int, Int) = (keep_one, 1);
+    let tools = Tools { fees: Fees { fee: pair.first }, limit: 1 };
+    let updated = Tools { ...tools, limit: 2 };
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash(my_amount) },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: updated.fees.fee(my_amount) },
+    ]
+}
+
+// Not reported: the amount that the coin holds is one of two values, and the one that's asserted
+// is the one that the new amount is computed from.
+export fn first_spend_or_later(
+    #[curried] vault: Vault,
+    launcher_amount: Int,
+    proof: CoinProof,
+    withdrawal: Int,
+    first: Bool,
+) -> List<Condition> {
+    let my_amount = if first {
+        launcher_amount
+    } else {
+        proof.amount
+    };
+    [
+        AggSigMe {
+            public_key: vault.owner,
+            message: tree_hash([launcher_amount as Any, proof, withdrawal]),
+        },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: my_amount - withdrawal },
+    ]
+}
+
+// Not reported: the same value from two calls of a helper with the same arguments.
+export fn chosen_by_a_helper(
+    #[curried] vault: Vault,
+    a: Int,
+    b: Int,
+    withdrawal: Int,
+    first: Bool,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([a, b, withdrawal]) },
+        AssertMyAmount { amount: chosen_amount(first, a, b) },
+        CreateCoin {
+            puzzle_hash: vault_puzzle_hash(vault),
+            amount: chosen_amount(first, a, b) - withdrawal,
+        },
+    ]
+}
+
+// Reported (computed): the helper is called with another flag, so the new amount can be the
+// value that isn't asserted.
+export fn chosen_by_another_flag(
+    #[curried] vault: Vault,
+    a: Int,
+    b: Int,
+    first: Bool,
+    other: Bool,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([a, b]) },
+        AssertMyAmount { amount: chosen_amount(first, a, b) },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: chosen_amount(other, a, b) },
+    ]
+}
+
+// Not reported: a curried puzzle hash in a list of payments is still a destination.
+export fn payments_to_the_treasury(
+    #[curried] owner: PublicKey,
+    #[curried] treasury: Bytes32,
+    amounts: List<Int>,
+) -> List<Condition> {
+    let payments = for amount in amounts { Payment { puzzle_hash: treasury, amount } };
+    [
+        AggSigMe { public_key: owner, message: tree_hash(amounts) },
+        ...for payment in payments {
+            CreateCoin { puzzle_hash: payment.puzzle_hash, amount: payment.amount }
+        },
+    ]
+}
+
+// Reported (computed): the payments are to the vault's own puzzle hash.
+export fn payments_to_the_vault(#[curried] vault: Vault, amounts: List<Int>) -> List<Condition> {
+    let payments = for amount in amounts {
+        Payment { puzzle_hash: vault_puzzle_hash(vault), amount }
+    };
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash(amounts) },
+        ...for payment in payments {
+            CreateCoin { puzzle_hash: payment.puzzle_hash, amount: payment.amount }
+        },
+    ]
+}
+
+// Reported (computed): the list that a recursive call goes on with is a curried one on one
+// path, and a deeper call hashes an item of it.
+export fn hashed_by_a_deeper_call(
+    #[curried] owner: PublicKey,
+    #[curried] keys: List<Bytes32>,
+    items: List<Bytes32>,
+    index: Int,
+    amount: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash([items as Any, index, amount]) },
+        CreateCoin { puzzle_hash: nth_hashed(items, index, keys), amount },
+    ]
+}
+
+// Reported (computed): each iteration drops the assertion of the one before and keeps its coin,
+// so only the last coin's amount is asserted.
+export fn fold_that_drops_the_assertion(
+    #[curried] vault: Vault,
+    amounts: List<Int>,
+) -> List<Condition> {
+    for amount in amounts fold conditions: List<Condition> = nil {
+        [
+            AssertMyAmount { amount },
+            CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount },
+            ...if conditions is nil {
+                nil
+            } else {
+                conditions.rest
+            },
+        ]
+    }
+}
+
+// Not reported: each iteration keeps what the ones before built.
+export fn fold_that_keeps_the_assertion(
+    #[curried] vault: Vault,
+    amounts: List<Int>,
+) -> List<Condition> {
+    for amount in amounts fold conditions: List<Condition> = nil {
+        [
+            AssertMyAmount { amount },
+            CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount },
+            ...conditions,
+        ]
+    }
+}
+
+// Reported (computed): the same lambda is returned by two calls. One captures the asserted
+// amount, the other a value that nothing checks.
+export fn lambda_of_two_calls(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    claimed: Int,
+    first: Bool,
+) -> List<Condition> {
+    let amount: fn(ignored: Int) -> Int = if first {
+        always(my_amount)
+    } else {
+        always(claimed)
+    };
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([my_amount, claimed]) },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: amount(0) },
+    ]
+}
+
+// Reported (computed), though the amount is tied (a documented limit): the asserted amount is
+// one that the puzzle knows, which ties what's built from a curried value. The new amount is
+// built from the same constant and a value from the solution, which looks the same as a claim
+// that has nothing to do with it. Naming the constant, binding it once (`let start = 1000;`) or
+// currying the amount is silent: then it's the same value in both places.
+export fn known_constant(#[curried] vault: Vault, withdrawal: Int) -> List<Condition> {
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash(withdrawal) },
+        AssertMyAmount { amount: 1000 },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: 1000 - withdrawal },
+    ]
+}
+
+// Reported (computed), though the puzzle hash is a destination (a documented limit): what a
+// recursive function's deeper calls return isn't seen, so it may be computed from the curried
+// list that they're passed. A `for` loop over the list is silent.
+export fn picked_by_recursion(
+    #[curried] owner: PublicKey,
+    #[curried] destinations: List<Bytes32>,
+    index: Int,
+    amount: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash([index, amount]) },
+        CreateCoin { puzzle_hash: nth(destinations, index), amount },
+    ]
+}
