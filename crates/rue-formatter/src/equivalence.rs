@@ -104,10 +104,10 @@ pub fn comment_signature(
                 normalized_relative_gap(stream, *span, gap_index, &omitted_commas),
             )
         });
-        let order = orders
-            .entry((unit.map(|(span, _)| span.start().index()), relative_gap))
-            .or_default();
         for comment in &gap.comments {
+            let order = orders
+                .entry((unit.map(|(span, _)| span.start().index()), relative_gap))
+                .or_default();
             signature.push(format!(
                 "{anchor}\0inner:{relative_gap}:{order}\0{:?}\0{}",
                 comment.kind, comment.text
