@@ -1455,15 +1455,30 @@ impl Cache {
 }
 
 /// The struct that declares the fields of a type that a field is used through: the struct itself
-/// for an instance of it, or for a union of instances of it (such as narrowed copies).
+/// for an instance of it, or for a union of instances of it (such as narrowed copies). The owner is
+/// the unresolved type if the type, or a part of the union, isn't known.
 fn field_owner(ctx: &mut Compiler, container: TypeId) -> Option<TypeId> {
     let semantic = rue_types::unwrap_semantic(ctx.types_mut(), container, true);
 
     match ctx.ty(semantic) {
         Type::Struct(ty) => Some(ty.semantic),
-        Type::Union(_) => rue_types::extract_structs(ctx.types_mut(), semantic)?
-            .first()
-            .map(|ty| ty.semantic),
+        Type::Union(ty) => {
+            let types = ty.types.clone();
+
+            for ty in types {
+                let ty = rue_types::unwrap_semantic(ctx.types_mut(), ty, true);
+
+                if matches!(ctx.ty(ty), Type::Unresolved) {
+                    return Some(ty);
+                }
+            }
+
+            rue_types::extract_structs(ctx.types_mut(), semantic)?
+                .first()
+                .map(|ty| ty.semantic)
+        }
+        // An alias of something unknown is just as unknown
+        Type::Unresolved => Some(semantic),
         _ => None,
     }
 }

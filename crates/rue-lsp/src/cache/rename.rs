@@ -4,23 +4,28 @@
 //! the cursor, like finding references. A rename is refused rather than guessed at: the name has to
 //! be declared in the project's files, the new name has to be a valid one, and it can't be a name
 //! that's already used where it would change what any name refers to.
+//!
+//! Code with errors can have names that the compile has no items for, since the compiler couldn't
+//! tell what they refer to. Those can't be renamed along with the rest, so a rename is refused if
+//! one of them could be about the same thing.
 
+use std::cell::LazyCell;
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 use indexmap::IndexMap;
-use rowan::{TextRange, TextSize};
+use rowan::{NodeOrToken, TextRange, TextSize};
 use rue_ast::{
-    AstEnumItem, AstFunctionItem, AstGenericParameters, AstNode, AstStructFieldBinding,
-    AstStructInitializerField,
+    AstEnumItem, AstFunctionItem, AstGenericParameters, AstImportPath, AstNode,
+    AstStructFieldBinding, AstStructInitializerField,
 };
 use rue_compiler::{File, FileTree};
 use rue_diagnostic::SourceKind;
 use rue_hir::{Declaration, Item, Namespace, Scope, ScopeId, Symbol, SymbolId};
 use rue_lexer::{Lexer, TokenKind, string_value};
 use rue_parser::{SyntaxKind, SyntaxToken};
-use rue_types::Type;
+use rue_types::{Type, TypeId};
 use tower_lsp_server::ls_types::TextEdit;
 
 use super::{Cache, Role, SyntaxItemKind, Target};
@@ -394,13 +399,163 @@ impl Cache {
             ));
         }
 
-        Ok(Some(Plan {
+        let plan = Plan {
             target,
             name: name.to_string(),
             span,
             sites,
             module,
-        }))
+        };
+
+        if let Some((file, offset)) = self.unresolved_use(&plan) {
+            return Err(format!(
+                "`{name}` can't be renamed until the errors around {} are fixed, since it might also be \
+                used there",
+                self.place(file, offset)
+            ));
+        }
+
+        Ok(Some(plan))
+    }
+
+    /// The first place with the name that the compiler didn't resolve, but that could be about
+    /// what's being renamed.
+    fn unresolved_use(&self, plan: &Plan<'_>) -> Option<(&File, TextSize)> {
+        let name = plan.name.as_str();
+
+        // Nothing but the module that a name is in can be named after its path, so a path that
+        // the compiler gave up on can only lead to something that's declared in a module
+        let in_module = plan.module.is_some()
+            || plan
+                .sites
+                .iter()
+                .filter(|site| site.role == Role::Declaration)
+                .filter_map(|site| site.token.parent())
+                .any(|parent| is_module_member(parent.kind()));
+
+        let namespaces = self.namespaces(plan.target);
+        let files = self.tree.all_files();
+
+        // A glob import that couldn't be resolved might have been what a name is found through,
+        // even in another file, whose names can be exported again
+        let globs =
+            LazyCell::new(|| in_module && files.iter().any(|file| self.has_unresolved_glob(file)));
+
+        files.iter().find_map(|&file| {
+            self.unresolved_uses(file, name)
+                .into_iter()
+                .find(|(token, possible)| {
+                    if let Target::Field(..) = plan.target {
+                        return possible.field;
+                    }
+
+                    let Some(lookup) = possible.name else {
+                        return false;
+                    };
+
+                    match lookup {
+                        Lookup::Scopes => {}
+                        Lookup::Path => return in_module,
+                        Lookup::Unknown => {
+                            return in_module
+                                || plan
+                                    .sites
+                                    .iter()
+                                    .any(|site| site.file.source.kind == file.source.kind);
+                        }
+                    }
+
+                    // Only the innermost declaration with the name can be what it refers to
+                    self.scopes_in(&file.source.kind, token.text_range().start().into())
+                        .0
+                        .into_iter()
+                        .map(|scope| self.ctx.scope(scope))
+                        .find(|scope| has_name(scope, &namespaces, name))
+                        .map_or_else(
+                            || *globs,
+                            |scope| self.has_target(scope, &namespaces, name, plan.target),
+                        )
+                })
+                .map(|(token, _)| (file, token.text_range().start()))
+        })
+    }
+
+    /// The places in a file that use a name, or could be meant to, without the compiler having
+    /// resolved what they refer to. There are none in code without errors.
+    fn unresolved_uses(&self, file: &File, name: &str) -> Vec<(SyntaxToken, PossibleUse)> {
+        let mut uses = possible_uses(file, name);
+
+        if uses.is_empty() {
+            return uses;
+        }
+
+        let mut names = HashSet::new();
+        let mut fields = HashSet::new();
+
+        for item in self.syntax_map.items() {
+            if item.source_kind != file.source.kind {
+                continue;
+            }
+
+            match self.classify(&item.kind) {
+                Some((Target::Field(owner, name), _)) => {
+                    if self.has_field(owner, name) {
+                        fields.insert(item.span);
+                    }
+                }
+                Some(_) => {
+                    names.insert(item.span);
+                }
+                None => {}
+            }
+        }
+
+        uses.retain_mut(|(token, possible)| {
+            let span = token.text_range();
+
+            if names.contains(&span) {
+                possible.name = None;
+            }
+
+            possible.field &= !fields.contains(&span);
+            possible.name.is_some() || possible.field
+        });
+
+        uses
+    }
+
+    /// Whether a type has a field, which it may not in code with errors, though the field is still
+    /// recorded.
+    fn has_field(&self, owner: TypeId, name: &str) -> bool {
+        match self.ctx.ty(owner) {
+            Type::Struct(ty) => ty.fields.contains(name),
+            Type::Unresolved => false,
+            // These are the fields of types that aren't declared
+            _ => matches!(name, "first" | "rest" | "length"),
+        }
+    }
+
+    /// Whether a file imports everything from a module that the compiler didn't resolve.
+    fn has_unresolved_glob(&self, file: &File) -> bool {
+        file.document
+            .syntax()
+            .descendants()
+            .filter_map(AstImportPath::cast)
+            .filter(|path| path.segments().any(|segment| segment.star().is_some()))
+            .filter_map(|path| {
+                // The path of `a::{*}` is in the braces, and only has the `*`
+                path.syntax()
+                    .ancestors()
+                    .filter_map(AstImportPath::cast)
+                    .find_map(|path| path.segments().filter_map(|segment| segment.name()).last())
+            })
+            .any(|module| {
+                !self.syntax_map.items().any(|item| {
+                    item.source_kind == file.source.kind
+                        && item.span == module.text_range()
+                        && self.classify(&item.kind).is_some()
+                })
+            })
     }
 
     /// Checks that renaming wouldn't declare a name twice, or change what a name refers to.
@@ -454,19 +609,10 @@ impl Cache {
 
         let namespaces = self.namespaces(plan.target);
 
-        let has_old = |scope: &Scope| {
-            namespaces.iter().any(|&namespace| {
-                scope
-                    .item(namespace, old_name)
-                    .is_some_and(|item| self.item_target(item) == plan.target)
-            })
-        };
+        let has_old = |scope: &Scope| self.has_target(scope, &namespaces, old_name, plan.target);
 
-        let has_new = |scope: &Scope, namespaces: &[Namespace]| {
-            namespaces
-                .iter()
-                .any(|&namespace| scope.item(namespace, new_name).is_some())
-        };
+        let has_new =
+            |scope: &Scope, namespaces: &[Namespace]| has_name(scope, namespaces, new_name);
 
         // The scopes that the name is declared in or imported into can't have the new name too
         let mut scopes = self
@@ -576,6 +722,33 @@ impl Cache {
             }
         }
 
+        // The same goes for one that the compiler didn't resolve, if it could find something. If
+        // it can't, giving a declaration the name it uses may well be how the error is fixed
+        for file in self.tree.all_files() {
+            for (token, possible) in self.unresolved_uses(file, new_name) {
+                if !matches!(possible.name, Some(Lookup::Scopes | Lookup::Unknown)) {
+                    continue;
+                }
+
+                let span = token.text_range();
+                let scopes = self.scopes_in(&file.source.kind, span.start().into()).0;
+
+                let renamed = scopes
+                    .iter()
+                    .position(|&scope| has_old(self.ctx.scope(scope)));
+
+                let found = scopes
+                    .iter()
+                    .position(|&scope| has_new(self.ctx.scope(scope), &namespaces));
+
+                if let (Some(renamed), Some(found)) = (renamed, found)
+                    && renamed <= found
+                {
+                    return Err(conflict(file, span));
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -604,6 +777,21 @@ impl Cache {
         }
     }
 
+    /// Whether a name in a scope is about the target.
+    fn has_target(
+        &self,
+        scope: &Scope,
+        namespaces: &[Namespace],
+        name: &str,
+        target: Target<'_>,
+    ) -> bool {
+        namespaces.iter().any(|&namespace| {
+            scope
+                .item(namespace, name)
+                .is_some_and(|item| self.item_target(item) == target)
+        })
+    }
+
     /// What a reference to an item in a scope is about.
     fn item_target(&self, item: Item) -> Target<'static> {
         match self.ctx.reference_target(Declaration::from(item)) {
@@ -625,6 +813,110 @@ fn name_token(file: &File, span: TextRange, name: &str) -> Option<SyntaxToken> {
         .token_at_offset(span.start())
         .right_biased()
         .filter(|token| token.text_range() == span)
+}
+
+/// Whether a scope has the name in one of the namespaces.
+fn has_name(scope: &Scope, namespaces: &[Namespace], name: &str) -> bool {
+    namespaces
+        .iter()
+        .any(|&namespace| scope.item(namespace, name).is_some())
+}
+
+/// What a name could be about, going by where it's written.
+struct PossibleUse {
+    /// How it's looked up, if it could be the name of a declaration.
+    name: Option<Lookup>,
+    /// Whether it could be the name of a field.
+    field: bool,
+}
+
+/// Where a name is looked up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lookup {
+    /// The scopes around it.
+    Scopes,
+    /// What the path before it leads to.
+    Path,
+    /// Any scope in the file, since the parser skipped it. It might be meant to be in another place
+    /// than it seems, such as in a function that an extra `}` ended early.
+    Unknown,
+}
+
+/// Each place in a file that uses a name, or that could be meant to, rather than declaring it.
+fn possible_uses(file: &File, name: &str) -> Vec<(SyntaxToken, PossibleUse)> {
+    if !file.source.text.contains(name) {
+        return Vec::new();
+    }
+
+    file.document
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(NodeOrToken::into_token)
+        .filter(|token| token.text() == name)
+        .filter_map(|token| {
+            let possible = possible_use(&token)?;
+            Some((token, possible))
+        })
+        .collect()
+}
+
+fn possible_use(token: &SyntaxToken) -> Option<PossibleUse> {
+    // It leaves a generic argument to be inferred, even if something is named `_`
+    if token.text() == "_" {
+        return None;
+    }
+
+    // The parser skipped it, so there's no telling what it's meant to be
+    if token.kind() == SyntaxKind::Error {
+        return Some(PossibleUse {
+            name: Some(Lookup::Unknown),
+            field: true,
+        });
+    }
+
+    let lookup = if is_unqualified(token) {
+        Lookup::Scopes
+    } else {
+        Lookup::Path
+    };
+
+    let parent = token.parent()?;
+
+    match parent.kind() {
+        SyntaxKind::PathSegment | SyntaxKind::ImportPathSegment => Some(PossibleUse {
+            name: Some(lookup),
+            field: false,
+        }),
+        SyntaxKind::StructInitializerField => Some(PossibleUse {
+            name: shorthand_field(token).then_some(lookup),
+            field: true,
+        }),
+        // The name after `...` is a binding
+        SyntaxKind::StructFieldBinding
+            if AstStructFieldBinding::cast(parent)?.spread().is_some() =>
+        {
+            None
+        }
+        SyntaxKind::StructFieldBinding | SyntaxKind::FieldAccessExpr => Some(PossibleUse {
+            name: None,
+            field: true,
+        }),
+        _ => None,
+    }
+}
+
+/// Whether the syntax declares something that a path can lead to.
+fn is_module_member(kind: SyntaxKind) -> bool {
+    matches!(
+        kind,
+        SyntaxKind::ModuleItem
+            | SyntaxKind::FunctionItem
+            | SyntaxKind::ConstantItem
+            | SyntaxKind::TypeAliasItem
+            | SyntaxKind::StructItem
+            | SyntaxKind::EnumItem
+            | SyntaxKind::EnumVariant
+    )
 }
 
 /// Checks that a name can be given to a declaration.

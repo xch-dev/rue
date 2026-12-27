@@ -2791,3 +2791,418 @@ fn test_rename_in_unfinished_struct_update() {
         "#]],
     );
 }
+
+#[test]
+fn test_rename_refused_by_unresolved_uses() {
+    let refused = |source: &str, place: &str| {
+        let name = source.split_once("$0").unwrap().1;
+        let name = &name[..name.find(|c: char| !c.is_alphanumeric()).unwrap()];
+
+        let project = project(&[("main.rue", source)]);
+        let diagnostics = project.diagnostics();
+        assert!(diagnostics.contains(" Error"), "{diagnostics}");
+
+        let error = format!(
+            "error: `{name}` can't be renamed until the errors around main.rue:{place} are fixed, \
+            since it might also be used there\n"
+        );
+
+        assert_eq!(project.prepare_rename(), error, "{source}");
+        assert_eq!(project.rename("other"), error, "{source}");
+    };
+
+    // The arguments of a call to something unknown aren't compiled. Leaving `amount` behind here
+    // would make it refer to the parameter
+    refused(
+        "fn main(amount: Int, fee: Int) -> Int {\n    let $0amount = amount - fee;\n    assert check(amount);\n    amount\n}\n",
+        "3:18",
+    );
+
+    // Extra arguments, and the fields of an unknown struct
+    refused(
+        "fn one(a: Int) -> Int { a }\nfn main($0value: Int) -> Int {\n    one(value, value)\n}\n",
+        "3:16",
+    );
+    refused(
+        "fn main($0value: Int) -> Int {\n    let a = Nope { a: value };\n    value\n}\n",
+        "2:23",
+    );
+    refused(
+        "fn main($0value: Int) -> Int {\n    let a = Nope { value };\n    value\n}\n",
+        "2:20",
+    );
+
+    // Types and functions, with or without a path before them
+    refused(
+        "struct $0Point { x: Int }\nfn main(point: Point) -> Int {\n    let a: Nope<Point> = 1;\n    point.x\n}\n",
+        "3:17",
+    );
+    refused(
+        "fn $0greet() -> Int { 1 }\nfn main() -> Int { nope::greet() + greet() }\n",
+        "2:26",
+    );
+    refused(
+        "import nope::greet;\nfn $0greet() -> Int { 1 }\nfn main() -> Int { greet() }\n",
+        "1:14",
+    );
+
+    // Everything else that a path can lead to
+    refused(
+        "struct $0Point { x: Int }\nfn main(point: Point) -> Int {\n    let a: nope::Point = 1;\n    point.x\n}\n",
+        "3:18",
+    );
+    refused(
+        "type $0Amount = Int;\nfn main(amount: Amount) -> Int {\n    let a: nope::Amount = 1;\n    amount\n}\n",
+        "3:18",
+    );
+    refused(
+        "const $0LIMIT: Int = 1;\nfn main() -> Int { nope::LIMIT + LIMIT }\n",
+        "2:26",
+    );
+    refused(
+        "mod $0inner { export fn one() -> Int { 1 } }\nfn main() -> Int { nope::inner::one() + inner::one() }\n",
+        "2:26",
+    );
+    refused(
+        "enum $0Color { Red, Blue }\nfn main(color: Color) -> Bool { nope::Color::Red == color }\n",
+        "2:39",
+    );
+    refused(
+        "enum Color { $0Red, Blue }\nfn main(color: Color) -> Bool { nope::Color::Red == color }\n",
+        "2:46",
+    );
+
+    // Fields of something unknown
+    refused(
+        "struct Point { $0x: Int }\nfn main(point: Point) -> Int {\n    let a = Nope { x: 1 };\n    point.x\n}\n",
+        "3:20",
+    );
+    refused(
+        "struct Point { $0x: Int }\nfn main(point: Point, x: Int) -> Int {\n    let a = Nope { x };\n    point.x\n}\n",
+        "3:20",
+    );
+    refused(
+        "struct Point { $0x: Int }\nfn main(point: Point) -> Int { nope.x + point.x }\n",
+        "2:37",
+    );
+    refused(
+        "struct Point { $0x: Int }\nfn main(point: Point) -> Int { let { x } = nope; point.x }\n",
+        "2:38",
+    );
+
+    // Fields that are recorded for a type that doesn't have them, or that isn't known through an
+    // alias or a union
+    refused(
+        "type Q = Nope;\nstruct P { $0x: Int }\nfn main(p: P, q: Q) -> Int { q.x + p.x }\n",
+        "3:32",
+    );
+    refused(
+        "struct P { $0x: Int }\nstruct R { y: Int, k: Int }\nfn main(v: P | R) -> Int {\n    match v {\n        Nope { x } => x,\n        _ => 1,\n    }\n}\n",
+        "5:16",
+    );
+    refused(
+        "struct P { $0x: Int }\nstruct R { y: Int, k: Int }\nfn main(e: R) -> Int {\n    match e {\n        P { x } => x,\n    }\n}\n",
+        "5:13",
+    );
+    refused(
+        "struct P { $0x: Int }\nfn main(p: P, q: Nope | P) -> Int {\n    let { x } = q;\n    x + p.x\n}\n",
+        "3:11",
+    );
+    refused(
+        "struct P { $0x: Int }\nstruct R { y: Int }\nfn main(p: P) -> Int {\n    let r = R { x: 1 };\n    p.x\n}\n",
+        "4:17",
+    );
+
+    // Names that the parser skipped
+    refused(
+        "fn main($0value: Int) -> Int {\n    value\n    value value\n}\n",
+        "3:11",
+    );
+    refused(
+        "struct Point { $0x: Int }\nfn main(point: Point) -> Int { point.x x }\n",
+        "2:40",
+    );
+
+    // The extra `}` ends the function before the rest of it, which is skipped
+    refused(
+        "fn main(amount: Int, fee: Int) -> Int {\n    let $0amount = amount - fee; }\n    assert amount > 0;\n    amount\n}\n",
+        "3:12",
+    );
+    refused(
+        "const fee: Int = 1;\nfn main(a: Int) -> Int {\n    let $0fee = a; }\n    assert fee > 0;\n    fee\n}\n",
+        "4:12",
+    );
+
+    // The names of the fields that types have without declaring them
+    refused(
+        "struct P { $0first: Int }\nfn main(p: P, q: Nope | P) -> Int {\n    q.first + p.first\n}\n",
+        "3:7",
+    );
+}
+
+#[test]
+fn test_rename_refused_by_unresolved_uses_in_another_file() {
+    let files = [
+        (
+            "main.rue",
+            "import utils::greet;\n\nfn main() -> Int {\n    gre$0et()\n}\n",
+        ),
+        (
+            "utils.rue",
+            "export fn greet() -> Int {\n    1\n}\n\nfn other() -> Int {\n    nope(greet())\n}\n",
+        ),
+    ];
+
+    check_with_errors(
+        &files,
+        "hello",
+        expect![[r#"
+            error: `greet` can't be renamed until the errors around utils.rue:6:10 are fixed, since it might also be used there
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_refused_by_unresolved_glob_import() {
+    let files = |import, again| {
+        [
+            (
+                "main.rue",
+                format!("{import}\nfn main() -> Int {{\n    greet()\n}}\n"),
+            ),
+            (
+                "utils.rue",
+                "export fn gre$0et() -> Int {\n    1\n}\n".to_string(),
+            ),
+            (
+                "empty.rue",
+                "export fn other() -> Int {\n    1\n}\n".to_string(),
+            ),
+            ("again.rue", format!("export {again}::*;\n")),
+        ]
+    };
+    let rename = |import, again| {
+        let files = files(import, again);
+        let files = files
+            .iter()
+            .map(|(name, text)| (*name, text.as_str()))
+            .collect::<Vec<_>>();
+        let project = project(&files);
+        let diagnostics = project.diagnostics();
+        assert!(diagnostics.contains(" Error"), "{diagnostics}");
+        project.rename("hello")
+    };
+
+    // The name is meant to be found through the import, which can't be resolved
+    expect![[r#"
+        error: `greet` can't be renamed until the errors around main.rue:3:5 are fixed, since it might also be used there
+    "#]].assert_eq(&rename("import util::*;", "empty"));
+
+    expect![[r#"
+        error: `greet` can't be renamed until the errors around main.rue:3:5 are fixed, since it might also be used there
+    "#]].assert_eq(&rename("import util::{*};", "empty"));
+
+    // The import can be in another file, whose names are found through one that's resolved
+    expect![[r#"
+        error: `greet` can't be renamed until the errors around main.rue:3:5 are fixed, since it might also be used there
+    "#]].assert_eq(&rename("import again::*;", "missing"));
+
+    // It isn't when every import is resolved
+    expect![[r#"
+        utils.rue:
+        export fn hello() -> Int {
+            1
+        }
+    "#]]
+    .assert_eq(&rename("import empty::{*};", "empty"));
+}
+
+#[test]
+fn test_rename_field_named_like_a_spread_binding() {
+    // The `rest` after `...` is a binding, which isn't about the field
+    check(
+        &[(
+            "main.rue",
+            "struct Pair { $0rest: Int, y: Int }\n\nfn main(pair: Pair) -> Int {\n    let { y, ...rest } = pair;\n    y + rest.rest\n}\n",
+        )],
+        "other",
+        expect![[r#"
+            main.rue:
+            struct Pair { other: Int, y: Int }
+
+            fn main(pair: Pair) -> Int {
+                let { y, ...rest } = pair;
+                y + rest.other
+            }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_refused_by_unresolved_uses_of_a_file() {
+    check_with_errors(
+        &[
+            (
+                "main.rue",
+                "fn main() -> Int {\n    uti$0ls::greet() + nope::utils::greet()\n}\n",
+            ),
+            ("utils.rue", "export fn greet() -> Int {\n    1\n}\n"),
+        ],
+        "helpers",
+        expect![[r#"
+            error: `utils` can't be renamed until the errors around main.rue:2:28 are fixed, since it might also be used there
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_with_unrelated_unresolved_uses() {
+    let renamed = |source: &str, expected: &str| {
+        let project = project(&[("main.rue", source)]);
+        let diagnostics = project.diagnostics();
+        assert!(diagnostics.contains(" Error"), "{diagnostics}");
+        assert_eq!(project.rename("other"), format!("main.rue:\n{expected}"));
+    };
+
+    // What isn't resolved can only refer to the inner `amount`
+    renamed(
+        "fn main($0amount: Int, fee: Int) -> Int {\n    let amount = amount - fee;\n    check(amount)\n}\n",
+        "fn main(other: Int, fee: Int) -> Int {\n    let amount = other - fee;\n    check(amount)\n}\n",
+    );
+
+    // Neither a parameter of another function nor a path is about this one
+    renamed(
+        "fn first($0value: Int) -> Int { value }\nfn main(value: Int) -> Int { nope(value) + nope::value }\n",
+        "fn first(other: Int) -> Int { other }\nfn main(value: Int) -> Int { nope(value) + nope::value }\n",
+    );
+
+    // A field and a binding with the same name aren't the same thing
+    renamed(
+        "fn main($0value: Int) -> Int { nope.value + Nope { value: 1 } + value }\n",
+        "fn main(other: Int) -> Int { nope.value + Nope { value: 1 } + other }\n",
+    );
+    renamed(
+        "struct Point { $0x: Int }\nfn main(x: Int, p: Point) -> Int { nope(x) + p.x }\n",
+        "struct Point { other: Int }\nfn main(x: Int, p: Point) -> Int { nope(x) + p.other }\n",
+    );
+
+    // Only what's declared in a module can be found through an import
+    renamed(
+        "import nope::*;\nfn main($0x: Int) -> Int { x + g() }\nfn g() -> Int { x }\n",
+        "import nope::*;\nfn main(other: Int) -> Int { other + g() }\nfn g() -> Int { x }\n",
+    );
+
+    // Nothing has the name that `other` uses, so it might be how the error is fixed
+    renamed(
+        "fn main($0value: Int) -> Int { nope(other) + value }\n",
+        "fn main(other: Int) -> Int { nope(other) + other }\n",
+    );
+
+    // The `other` that isn't resolved is found before what's renamed, or isn't looked up in the
+    // same place
+    renamed(
+        "fn main($0value: Int) -> Int {\n    let x = value;\n    if x > 1 {\n        let other = 1;\n        nope(other)\n    } else {\n        x\n    }\n}\n",
+        "fn main(other: Int) -> Int {\n    let x = other;\n    if x > 1 {\n        let other = 1;\n        nope(other)\n    } else {\n        x\n    }\n}\n",
+    );
+    renamed(
+        "fn other() -> Int { 1 }\nfn main($0value: Int) -> Int { nope::other() + value }\n",
+        "fn other() -> Int { 1 }\nfn main(other: Int) -> Int { nope::other() + other }\n",
+    );
+}
+
+#[test]
+fn test_rename_with_skipped_names_in_another_file() {
+    // The parser skips the second `value`, which can't be about a parameter in another file
+    check_with_errors(
+        &[
+            (
+                "main.rue",
+                "import utils::one;\n\nfn main($0value: Int) -> Int {\n    one(value)\n}\n",
+            ),
+            (
+                "utils.rue",
+                "export fn one(value: Int) -> Int {\n    value value\n}\n",
+            ),
+        ],
+        "other",
+        expect![[r#"
+            main.rue:
+            import utils::one;
+
+            fn main(other: Int) -> Int {
+                one(other)
+            }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_field_named_like_a_builtin_one() {
+    check(
+        &[(
+            "main.rue",
+            "struct P { $0length: Int }\n\nfn main(p: P, b: Bytes) -> Int {\n    b.length + p.length\n}\n",
+        )],
+        "size",
+        expect![[r#"
+            main.rue:
+            struct P { size: Int }
+
+            fn main(p: P, b: Bytes) -> Int {
+                b.length + p.size
+            }
+        "#]],
+    );
+    check(
+        &[(
+            "main.rue",
+            "struct P { $0first: Int }\n\nfn main(p: P, b: (Int, Int)) -> Int {\n    b.first + p.first\n}\n",
+        )],
+        "start",
+        expect![[r#"
+            main.rue:
+            struct P { start: Int }
+
+            fn main(p: P, b: (Int, Int)) -> Int {
+                b.first + p.start
+            }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_generic_parameter_named_like_a_placeholder() {
+    check(
+        &[(
+            "main.rue",
+            "struct Wrap<T> { value: T }\n\nfn main(value: Int) -> Int {\n    wrap(value).value\n}\n\nfn wrap<$0_>(value: _) -> Wrap<_> {\n    Wrap::<_> { value }\n}\n",
+        )],
+        "T",
+        expect![[r#"
+            main.rue:
+            struct Wrap<T> { value: T }
+
+            fn main(value: Int) -> Int {
+                wrap(value).value
+            }
+
+            fn wrap<T>(value: T) -> Wrap<T> {
+                Wrap::<T> { value }
+            }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_that_would_be_found_by_an_unresolved_use() {
+    check_with_errors(
+        &[(
+            "main.rue",
+            "fn main(fee: Int) -> Int {\n    let am$0ount = fee;\n    nope(fee) + amount\n}\n",
+        )],
+        "fee",
+        expect![[r#"
+            error: Renaming `amount` to `fee` would change what `fee` refers to at main.rue:3:10
+        "#]],
+    );
+}
