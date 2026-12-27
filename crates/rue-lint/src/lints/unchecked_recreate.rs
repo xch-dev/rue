@@ -23,7 +23,9 @@
 //!   which can be output along with it. That's any that isn't in another branch of the same
 //!   `if`, and in a loop or a recursive function that one too, since another iteration can take
 //!   the other branch, also when the function calls itself through a callee that an `if` chooses
-//!   or that's stored in a struct; or
+//!   or that's stored in a struct, or through a function that it gives to another one. A pin
+//!   counts wherever it may be output, such as in a field of a struct that a helper reads from;
+//!   or
 //! - **computed** from a `#[curried]` value: the puzzle's own hash, which it can only know by
 //!   being given it when the coin is created, with the state that the next coin has. A
 //!   `#[curried]` puzzle hash as it is, also when it's read back out of a struct or a list that
@@ -37,7 +39,10 @@
 //! proof.amount }`, asserting `my_amount` ties `my_amount - withdrawal`, though neither of the
 //! two values is asserted on every path. That's only so for a value that the puzzle is told, by
 //! the solution or by what's curried: a constant is the same wherever it's written, so asserting
-//! `ONE` says nothing about `claimed + ONE`. An assertion of an amount with no solution data in it
+//! `ONE` says nothing about `claimed + ONE`. What a function that calls itself returns is one of
+//! what it's given, so asserting `largest(more, claim)` asserts neither `claim` nor anything in
+//! `more`: it only ties what's built from that very value, bound once. An assertion of an amount
+//! with no solution data in it
 //! (`AssertMyAmount { amount: 1 }`, a curried balance) says what the coin holds without the
 //! solution, which ties a new amount that's built from a `#[curried]` value. An amount that the
 //! puzzle fixes isn't reported, and neither is one that comes out of a call that can't be seen
@@ -46,7 +51,10 @@
 //! `malleable_condition`'s, so an assertion in one branch of an `if` doesn't cover a recreation
 //! in the other, and neither does one that a fold, or a function that calls itself, may drop: an
 //! iteration that outputs only a part of what the one before built, and asserts something that
-//! its own item picks, leaves the earlier coins with nothing that's asserted.
+//! its own item picks, leaves the earlier coins with nothing that's asserted. A function calls
+//! itself by name, through a callee that the analysis doesn't follow, or through a function that
+//! it gives to a callee from outside of the puzzle; if it returns a struct, each field has to
+//! keep its own part of what the call inside returned.
 //!
 //! The analysis ([`rue_hir::solution_flows`]) shares one walk with `malleable_condition`,
 //! `passthrough_conditions` and `unbound_announcement`.
@@ -57,7 +65,9 @@
 //! reported, since checks inside of the program aren't seen; the same expression that's written
 //! twice isn't known to be the same value, so a value that an `if` chooses has to be bound once
 //! to be asserted and continued; an asserted constant doesn't tie a new amount that's built from
-//! the same constant and a value from the solution (`1000 - withdrawal`), named or not; a puzzle
+//! the same constant and a value from the solution (`1000 - withdrawal`), named or not; an
+//! asserted amount that a recursion computes with the sum so far as an argument has to be bound
+//! once, like anything that a recursive call returns; a puzzle
 //! whose parameters aren't marked `#[curried]` is only
 //! recognized by a pinned puzzle hash; a coin that's created for another puzzle whose hash is
 //! computed from a `#[curried]` value is taken for a recreation, and so is a destination that a

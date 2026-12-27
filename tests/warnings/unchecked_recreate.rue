@@ -1615,3 +1615,306 @@ export fn field_through_calls(#[curried] vault: Vault, amount: Int) -> List<Cond
     let next = step_again(vault, amount);
     [AggSigMe { public_key: vault.owner, message: tree_hash(amount) }, next.condition]
 }
+
+// The fourth review's cases.
+
+fn step_for_helper(vault: Vault, amount: Int) -> Step {
+    Step { note: 0, condition: CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount } }
+}
+
+fn condition_of(step: Step) -> Condition {
+    step.condition
+}
+
+// Reported (computed), in `step_for_helper`: a helper reads the condition out of the struct that
+// it's given, which isn't followed into the call that built it. It's examined all the same.
+export fn helper_reads_field(#[curried] vault: Vault, amount: Int) -> List<Condition> {
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash(amount) },
+        condition_of(step_for_helper(vault, amount)),
+    ]
+}
+
+fn step_tied(vault: Vault, amount: Int) -> Step {
+    Step { note: 0, condition: CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount } }
+}
+
+// Not reported: the same with the amount asserted next to the helper's call.
+export fn helper_reads_field_tied(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    withdrawal: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash(withdrawal) },
+        AssertMyAmount { amount: my_amount },
+        condition_of(step_tied(vault, my_amount - withdrawal)),
+    ]
+}
+
+fn largest(claims: List<Int>, so_far: Int) -> Int {
+    if claims is nil {
+        return so_far;
+    }
+    largest(
+        claims.rest,
+        if claims.first > so_far {
+            claims.first
+        } else {
+            so_far
+        },
+    )
+}
+
+// Reported (computed): what's asserted is whichever claim the recursion picks, which doesn't have
+// to be the one that the new amount is built from.
+export fn recursion_picks(
+    #[curried] vault: Vault,
+    claim: Int,
+    more: List<Int>,
+    withdrawal: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([claim, more, withdrawal]) },
+        AssertMyAmount { amount: largest(more, claim) },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: claim - withdrawal },
+    ]
+}
+
+// Not reported: the picked value is bound once, and the new amount is built from it.
+export fn recursion_picks_bound(
+    #[curried] vault: Vault,
+    claim: Int,
+    more: List<Int>,
+    withdrawal: Int,
+) -> List<Condition> {
+    let my_amount = largest(more, claim);
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([claim, more, withdrawal]) },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: my_amount - withdrawal },
+    ]
+}
+
+// Not reported: what's added to a sum that a recursion computes is still asserted.
+export fn change_and_total(
+    #[curried] vault: Vault,
+    change: Int,
+    payments: List<Payment>,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([change, payments]) },
+        AssertMyAmount { amount: change + total(payments) },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: change },
+    ]
+}
+
+type Below = fn(amounts: List<Int>, vault: Vault) -> List<Condition>;
+
+struct Calls {
+    below: Below,
+    count: Int,
+}
+
+fn drops_stored(amounts: List<Int>, vault: Vault) -> List<Condition> {
+    if amounts is nil {
+        return nil;
+    }
+    let calls = Calls { below: drops_stored, count: 1 };
+    let below = calls.below(amounts.rest, vault);
+    [
+        AssertMyAmount { amount: amounts.first },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: amounts.first },
+        ...if below is nil {
+            nil
+        } else {
+            below.rest
+        },
+    ]
+}
+
+// Reported (computed), in `drops_stored`: the function calls itself through a struct's field and
+// drops the assertion of the call inside, like `recursion_drops` does by name.
+export fn stored_recursion_drops(#[curried] vault: Vault, amounts: List<Int>) -> List<Condition> {
+    drops_stored(amounts, vault)
+}
+
+fn keeps_stored(amounts: List<Int>, vault: Vault) -> List<Condition> {
+    if amounts is nil {
+        return nil;
+    }
+    let calls = Calls { below: keeps_stored, count: 1 };
+    [
+        AssertMyAmount { amount: amounts.first },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: amounts.first },
+        ...calls.below(amounts.rest, vault),
+    ]
+}
+
+// Not reported: every call outputs all of what the call inside of it returned.
+export fn stored_recursion_keeps(#[curried] vault: Vault, amounts: List<Int>) -> List<Condition> {
+    keeps_stored(amounts, vault)
+}
+
+type Hasher = fn(vault: Vault) -> Bytes32;
+
+// Reported (computed): the function that computes the puzzle hash is reached by a long path of
+// bindings and by a short one. The long one runs out of steps, the short one doesn't.
+export fn long_and_short_path(
+    #[curried] vault: Vault,
+    amount: Int,
+    choice: Int,
+) -> List<Condition> {
+    let hasher: Hasher = fn(vault: Vault) => vault_puzzle_hash(vault);
+    let base = if choice > 9 {
+        hasher
+    } else {
+        hasher
+    };
+    let b0 = base;
+    let b1 = b0;
+    let b2 = b1;
+    let b3 = b2;
+    let b4 = b3;
+    let b5 = b4;
+    let b6 = b5;
+    let b7 = b6;
+    let b8 = b7;
+    let b9 = b8;
+    let b10 = b9;
+    let b11 = b10;
+    let b12 = b11;
+    let b13 = b12;
+    let b14 = b13;
+    let b15 = b14;
+    let b16 = b15;
+    let b17 = b16;
+    let b18 = b17;
+    let b19 = b18;
+    let b20 = b19;
+    let b21 = b20;
+    let b22 = b21;
+    let b23 = b22;
+    let b24 = b23;
+    let b25 = b24;
+    let chosen = if choice > 0 {
+        b25
+    } else {
+        base
+    };
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash(amount) },
+        CreateCoin { puzzle_hash: chosen(vault), amount },
+    ]
+}
+
+// Reported (pinned): the pin is a field of a struct that an `if` chooses, so the walk doesn't
+// know which field is read. It may be output, so it counts.
+export fn pin_in_chosen_struct(
+    #[curried] owner: PublicKey,
+    my_puzzle_hash: Bytes32,
+    amount: Int,
+    first: Bool,
+) -> List<Condition> {
+    let step = if first {
+        Step { note: 0, condition: AssertMyPuzzleHash { puzzle_hash: my_puzzle_hash } }
+    } else {
+        Step { note: 1, condition: AssertMyPuzzleHash { puzzle_hash: my_puzzle_hash } }
+    };
+    [
+        AggSigMe { public_key: owner, message: tree_hash(amount) },
+        step.condition,
+        CreateCoin { puzzle_hash: my_puzzle_hash, amount },
+    ]
+}
+
+type Rest = fn(amounts: List<Int>) -> List<Condition>;
+type Apply = fn(rest: Rest, amounts: List<Int>) -> List<Condition>;
+
+fn pin_or_coin_given(apply: Apply, amounts: List<Int>, puzzle_hash: Bytes32) -> List<Condition> {
+    if amounts is nil {
+        return nil;
+    }
+    let rest: Rest = fn(others) => pin_or_coin_given(apply, others, puzzle_hash);
+    if amounts.first == 0 {
+        [AssertMyPuzzleHash { puzzle_hash }, ...apply(rest, amounts.rest)]
+    } else {
+        [CreateCoin { puzzle_hash, amount: amounts.first }, ...apply(rest, amounts.rest)]
+    }
+}
+
+// Reported (pinned), in `pin_or_coin_given`: the function gives a curried function a lambda that
+// calls it again, so one call can output the pin and another the coin.
+export fn function_given_away(
+    #[curried] apply: Apply,
+    my_puzzle_hash: Bytes32,
+    amounts: List<Int>,
+) -> List<Condition> {
+    pin_or_coin_given(apply, amounts, my_puzzle_hash)
+}
+
+struct Apart {
+    coins: List<Condition>,
+    asserts: List<Condition>,
+}
+
+fn coins_kept(amounts: List<Int>, vault: Vault) -> Apart {
+    assert !(amounts is nil);
+    let asserts: List<Condition> = [AssertMyAmount { amount: amounts.first }];
+    let coin: Condition = CreateCoin {
+        puzzle_hash: vault_puzzle_hash(vault),
+        amount: amounts.first,
+    };
+    if amounts.rest is nil {
+        return Apart { coins: [coin], asserts };
+    }
+    let below = coins_kept(amounts.rest, vault);
+    Apart { coins: [coin, ...below.coins], asserts }
+}
+
+// Reported (computed), in `coins_kept`: each call keeps the coins of the calls inside of it in
+// one field and puts only its own assertion in the other.
+export fn fields_output_apart(#[curried] vault: Vault, amounts: List<Int>) -> List<Condition> {
+    let apart = coins_kept(amounts, vault);
+    [...apart.asserts, ...apart.coins]
+}
+
+fn both_kept(amounts: List<Int>, vault: Vault) -> Apart {
+    assert !(amounts is nil);
+    let mine: Condition = AssertMyAmount { amount: amounts.first };
+    let coin: Condition = CreateCoin {
+        puzzle_hash: vault_puzzle_hash(vault),
+        amount: amounts.first,
+    };
+    if amounts.rest is nil {
+        return Apart { coins: [coin], asserts: [mine] };
+    }
+    let below = both_kept(amounts.rest, vault);
+    Apart { coins: [coin, ...below.coins], asserts: [mine, ...below.asserts] }
+}
+
+// Not reported: both fields keep what the call inside returned.
+export fn fields_both_kept(#[curried] vault: Vault, amounts: List<Int>) -> List<Condition> {
+    let apart = both_kept(amounts, vault);
+    [...apart.asserts, ...apart.coins]
+}
+
+fn coin_moves(amounts: List<Int>, vault: Vault) -> Apart {
+    if amounts is nil {
+        return Apart { coins: nil, asserts: nil };
+    }
+    let below = coin_moves(amounts.rest, vault);
+    Apart {
+        coins: below.asserts,
+        asserts: [CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: amounts.first }],
+    }
+}
+
+// Reported (computed), in `coin_moves`: the coin is written in the field that isn't output, and
+// the call around it moves it to the one that is.
+export fn coin_moves_between_fields(
+    #[curried] vault: Vault,
+    amounts: List<Int>,
+) -> List<Condition> {
+    coin_moves(amounts, vault).coins
+}

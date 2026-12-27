@@ -265,11 +265,34 @@
 //! ending up in the value (`Walker::identity_reads`). A function that calls itself is judged the
 //! same way, since each call can output only a part of what the call inside of it returned
 //! (`Walker::exit_loop`), and what's asserted in an argument of a recursive call ties nothing.
+//! That goes for the entrypoint too, and for a function that calls itself through a call that the
+//! output walk doesn't follow: a callee that an `if` chooses or that's read out of a struct
+//! (`Walker::mark_reentered`), or a callee from outside of the puzzle that's given a function
+//! which runs the body again, such as a lambda that calls the function it's written in. What such
+//! a call returns can be what the body returns, so it's a read of the body's own result. Where
+//! only one field of what such a function returns is walked (`out.asserts`), a return path whose
+//! other fields output something of what the call inside returned has to keep the walked field's
+//! part of it too (`Walker::read_other_fields`): `Out { coins: [coin, ...r.coins], asserts }`
+//! keeps every call's coins and only the outermost call's assertions. And where the function
+//! reads another field of what the call inside returned than the one that's walked, or reads it
+//! in a way that doesn't say which, its whole body is walked for what it uses, since a condition
+//! can move from one field to the other (`Two { a: r.b, b: [coin] }`).
 //!
 //! An assertion of a part of a value whose parts aren't told apart, such as what's read from a
 //! struct after it's cast to another layout, asserts none of the solution data that it holds,
-//! which names the whole value there (`Value::inexact`). It only ties what's built from that very
-//! value.
+//! which names the whole value there (`Value::inexact`). Neither does one of what a recursive
+//! call returns where it's cut: the call is given all of its arguments' solution data, but the
+//! calls inside of it can return any one of them, so `AssertMyAmount { amount: largest(more,
+//! claim) }` asserts neither `claim` nor anything in `more`. Such an assertion only ties what's
+//! built from that very value. Which solution data isn't known to be held is kept for each entry
+//! (`Alternative::inexact`), so what's computed from such a value and from another one still
+//! asserts the other one's: `change + total(payments)` asserts `change`.
+//!
+//! A pin counts wherever it may be output, not only in true output position: in a fold or a
+//! recursion that may drop it, in what a recursive call is given, and where the walk only looks
+//! at what's used, such as a struct that a field is read from without the walk knowing which, or
+//! an argument of a call that it can't see into. Only what's data, inside of another condition or
+//! of an item that isn't one, doesn't.
 //!
 //! For the value of a call, the callee is also seen into when it's one of several functions of
 //! the puzzle's own: chosen by an `if` or an early `return`, returned by another function, or
@@ -282,7 +305,8 @@
 //! Known limits, on top of the general ones below. Silent where there may be harm: one flow in
 //! common ties a path, so an amount that's built from the asserted one and from an unrelated claim
 //! isn't judged further, and neither is one that's built from a part of what's asserted
-//! (`AssertMyAmount { amount: a + b }` ties `a - w`); likewise, an asserted amount that the puzzle
+//! (`AssertMyAmount { amount: a + b }` ties `a - w`), nor one that a recursion picks out of the
+//! asserted amount and other claims (`amount: largest(more, my_amount)`); likewise, an asserted amount that the puzzle
 //! knows ties whatever is built from any curried value, not only from that one; an amount with no
 //! solution data is never reported, though the coin may hold more than the puzzle gives the next
 //! one; an amount that's all what a call that can't be seen into returned isn't judged, even when
@@ -298,8 +322,9 @@
 //! puzzle_hash: wrap(inner) }` pins nothing that's recognized, and neither does a value that's
 //! cast to `Any` and narrowed back (`let ph = my_ph as Any; assert ph is Bytes32;`); whether a
 //! call that the output walk doesn't follow can run a body again is read from the functions that
-//! the program refers to there, so one that's only reached through what a parameter holds isn't
-//! seen to; a curried function's result is a
+//! the program refers to there, and from what the parameters of the calls being walked hold, so
+//! one that's only reached through a parameter of a function that isn't being walked isn't seen
+//! to; a curried function's result is a
 //! destination, even if it wraps the coin's own puzzle; only struct initializers of a condition
 //! variant are examined, so a `CreateCoin` that's built by a cast or as a raw pair, passed through
 //! from the solution or returned by an inner puzzle isn't; an argument inside of a spread field is
@@ -334,9 +359,24 @@
 //! call counts even if the call drops it; a call that the output walk doesn't follow, whose callee
 //! may be something that the analysis can't find, makes a pin in the other branch of any `if`
 //! count; a condition in a field of a struct that's read by a field access that isn't resolved
-//! (through two calls, from a loop's item, from what an `if` chooses) is examined whichever field
-//! is read, so a `CreateCoin` in a field that isn't output is reported, and an assertion there
-//! doesn't count; an
+//! (through two calls, from a loop's item, from what an `if` chooses, or in a helper that's given
+//! the struct by anything but a struct literal) is examined whichever field is read, so a
+//! `CreateCoin` in a field that isn't output is reported, and an assertion of the amount there
+//! doesn't count, while a pin there does even if it's in a field that isn't output; an asserted
+//! amount that a function computes by passing it on to itself (`add(change, payments)`, with the
+//! sum so far as an argument) asserts nothing but that very value, like anything that a recursive
+//! call returns, so it has to be bound once and the new amount built from it, and the same goes
+//! for a function that's called again while it's being evaluated by a lambda that it's given; a
+//! call that the output walk doesn't follow, whose callee may be a function of the puzzle's own
+//! that isn't found (one that's cast to a named function type, one of more than eight, one
+//! that's only reached by more than 32 steps), is taken to return what any function that's being
+//! walked returns, the entrypoint's included, so unless its result is output whole, what those
+//! assert that's read from one of their own parameters ties nothing; the same holds for what a
+//! callee from outside of the puzzle returns when it's given a function that runs a body that's
+//! being walked, and a pin in the other branch of an `if` in that body counts; a function that
+//! calls itself and returns a struct has to keep each field's part of what the call inside
+//! returned on every path where it outputs any of it, and what it puts in a field that isn't
+//! output is examined when it reads another field of that result than the one that is; an
 //! amount that's built from the asserted value on some of its paths only is reported with what it's
 //! built from on all of them; an asserted amount that's a constant ties what's built from a
 //! `#[curried]` value, but not what's built from the same constant and a value from the solution
@@ -434,7 +474,12 @@
 //!   with a "(budget exceeded)" finding per solution parameter. The value of a call whose callee
 //!   is one of two functions is evaluated for both, so a chain of helpers that each choose
 //!   between the two of the level below (`let f = if k > 0 { g } else { h }; f(x)`) doubles at
-//!   every level too, and runs out of budget at 13 levels.
+//!   every level too, and runs out of budget at 13 levels. A function that calls itself, returns
+//!   a struct, and reads another field of what the call inside returned than the one that's walked
+//!   has its whole body walked once more for what it uses (see `Walker::rewalking`), with what the
+//!   functions that it calls return walked whole there: a chain of such functions, each using the
+//!   next one's result, costs the square of its length for each of them, and runs out of budget
+//!   at 11.
 //! - A binding reached through a parameter's argument walk proves only that the parameter is
 //!   evaluated, not that the argument is output: in a loop's base case the parameter holds the
 //!   accumulated value, so such bindings are kept out of the base-case extension (a signature
@@ -3569,11 +3614,10 @@ fn unchecked_recreates(
         let Some(opcode) = classified.opcode else {
             continue;
         };
-        // Only in true output position, as for the pins of the malleable findings (see
-        // `binding_allowed`), and only what's laid out where the opcode reads what's asserted
+        // Only what's laid out where the opcode reads what's asserted, and not what's data
+        // inside of another condition or of an item that isn't one
         if !classified.is_condition
             || !is_argument(classified, record, 0)
-            || !record.structure
             || data[index]
             || region_raises(record.region, regions)
         {
@@ -3622,9 +3666,13 @@ fn unchecked_recreates(
         let mut amount = amount.unwrap_or_default();
         amount.extend(identity.map(same_value));
         // What a fold may drop doesn't tie the amount of a coin that it keeps, and neither does
-        // what's passed to a recursive call, which may not output it. Either may be output,
-        // though, so what it pins is still a puzzle hash that can be the coin's own.
-        if !record.kept || record.from_cut {
+        // what's passed to a recursive call, which may not output it, nor what's only walked
+        // for what it uses, which isn't in true output position (as for the pins of the
+        // malleable findings, see `binding_allowed`): a struct that a field is read from where
+        // the walk can't tell which, or what's given to a call that it can't see into. Any of
+        // them may be output, though, so what it pins is still a puzzle hash that can be the
+        // coin's own.
+        if !record.kept || record.from_cut || !record.structure {
             amount.clear();
         }
         if !amount.is_empty() {
@@ -4781,6 +4829,22 @@ struct CutField {
     is_elsewhere: bool,
     /// All of the fields, outermost access first, if what's read is output whole.
     whole: Option<Vec<String>>,
+}
+
+impl CutField {
+    /// The field that's read from a node, for a node that's what its value is: a branch of an
+    /// `if`, what a block returns, or the body of the function that a call runs. That's as far
+    /// as it's known which field of a recursion's result a read is of, which says whether the
+    /// other fields have to be walked too; what's read through anything else, such as a
+    /// parameter, is taken for another field. Where the read is output isn't followed there
+    /// (`whole`), as before.
+    fn of_value(field: Option<&Self>) -> Option<Self> {
+        field.map(|field| Self {
+            name: field.name.clone(),
+            is_elsewhere: field.is_elsewhere,
+            whole: None,
+        })
+    }
 }
 
 /// Where a value is in the struct or pair that's built around it.
@@ -7560,7 +7624,15 @@ impl Walker<'_> {
                 // it finds are uses only, never bindings.
                 match self.resolve_field(access.value, &access.name) {
                     Some(field) => self.walk_same(&read_as, field, env, region, structure),
-                    None => match self.call_result_field(access.value, &access.name, env) {
+                    None => match Some(())
+                        // Not inside of a body that's walked whole for what it uses (see
+                        // `rewalking`): nothing binds there, and a callee that's walked by
+                        // one field would be walked whole again for each of its own reads of
+                        // another field, twice at every level of a chain of such functions.
+                        // The call is walked whole instead, once.
+                        .filter(|()| self.rewalking.is_empty())
+                        .and_then(|()| self.call_result_field(access.value, &access.name, env))
+                    {
                         // A field of a call's result: walk just that field of the struct the
                         // callee returns, in the callee's environment, so a signature or an
                         // assertion inside the helper still binds.
@@ -7578,13 +7650,19 @@ impl Walker<'_> {
                                 self.loop_fields.push((symbol, access.name.clone()));
                                 let field = Position::Field(access.name.clone());
                                 self.enter_loop(symbol, body_region, Some(field));
-                                if fields.len() == 1 {
+                                if let [(field, others)] = fields.as_slice() {
                                     self.walk_same(
                                         &read_as,
-                                        fields[0],
+                                        *field,
                                         &callee_env,
                                         body_region,
                                         structure,
+                                    );
+                                    self.read_other_fields(
+                                        symbol,
+                                        others,
+                                        &callee_env,
+                                        body_region,
                                     );
                                 } else {
                                     // Several return paths (early returns, an if-expression
@@ -7593,7 +7671,7 @@ impl Walker<'_> {
                                     // is the intersection, so a use after the call is covered
                                     // only when every path binds it.
                                     let group = self.regions.len();
-                                    for field in fields {
+                                    for (field, others) in fields {
                                         let raising = always_raises(self.db, field, EXIT_DEPTH);
                                         let path_region = self.child_region(
                                             body_region,
@@ -7607,6 +7685,12 @@ impl Walker<'_> {
                                             &callee_env,
                                             path_region,
                                             structure,
+                                        );
+                                        self.read_other_fields(
+                                            symbol,
+                                            &others,
+                                            &callee_env,
+                                            path_region,
                                         );
                                     }
                                 }
@@ -7807,7 +7891,9 @@ impl Walker<'_> {
                         }
                     }
                 } else {
+                    self.cut_field = CutField::of_value(cut_field.as_ref());
                     self.walk_same(&read_as, *then, env, then_region, structure);
+                    self.cut_field = CutField::of_value(cut_field.as_ref());
                     self.walk_same(&read_as, *else_, env, else_region, structure);
                 }
             }
@@ -7817,6 +7903,7 @@ impl Walker<'_> {
                 for (index, statement) in statements.iter().enumerate() {
                     match statement {
                         Statement::Return(hir, _) => {
+                            self.cut_field = CutField::of_value(cut_field.as_ref());
                             self.walk_same(&read_as, *hir, env, current, structure);
                         }
                         Statement::Raise(..) => {}
@@ -7835,6 +7922,7 @@ impl Walker<'_> {
                                 let group = self.regions.len();
                                 let then_region =
                                     self.child_region(current, Some(group), false, raising);
+                                self.cut_field = CutField::of_value(cut_field.as_ref());
                                 self.walk_same(
                                     &read_as,
                                     statement.then,
@@ -7847,6 +7935,7 @@ impl Walker<'_> {
                                 // No continuation: the branch may not execute, so its bindings
                                 // don't hold on every path through `current`.
                                 let then_region = self.child_region(current, None, true, raising);
+                                self.cut_field = CutField::of_value(cut_field.as_ref());
                                 self.walk_same(
                                     &read_as,
                                     statement.then,
@@ -7862,6 +7951,7 @@ impl Walker<'_> {
                             // through, so it's a region of its own. When a branch may return,
                             // the rest isn't reached on every path, so the region is optional —
                             // its references don't hold on every path through the block.
+                            self.cut_field = CutField::of_value(cut_field.as_ref());
                             self.walk_same(&read_as, statement.hir, env, current, structure);
                             if index + 1 < statements.len() || block.reachable_body().is_some() {
                                 current =
@@ -7872,6 +7962,7 @@ impl Walker<'_> {
                     }
                 }
                 if let Some(body) = block.reachable_body() {
+                    self.cut_field = CutField::of_value(cut_field.as_ref());
                     self.walk_same(&read_as, body, env, current, structure);
                 }
             }
@@ -7973,6 +8064,16 @@ impl Walker<'_> {
                         if is_unchecked_cast(self.db, &function) {
                             self.positions.push(Position::Elsewhere);
                         }
+                        // A field that's read from the call is read from what the function
+                        // returns. A loop's own bookkeeping is left as it is.
+                        if function.kind != FunctionKind::Loop {
+                            self.cut_field = CutField::of_value(cut_field.as_ref());
+                            if is_unchecked_cast(self.db, &function)
+                                && let Some(field) = &mut self.cut_field
+                            {
+                                field.is_elsewhere = true;
+                            }
+                        }
                         self.walk_same(
                             &read_as,
                             function.body,
@@ -8004,20 +8105,19 @@ impl Walker<'_> {
                         // the others is output by the iteration before, so all of it is walked,
                         // for uses only. There can be conditions in any of them, even if its
                         // type doesn't say so: one can be cast to a tuple, to a struct that
-                        // isn't one, or to an `Int` (see `reads_of`).
+                        // isn't one, or to an `Int` (see `reads_of`). The same goes for a
+                        // function that calls itself and reads another field of what the call
+                        // returned (`Two { a: r.b, b: [coin] }`), or reads it in a way that
+                        // doesn't say which field (see `CutField::of_value`).
                         let walked = self.loop_fields.iter().rev();
-                        if walked
-                            .filter(|(callee, _)| *callee == symbol)
-                            .map(|(_, field)| field)
-                            .next()
-                            .is_some_and(|walked| {
+                        let walked = walked.filter(|(callee, _)| *callee == symbol);
+                        let is_other =
+                            walked.map(|(_, field)| field).next().is_some_and(|walked| {
                                 cut_field
                                     .as_ref()
                                     .is_none_or(|field| field.is_elsewhere || field.name != *walked)
-                            })
-                            && function.kind == FunctionKind::Loop
-                            && self.rewalking.insert(symbol)
-                        {
+                            });
+                        if is_other && self.rewalking.insert(symbol) {
                             self.walk_same(&read_as, function.body, &callee_env, region, false);
                             self.rewalking.remove(&symbol);
                         }
@@ -8227,6 +8327,24 @@ impl Walker<'_> {
                         });
                     }
                 } else {
+                    // A callee from outside of the puzzle can only run what it's given. If
+                    // that's a function that runs a body that's being walked, such as a lambda
+                    // that calls the function it's written in, the body runs again inside of
+                    // the call, as often as the callee likes, and what the call returns can be
+                    // what it returned (see `mark_reentered`).
+                    if !call.args.is_empty() {
+                        let reached = self.functions_reached(&call.args, env);
+                        self.mark_reached(&reached);
+                        let mut again: Vec<SymbolId> = Vec::new();
+                        for body in &self.call_bodies {
+                            if reached.contains(&body.symbol) && !again.contains(&body.symbol) {
+                                again.push(body.symbol);
+                            }
+                        }
+                        for symbol in again {
+                            self.read_loop(symbol, region, structure, cut_field.as_ref());
+                        }
+                    }
                     if self.passes_whole(structure) {
                         let root = self.callee_root(call.function, env, CALLEE_DEPTH);
                         // Past the depth that it looks through, it can still be the solution's
@@ -9209,6 +9327,35 @@ impl Walker<'_> {
         });
     }
 
+    /// Remembers that a return path of a function, of whose result only one field is walked,
+    /// outputs something of what the calls inside of it returned in the struct's other fields,
+    /// if those can run the function again: `Out { coins: [coin, ...r.coins], asserts }` outputs
+    /// the coins of every call and the assertions of the outermost one only. It's a read of the
+    /// result on that path that keeps nothing by itself, so what the walked field asserts only
+    /// counts if every way through the path keeps the field's own part of the result, as in a
+    /// function that's walked whole (see `exit_loop`). The other fields aren't walked for it:
+    /// what a field holds that isn't output isn't examined.
+    fn read_other_fields(
+        &mut self,
+        symbol: SymbolId,
+        others: &[HirId],
+        callee_env: &Env,
+        region: usize,
+    ) {
+        if !self.call_bodies.iter().any(|body| body.symbol == symbol)
+            || !self.functions_reached(others, callee_env).contains(&symbol)
+        {
+            return;
+        }
+        self.loop_reads.push(LoopRead {
+            symbol,
+            region,
+            path: None,
+            is_moved: false,
+            positions: self.positions.clone(),
+        });
+    }
+
     /// Stops what a loop may not output from binding, once its body has been walked.
     ///
     /// The whole list is walked for an item, but only a loop that lists its results outputs all of
@@ -10146,7 +10293,7 @@ impl Walker<'_> {
         hir: HirId,
         name: &str,
         env: &Env,
-    ) -> Option<(Vec<HirId>, Vec<Rc<Frame>>, SymbolId)> {
+    ) -> Option<(Vec<ReturnedField>, Vec<Rc<Frame>>, SymbolId)> {
         // Follow bindings, constants and non-reinterpreting casts to the call, the same chain
         // resolve_field walks, so `let out = build(..); out.conditions` resolves too.
         let mut hir = hir;
@@ -10314,7 +10461,12 @@ fn struct_field_at(
     None
 }
 
-/// The values of the named field of the struct literal a body returns, for every path the body
+/// The value of a field on one of the paths that a function returns by, and the values of the
+/// other fields of the struct that's returned there (with what a struct update takes them from).
+type ReturnedField = (HirId, Vec<HirId>);
+
+/// The values of the named field of the struct literal a body returns, each with the struct's
+/// other fields there (see `ReturnedField`), for every path the body
 /// can return from — the final body and each early `return`. Looks through blocks,
 /// if-expressions, casts that don't reinterpret the layout, and pairs (positional fields). Only
 /// clear cases are resolved; anything else returns None — the caller then falls back to walking
@@ -10327,16 +10479,18 @@ fn returned_struct_fields(
     hir: HirId,
     name: &str,
     depth: usize,
-) -> Option<Vec<HirId>> {
+) -> Option<Vec<ReturnedField>> {
     if depth == 0 {
         return None;
     }
     match db.hir(hir) {
-        Hir::Struct(initializer) => initializer
-            .fields
-            .iter()
-            .find(|field| field.name == name)
-            .map(|field| vec![field.value]),
+        Hir::Struct(initializer) => {
+            let field = initializer.fields.iter().find(|field| field.name == name)?;
+            let others = initializer.fields.iter().filter(|other| other.name != name);
+            let others = others.map(|other| other.value);
+            let tail = initializer.tail.as_ref().map(|tail| tail.value);
+            Some(vec![(field.value, others.chain(tail).collect())])
+        }
         Hir::Block(block) => {
             if !control_may_return(db, hir) {
                 return returned_struct_fields(db, casts, block.reachable_body()?, name, depth - 1);
@@ -10388,8 +10542,8 @@ fn returned_struct_fields(
             }
         }
         Hir::Pair(first, rest) => match name {
-            "first" => Some(vec![*first]),
-            "rest" => Some(vec![*rest]),
+            "first" => Some(vec![(*first, vec![*rest])]),
+            "rest" => Some(vec![(*rest, vec![*first])]),
             _ => None,
         },
         _ => None,
