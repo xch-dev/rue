@@ -626,33 +626,45 @@ impl Cache {
 
         // A file's own module takes precedence over its sibling files in a path like
         // super::utils::number(), including when a skipped use goes through a named import.
-        let hides_sibling = |scope| {
-            self.has_target(
-                self.ctx.scope(scope),
-                &[Namespace::Module],
-                old_name,
-                plan.target,
-            ) && self
-                .ctx
-                .sibling_item(scope, Namespace::Module, new_name)
-                .is_some()
-        };
-
-        // A local declaration can shadow the old name from super::* while the new name
-        // still comes from that glob. Check where it was imported from in that case.
-        let hides_imported_sibling = |scopes: &[ScopeId]| {
-            let Some((_, Some(id))) = scopes.iter().find_map(|&scope| {
-                self.ctx
-                    .scope(scope)
-                    .item_with_import(Namespace::Module, new_name)
-            }) else {
+        let mut hidden = HashMap::new();
+        if namespaces.contains(&Namespace::Module) {
+            for file in &plan.files {
+                let scope = self.ctx.module(file.module).scope;
+                let Some((sibling, _)) = self.ctx.sibling_item(scope, Namespace::Module, new_name)
+                else {
+                    continue;
+                };
+                let local = self.ctx.scope(scope);
+                if local.module(new_name).is_none()
+                    && (self.has_target(local, &[Namespace::Module], old_name, plan.target)
+                        || self.glob_brings_in(local, plan))
+                {
+                    hidden.insert(scope, sibling);
+                }
+            }
+        }
+        let hides_sibling = |file: &File, token: &SyntaxToken| {
+            let Some(&sibling) = hidden.get(&self.ctx.module(file.module).scope) else {
                 return false;
             };
-            let import = self.ctx.import(id);
-            import.from_parent
-                && import.path.is_empty()
-                && matches!(import.items, Items::All(_))
-                && hides_sibling(import.base_scope)
+            through_file_scope(token)
+                || (is_unqualified(token)
+                    && plan
+                        .resolved
+                        .innermost(file, token.text_range())
+                        .and_then(|scope| {
+                            self.ctx.resolve_item_in(scope, Namespace::Module, new_name)
+                        })
+                        .is_some_and(|(item, import)| {
+                            item == sibling
+                                && import.is_none_or(|id| {
+                                    let import = self.ctx.import(id);
+                                    import.from_parent
+                                        && import.path.is_empty()
+                                        && matches!(import.items, Items::All(_))
+                                        && hidden.contains_key(&import.base_scope)
+                                })
+                        }))
         };
 
         // And a reference to something else with the new name has to keep finding it, rather than
@@ -683,7 +695,7 @@ impl Cache {
             let Some(token) = name_token(file, item.span, new_name) else {
                 continue;
             };
-            if through_file_scope(&token) && hides_sibling(self.ctx.module(file.module).scope) {
+            if shared.contains(&Namespace::Module) && hides_sibling(file, &token) {
                 return Err(conflict(file, item.span));
             }
             if !is_unqualified(&token) {
@@ -691,9 +703,6 @@ impl Cache {
             }
 
             let scopes = plan.resolved.scopes(self, file, item.span);
-            if shared.contains(&Namespace::Module) && hides_imported_sibling(&scopes) {
-                return Err(conflict(file, item.span));
-            }
 
             let Some(renamed) = scopes
                 .iter()
@@ -715,10 +724,7 @@ impl Cache {
         // it can't, giving a declaration the name it uses may well be how the error is fixed
         for &file in &plan.files {
             for (token, possible) in plan.resolved.unresolved_uses(file, new_name) {
-                if possible.name == Some(Lookup::Path)
-                    && through_file_scope(&token)
-                    && hides_sibling(self.ctx.module(file.module).scope)
-                {
+                if possible.name == Some(Lookup::Path) && hides_sibling(file, &token) {
                     return Err(conflict(file, token.text_range()));
                 }
                 if !matches!(possible.name, Some(Lookup::Scopes | Lookup::Unknown)) {
@@ -757,7 +763,7 @@ impl Cache {
                     if preferred.is_some_and(|other| other != namespace) {
                         return false;
                     }
-                    if namespace == Namespace::Module && hides_imported_sibling(&scopes) {
+                    if namespace == Namespace::Module && hides_sibling(file, &token) {
                         return true;
                     }
                     let renamed = scopes.iter().position(|&scope| {
@@ -773,7 +779,83 @@ impl Cache {
             }
         }
 
+        // A parent glob can pass a sibling on through further imports or qualified
+        // paths, even if a local declaration shadows the old spelling. Check the first
+        // affected binding, where all those paths still have the same source.
+        if !hidden.is_empty() {
+            for id in self.ctx.relevant_imports() {
+                let import = self.ctx.import(id);
+                let Items::All(star) = &import.items else {
+                    continue;
+                };
+                let Some(&sibling) = hidden.get(&import.base_scope) else {
+                    continue;
+                };
+                if !import.from_parent
+                    || !import.path.is_empty()
+                    || !import
+                        .declarations
+                        .iter()
+                        .any(|(name, decl)| name == new_name && *decl == sibling.into())
+                {
+                    continue;
+                }
+                let Some(file) = self.tree.find(&import.source.kind) else {
+                    continue;
+                };
+                if (import.exported
+                    || self
+                        .ctx
+                        .import_uses(id)
+                        .any(|(decl, _)| decl == sibling.into())
+                    || plan
+                        .resolved
+                        .unresolved_uses(file, new_name)
+                        .any(|(_, possible)| possible.name.is_some()))
+                    && let Some(location) = star.srcloc()
+                {
+                    return Err(format!(
+                        "Renaming `{old_name}` to `{new_name}` could hide the sibling module imported at {}",
+                        self.place(file, location.span.start.try_into().unwrap())
+                    ));
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// The old name can be hidden where a glob imports the renamed module. Look at
+    /// the module named by the import path, before local declarations take priority.
+    fn glob_brings_in(&self, scope: &Scope, plan: &Plan<'_>) -> bool {
+        scope.imports().any(|id| {
+            let import = self.ctx.import(id);
+            if !matches!(import.items, Items::All(_)) {
+                return false;
+            }
+            let Some(last) = import.path.last().and_then(|name| name.srcloc()) else {
+                return false;
+            };
+            self.syntax_map.items().any(|item| {
+                let SyntaxItemKind::SymbolReference(symbol) = item.kind else {
+                    return false;
+                };
+                if item.source_kind != import.source.kind
+                    || Range::<usize>::from(item.span) != last.span
+                {
+                    return false;
+                }
+                let Symbol::Module(module) = self.ctx.symbol(symbol) else {
+                    return false;
+                };
+                let source = self.ctx.scope(module.scope);
+                source
+                    .item_with_import(Namespace::Module, &plan.name)
+                    .is_some_and(|binding| {
+                        source.is_item_exported(binding.0)
+                            && self.could_refer_to(binding, plan.target)
+                    })
+            })
+        })
     }
 
     /// The namespaces that a name for the target is looked up in. An enum is also the namespace of

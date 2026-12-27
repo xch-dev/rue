@@ -3468,6 +3468,19 @@ fn test_rename_hiding_a_sibling_through_a_parent_glob() {
             error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:6:14
         "#]],
     );
+    check(
+        &[
+            (
+                "main.rue",
+                "mod $0helpers { export fn number() -> Int { 1 } }\nmod user {\n    import super::*;\n    mod helpers {}\n    export fn f() -> Int {\n        utils::number()\n    }\n}\nfn main() -> Int { user::f() }\n",
+            ),
+            ("utils.rue", "export fn number() -> Int { 2 }\n"),
+        ],
+        "utils",
+        expect![[r#"
+            error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:6:9
+        "#]],
+    );
 }
 
 #[test]
@@ -3489,4 +3502,50 @@ fn test_rename_with_a_sibling_imported_from_the_project() {
             fn main() -> Int { user::f() }
         "#]],
     );
+}
+
+#[test]
+fn test_rename_redirecting_a_sibling_through_globs() {
+    let sibling = ("utils.rue", "export fn number() -> Int { 2 }\n");
+    for (modules, call) in [
+        (
+            "export mod helpers { export fn number() -> Int { 1 } }\nmod user { export super::*; mod helpers {} }",
+            "user::utils::number()",
+        ),
+        (
+            "mod a { export mod helpers { export fn number() -> Int { 1 } } }\nimport a::*;\nmod helpers {}",
+            "utils::number()",
+        ),
+    ] {
+        for expr in [call.to_string(), format!("nope({call})")] {
+            let source = format!(
+                "{}\nfn main() -> Int {{ {expr} }}\n",
+                modules.replacen("helpers", "$0helpers", 1)
+            );
+            let project = project(&[("main.rue", &source), sibling]);
+            let diagnostics = project.diagnostics();
+            assert_eq!(
+                diagnostics.contains(" Error"),
+                expr != call,
+                "{diagnostics}"
+            );
+            let result = project.rename("utils");
+            assert!(
+                result.starts_with("error: Renaming `helpers` to `utils`"),
+                "{source}\n{result}"
+            );
+        }
+    }
+
+    for (imports, path) in [("", "super::utils"), ("import super::*;", "utils")] {
+        let source = format!(
+            "mod $0helpers {{ export fn number() -> Int {{ 1 }} }}\nmod user {{\n    import super::*;\n    mod helpers {{}}\n    mod inner {{ {imports} export fn f() -> Int {{ nope({path}::number()) }} }}\n    export fn g() -> Int {{ inner::f() }}\n}}\nfn main() -> Int {{ user::g() }}\n"
+        );
+        let project = project(&[("main.rue", &source), sibling]);
+        let result = project.rename("utils");
+        assert!(
+            result.starts_with("error: Renaming `helpers` to `utils`"),
+            "{source}\n{result}"
+        );
+    }
 }
