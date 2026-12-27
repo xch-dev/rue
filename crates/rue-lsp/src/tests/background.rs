@@ -223,12 +223,20 @@ async fn test_quick_fix_for_older_text_is_left_out() {
             .is_empty()
     );
 
+    // A replacement of the same length can make the old fix unsafe too.
+    client.change(&uri, 3, &[&PLUS.replace("+42", "-42")]).await;
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+
     // They're right again once the edit is undone
-    client.change(&uri, 3, &[PLUS]).await;
+    client.change(&uri, 4, &[PLUS]).await;
     assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [1]);
 
     // The editor doesn't have the diagnostics of the edit yet when it's saved either
-    client.change(&uri, 4, &[&edited]).await;
+    client.change(&uri, 5, &[&edited]).await;
     let (_started, release) = client.hold_compile();
     project.write("main.rue", &edited);
     client.save(&uri).await;
@@ -248,6 +256,31 @@ async fn test_quick_fix_for_older_text_is_left_out() {
     client.sync().await;
     assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [2]);
     project.write("main.rue", PLUS);
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_quick_fix_for_a_file_replaced_by_a_symlink() {
+    const PLUS: &str = "export fn main() -> Int { +42 }\n";
+    let project = TempProject::new(&[("main.rue", PLUS)]);
+    let uri = project.uri("main.rue");
+
+    let mut client = Client::initialized().await;
+    client.open(&uri, PLUS).await;
+    let diagnostics = client.diagnostics(&uri).await["diagnostics"].clone();
+    client.close(&uri).await;
+    client.sync().await;
+    assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [0]);
+
+    // The text still matches, but the edit would now change a different file.
+    project.remove("main.rue");
+    project.write("other.rue", PLUS);
+    project.symlink("main.rue", "other.rue");
     assert!(
         fixed_lines(&mut client, &uri, &diagnostics)
             .await

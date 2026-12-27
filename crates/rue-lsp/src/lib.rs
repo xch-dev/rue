@@ -16,14 +16,13 @@ use serde::{Deserialize, Serialize};
 
 use std::any::Any;
 use std::collections::HashMap;
-use std::collections::hash_map::DefaultHasher;
 use std::fmt::{self, Write};
 use std::fs;
-use std::hash::{Hash, Hasher};
+use std::hash::{BuildHasher, Hash, RandomState};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use rue_options::{Project, find_project};
 use tower_lsp_server::jsonrpc::{Error, ErrorCode, Result};
@@ -1085,10 +1084,15 @@ fn document_end(source: &str) -> Position {
 struct SuggestionData {
     title: String,
     preferred: bool,
-    edit: WorkspaceEdit,
-    /// The hash of the text that was compiled for each file that's edited, which is the only one
-    /// that the edit is right for.
-    texts: HashMap<Uri, String>,
+    changes: HashMap<Uri, FileEdits>,
+}
+
+/// Keep the identity and text of each file together with the edits made for it.
+#[derive(Debug, Serialize, Deserialize)]
+struct FileEdits {
+    file: String,
+    text: String,
+    edits: Vec<TextEdit>,
 }
 
 fn location(srcloc: &SrcLoc, paths: &Paths) -> Option<Location> {
@@ -1103,38 +1107,51 @@ fn suggestion_data(
     paths: &Paths,
     hashes: &mut HashMap<SourceKind, String>,
 ) -> Option<SuggestionData> {
-    let mut changes = HashMap::<Uri, Vec<TextEdit>>::new();
-    let mut texts = HashMap::new();
+    let mut changes = HashMap::new();
 
     for edit in &suggestion.edits {
         let location = location(&edit.srcloc, paths)?;
-
         let source = &edit.srcloc.source;
-        let hash = hashes
-            .entry(source.kind.clone())
-            .or_insert_with(|| text_hash(&source.text));
-
-        texts.insert(location.uri.clone(), hash.clone());
-        changes
-            .entry(location.uri)
-            .or_default()
+        let change = changes.entry(location.uri).or_insert_with(|| FileEdits {
+            file: fingerprint(&source.kind),
+            text: hashes
+                .entry(source.kind.clone())
+                .or_insert_with(|| fingerprint(&source.text))
+                .clone(),
+            edits: Vec::new(),
+        });
+        change
+            .edits
             .push(TextEdit::new(location.range, edit.replacement.clone()));
     }
 
     Some(SuggestionData {
         title: suggestion.message.clone(),
         preferred: suggestion.applicability == Applicability::MachineApplicable,
-        edit: WorkspaceEdit::new(changes),
-        texts,
+        changes,
     })
 }
 
-/// Identifies a file's text, for as long as the server runs. It's a string since editors may read
-/// it as a floating point number otherwise.
-fn text_hash(text: &str) -> String {
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    format!("{:016x}", hasher.finish())
+/// Identifies a file or its text for as long as the server runs. It's a string since editors may
+/// read it as a floating point number otherwise.
+fn fingerprint(value: impl Hash) -> String {
+    static STATE: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+    format!("{:016x}", STATE.hash_one(value))
+}
+
+fn current_text_hash(shared: &Shared, uri: &Uri, file: &str) -> Option<String> {
+    let (path, kind) = document(uri)?;
+    // A symlink may have changed since the compile.
+    if fingerprint(&kind) != file {
+        return None;
+    }
+
+    let text = match shared.text(&kind) {
+        Some(text) => text,
+        None if path.is_file() => fs::read_to_string(path).ok()?,
+        None => return None,
+    };
+    Some(fingerprint(text))
 }
 
 /// The quick fixes for the suggestions of the diagnostics the editor sent. The editor may still
@@ -1154,16 +1171,11 @@ fn code_actions(shared: &Shared, params: &CodeActionParams) -> Option<CodeAction
         };
 
         for suggestion in suggestions {
-            let unchanged = suggestion.texts.iter().all(|(uri, hash)| {
-                let current = hashes.entry(uri.clone()).or_insert_with(|| {
-                    let (path, kind) = document(uri)?;
-                    let text = shared
-                        .text(&kind)
-                        .or_else(|| fs::read_to_string(path).ok())?;
-                    Some(text_hash(&text))
-                });
-
-                current.as_ref() == Some(hash)
+            let unchanged = suggestion.changes.iter().all(|(uri, change)| {
+                let current = hashes
+                    .entry((uri.clone(), change.file.clone()))
+                    .or_insert_with(|| current_text_hash(shared, uri, &change.file));
+                current.as_ref() == Some(&change.text)
             });
 
             if !unchanged {
@@ -1174,7 +1186,13 @@ fn code_actions(shared: &Shared, params: &CodeActionParams) -> Option<CodeAction
                 title: suggestion.title,
                 kind: Some(CodeActionKind::QUICKFIX),
                 diagnostics: Some(vec![diagnostic.clone()]),
-                edit: Some(suggestion.edit),
+                edit: Some(WorkspaceEdit::new(
+                    suggestion
+                        .changes
+                        .into_iter()
+                        .map(|(uri, change)| (uri, change.edits))
+                        .collect(),
+                )),
                 is_preferred: Some(suggestion.preferred),
                 ..CodeAction::default()
             }));
