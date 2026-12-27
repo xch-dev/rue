@@ -9619,6 +9619,16 @@ impl Walker<'_> {
         cut_field: Option<&CutField>,
         forwards: Forwards,
     ) {
+        // PROTOTYPE: a body that's walked once more for its uses stands for another run of that
+        // function: what it calls there is a part of that run's result, which is read already
+        if self
+            .call_bodies
+            .iter()
+            .any(|body| self.rewalking.contains(&body.symbol))
+            && !self.rewalking.contains(&symbol)
+        {
+            return;
+        }
         let bodies = self.loop_bodies.iter().chain(&self.call_bodies);
         let Some(body) = bodies.rev().find(|body| body.symbol == symbol) else {
             return;
@@ -10162,7 +10172,15 @@ impl Walker<'_> {
                     Symbol::Binding(binding) => stack.push((binding.value.hir, given)),
                     Symbol::Constant(constant) => stack.push((constant.value.hir, given)),
                     Symbol::Parameter(_) => {
-                        unknown |= self.functions_reached(&[hir], env).contains(&symbol);
+                        // PROTOTYPE: not through a function that's written out around it
+                        let past: Vec<SymbolId> = around
+                            .iter()
+                            .copied()
+                            .filter(|&found| found != symbol)
+                            .collect();
+                        unknown |= self
+                            .functions_reached_past(&[hir], env, &past)
+                            .contains(&symbol);
                     }
                     Symbol::Function(_) => {
                         unknown |= !given && self.functions_reached(&[hir], env).contains(&symbol);
