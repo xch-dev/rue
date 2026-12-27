@@ -996,6 +996,38 @@ async fn test_recover_outer_project_after_unreadable_file() {
 }
 
 #[tokio::test]
+async fn test_corrected_file_recovers_each_failed_project() {
+    let project = nested_project(Some(MANIFEST));
+    let main = project.uri("main.rue");
+    let mut client = Client::initialized().await;
+    for uri in [&main, &project.uri("outer/main.rue")] {
+        client.open(uri, SOURCE).await;
+        client.sync().await;
+    }
+
+    let path = "outer/inner/bad.rue";
+    let bad = project.uri(path);
+    project.write(path, [0xff, 0xfe]);
+    client.watched(&[(&bad, CREATED)]).await;
+    client.sync().await;
+    assert_eq!(client.hover(&main, 2, 6).await, Value::Null);
+
+    // Outer has recovered by the time the change arrives, but root still needs to retry.
+    project.write(path, OTHER);
+    client
+        .watched(&[(&project.uri("outer/Rue.toml"), CHANGED)])
+        .await;
+    client.sync().await;
+    client.watched(&[(&bad, CHANGED)]).await;
+    let restored = project.published(&client.sync().await);
+    assert!(
+        restored.contains(&"main.rue: [2]".to_string()),
+        "{restored:?}"
+    );
+    assert_ne!(client.hover(&main, 2, 6).await, Value::Null);
+}
+
+#[tokio::test]
 async fn test_recreation_keeps_inner_project_diagnostics() {
     let project = nested_project(None);
     let inner = "outer/inner/src/main.rue";
@@ -1020,6 +1052,17 @@ async fn test_recreation_keeps_inner_project_diagnostics() {
     let created = project.published(&client.sync().await);
     assert!(created.contains(&format!("{inner}: []")), "{created:?}");
     assert!(created.contains(&format!("{path}: [2, 1]")), "{created:?}");
+
+    // The inner file can also change in the same batch as an unrelated outer creation.
+    project.write("outer/new.rue", OTHER);
+    client
+        .watched(&[
+            (&project.uri("outer/new.rue"), CREATED),
+            (&project.uri(inner), CHANGED),
+        ])
+        .await;
+    let mixed = project.published(&client.sync().await);
+    assert!(mixed.contains(&format!("{inner}: []")), "{mixed:?}");
 }
 
 #[tokio::test]

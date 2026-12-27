@@ -128,32 +128,15 @@ impl State {
         let mut lookups = edited.to_vec();
         let mut removed = Vec::new();
 
-        // A previous notification may already have compiled a recreated file in one
-        // project while callers in another still see it as missing. Use the watch events
-        // to refresh every tracked entrypoint that includes an added or removed file.
-        // A failed load also leaves no record of the file, so retry when it is corrected.
-        let rediscover = changed
+        let watched = changed
             .iter()
-            .filter(|(path, _)| {
-                path.file_name()
-                    .is_some_and(|name| name.to_string_lossy().ends_with(".rue"))
-            })
             .filter_map(|(path, event)| {
                 let canonical = paths::canonical(path)?;
-                if *event == FileChangeType::CHANGED {
-                    let kind = SourceKind::File(canonical.to_string_lossy().into_owned());
-                    if self
-                        .published
-                        .values()
-                        .any(|tracked| tracked.files.contains(&kind))
-                    {
-                        return None;
-                    }
-                }
-                Some((path, canonical))
+                let kind = SourceKind::File(canonical.to_string_lossy().into_owned());
+                Some((path, *event, canonical, kind))
             })
-            .collect::<HashMap<_, _>>();
-        let mut enclosing = IndexMap::new();
+            .collect::<Vec<_>>();
+        let mut entrypoints = Vec::new();
 
         // A project may not exist anymore, or may have become part of another one (for example,
         // if a manifest was deleted, or created in a parent directory). Its files are cleared, and
@@ -162,17 +145,11 @@ impl State {
             if let Some(found) = FoundProject::find(&tracked.path)
                 && &found.key == key
             {
-                if !rediscover.is_empty()
-                    && let Ok(project) = &found.project
+                if !watched.is_empty()
+                    && let Ok(project) = found.project
                 {
-                    // A symlink within an entrypoint may put the canonical file outside it.
                     let root = project.entrypoint.canonicalize().ok();
-                    if rediscover.iter().any(|(client_path, path)| {
-                        client_path.starts_with(&project.entrypoint)
-                            || root.as_ref().is_some_and(|root| path.starts_with(root))
-                    }) {
-                        enclosing.insert(key.clone(), found);
-                    }
+                    entrypoints.push((key, tracked, project.entrypoint, root));
                 }
                 continue;
             }
@@ -200,20 +177,48 @@ impl State {
             if let Some(project) = FoundProject::find(path)
                 && self.published.contains_key(&project.key)
             {
-                // The nearest project can share other files with the enclosing projects.
-                if rediscover.contains_key(path) {
-                    enclosing.insert(project.key.clone(), project);
-                } else {
-                    projects.entry(project.key.clone()).or_insert(project);
-                }
+                projects.entry(project.key.clone()).or_insert(project);
             }
         }
 
-        // Keep their publication order even if an edit or another event scheduled one first.
+        // An earlier notification may have refreshed only one project. Rediscover every
+        // enclosing project on creation or deletion, and when a project missed the file
+        // (for example, because the previous load failed).
+        let mut enclosing = HashSet::<&PathBuf>::new();
+        for (client_path, event, path, kind) in &watched {
+            if !client_path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".rue"))
+            {
+                continue;
+            }
+
+            // A symlink within an entrypoint may put the canonical file outside it.
+            let matches = entrypoints.iter().filter(|(_, _, entrypoint, root)| {
+                client_path.starts_with(entrypoint)
+                    || root.as_ref().is_some_and(|root| path.starts_with(root))
+            });
+            if *event != FileChangeType::CHANGED
+                || matches
+                    .clone()
+                    .any(|(_, tracked, ..)| !tracked.files.contains(kind))
+            {
+                enclosing.extend(matches.map(|(key, ..)| *key));
+            }
+        }
+
+        // A pending edit or another watched change can also schedule a project sharing
+        // these files. Keep the relative order of all their previous publications.
         if !enclosing.is_empty() {
-            projects.retain(|key, _| !enclosing.contains_key(key));
-            enclosing.sort_by_key(|key, _| self.published.get_index_of(key));
-            projects.extend(enclosing);
+            for key in enclosing {
+                if !projects.contains_key(key)
+                    && let Some(project) = FoundProject::find(&self.published[key].path)
+                    && &project.key == key
+                {
+                    projects.insert(key.clone(), project);
+                }
+            }
+            projects.sort_by_key(|key, _| self.published.get_index_of(key));
         }
 
         let mut compiled = removed
@@ -229,20 +234,22 @@ impl State {
         // A nested project may exclude a changed file. If so, refresh the last project that
         // reported it, including when an edit is discarded on close or its compile was evicted.
         let mut providers = HashSet::new();
-        for path in edited.iter().chain(changed.iter().map(|(path, _)| path)) {
-            if let Some(path) = paths::canonical(path) {
-                let kind = SourceKind::File(path.to_string_lossy().into_owned());
-                if !compiled
+        let edits = edited.iter().filter_map(|path| {
+            Some(SourceKind::File(
+                paths::canonical(path)?.to_string_lossy().into_owned(),
+            ))
+        });
+        for kind in edits.chain(watched.into_iter().map(|(.., kind)| kind)) {
+            if !compiled
+                .iter()
+                .any(|project| project.diagnostics.contains_key(&kind))
+                && let Some((key, _)) = self
+                    .published
                     .iter()
-                    .any(|project| project.diagnostics.contains_key(&kind))
-                    && let Some((key, _)) = self
-                        .published
-                        .iter()
-                        .rev()
-                        .find(|(_, tracked)| tracked.files.contains(&kind))
-                {
-                    providers.insert(key);
-                }
+                    .rev()
+                    .find(|(_, tracked)| tracked.files.contains(&kind))
+            {
+                providers.insert(key);
             }
         }
 
