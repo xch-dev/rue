@@ -1133,21 +1133,31 @@ fn location(srcloc: &SrcLoc, paths: &Paths) -> Option<Location> {
 fn suggestion_data(
     suggestion: &rue_diagnostic::Suggestion,
     paths: &Paths,
-    hashes: &mut HashMap<SourceKind, String>,
+    hashes: &mut HashMap<SourceKind, (Arc<str>, String)>,
 ) -> Option<SuggestionData> {
     let mut changes = HashMap::new();
 
     for edit in &suggestion.edits {
         let location = location(&edit.srcloc, paths)?;
         let source = &edit.srcloc.source;
+        // A lossy path can give two different sources the same kind. Only reuse the
+        // fingerprint when this is the same allocation the compiler used before.
+        let (text, hash) = hashes
+            .entry(source.kind.clone())
+            .or_insert_with(|| (source.text.clone(), fingerprint(&source.text)));
+        if !Arc::ptr_eq(text, &source.text) {
+            *text = source.text.clone();
+            *hash = fingerprint(&source.text);
+        }
+        let file = fingerprint(&source.kind);
         let change = changes.entry(location.uri).or_insert_with(|| FileEdits {
-            file: fingerprint(&source.kind),
-            text: hashes
-                .entry(source.kind.clone())
-                .or_insert_with(|| fingerprint(&source.text))
-                .clone(),
+            file: file.clone(),
+            text: hash.clone(),
             edits: Vec::new(),
         });
+        if change.file != file || change.text != *hash {
+            return None;
+        }
         change
             .edits
             .push(TextEdit::new(location.range, edit.replacement.clone()));
@@ -1168,7 +1178,10 @@ fn fingerprint(value: impl Hash) -> String {
 }
 
 fn current_text_hash(shared: &Shared, uri: &Uri, file: &str) -> Option<String> {
-    let path = paths::canonical(&uri_to_path(uri)?)?;
+    let path = uri_to_path(uri)?.canonicalize().ok()?;
+    if !path.is_file() {
+        return None;
+    }
     // A lossy path could make a different symlink target look like the original file.
     let kind = SourceKind::File(path.to_str()?.to_owned());
     // A symlink may have changed since the compile.
@@ -1178,8 +1191,7 @@ fn current_text_hash(shared: &Shared, uri: &Uri, file: &str) -> Option<String> {
 
     let text = match shared.text(&kind) {
         Some(text) => text,
-        None if path.is_file() => fs::read_to_string(path).ok()?,
-        None => return None,
+        None => fs::read_to_string(path).ok()?,
     };
     Some(fingerprint(text))
 }
@@ -1238,7 +1250,7 @@ fn diagnostic(
     diagnostic: &rue_diagnostic::Diagnostic,
     supports_related: bool,
     paths: &Paths,
-    hashes: &mut HashMap<SourceKind, String>,
+    hashes: &mut HashMap<SourceKind, (Arc<str>, String)>,
 ) -> Diagnostic {
     let srcloc = &diagnostic.srcloc;
 

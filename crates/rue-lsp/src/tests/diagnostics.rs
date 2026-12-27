@@ -572,3 +572,28 @@ fn test_code_actions_for_a_spread_list_builtin() {
         "fn main(first: Int, rest: List<Int>) -> Int {\n    sum(...rest) + sum(first, ...rest)\n}\n",
     ));
 }
+
+#[test]
+fn test_quick_fix_requires_consistent_source_text() {
+    let project = TestProject::new(&[("main.rue", "abc")]);
+    let paths = crate::paths::Paths::default();
+    let mut hashes = HashMap::new();
+    let edit = |text| Edit::new(SrcLoc::new(source(&project, "main.rue", text), 0..1), "x");
+    let suggestion = |edits| Suggestion::new("Replace", edits, Applicability::MaybeIncorrect);
+    let first =
+        crate::suggestion_data(&suggestion(vec![edit("abc")]), &paths, &mut hashes).unwrap();
+    let second =
+        crate::suggestion_data(&suggestion(vec![edit("def")]), &paths, &mut hashes).unwrap();
+    assert_ne!(
+        first.changes.values().next().unwrap().text,
+        second.changes.values().next().unwrap().text
+    );
+    assert!(
+        crate::suggestion_data(
+            &suggestion(vec![edit("abc"), edit("def")]),
+            &paths,
+            &mut hashes
+        )
+        .is_none()
+    );
+}

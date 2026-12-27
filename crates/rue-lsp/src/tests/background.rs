@@ -671,6 +671,15 @@ async fn test_quick_fix_when_the_open_file_changes_target() {
     let diagnostics = client.diagnostics(&uri).await["diagnostics"].clone();
     assert_eq!(fixed_lines(&mut client, &uri, &diagnostics).await, [0]);
 
+    // A dangling symlink has no verifiable target, even with the buffer still open.
+    project.remove("main.rue");
+    project.symlink("main.rue", "missing.txt");
+    assert!(
+        fixed_lines(&mut client, &uri, &diagnostics)
+            .await
+            .is_empty()
+    );
+
     // While the editor holds a newer version, the path changes targets twice.
     project.remove("main.rue");
     project.write("other.txt", PLUS);
@@ -736,6 +745,7 @@ async fn test_replacing_a_symlink_or_its_target_keeps_new_diagnostics() {
     let uri = project.uri("main.rue");
     let mut client = Client::initialized().await;
     client.open(&uri, &format!("// unsaved\n{PLUS}")).await;
+    let mut previous = client.diagnostics(&uri).await["diagnostics"].clone();
     client.sync().await;
 
     for link in [false, true] {
@@ -757,5 +767,16 @@ async fn test_replacing_a_symlink_or_its_target_keeps_new_diagnostics() {
             fixed_lines(&mut client, &uri, &last["diagnostics"]).await,
             [1]
         );
+        let current = &last["diagnostics"];
+        // The text and URI match, but only one target is current, in either order.
+        for pair in [[&previous, current], [current, &previous]] {
+            let mixed = Value::Array(
+                pair.into_iter()
+                    .flat_map(|list| list.as_array().unwrap().iter().cloned())
+                    .collect(),
+            );
+            assert_eq!(fixed_lines(&mut client, &uri, &mixed).await, [1]);
+        }
+        previous.clone_from(current);
     }
 }
