@@ -1,4 +1,5 @@
 use super::*;
+use crate::{parse, verify_equivalence};
 
 #[test]
 fn comments_are_preserved_once() {
@@ -541,4 +542,20 @@ fn doc_comments_stay_next_to_their_declarations() {
             }
         "#]],
     );
+}
+
+/// The check of the output, which the formatter never fails itself.
+#[test]
+fn comments_around_a_removed_comma_cannot_change() {
+    let unchanged = |after: &str| {
+        let source = |list: &str| format!("fn main() -> Int {{\n    f(1, 2{list})\n}}\n");
+        let before = parse(&source(" /* a */, /* b */")).unwrap();
+        verify_equivalence(&before, &parse(&source(after)).unwrap()).is_ok()
+    };
+
+    assert!(unchanged(" /* a */ /* b */ "));
+    assert!(unchanged(" /* a */, /* b */"));
+    assert!(!unchanged(" /* b */ /* a */ "));
+    assert!(!unchanged(" /* a */ "));
+    assert!(!unchanged(" /* a */ /* a */ /* b */ "));
 }

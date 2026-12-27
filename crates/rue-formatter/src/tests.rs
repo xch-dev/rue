@@ -1556,6 +1556,38 @@ fn every_binary_operator_has_canonical_spacing() {
 }
 
 #[test]
+fn comments_on_both_sides_of_a_removed_trailing_comma_are_kept() {
+    check(
+        "struct Item<T /* a */, /* b */>{value:T,}fn example<T /* a */, /* b */>(value:T /* a */, /* b */)->(T,T /* a */, /* b */){let pair=(value,value /* a */, /* b */);let list=[value /* a */ /* b */, /* c */ /* d */];let item=Item{value:value /* a */, /* b */};consume::<T /* a */, /* b */>(pair,list,item /* a */, /* b */)}",
+        expect![[r#"
+            struct Item<T /* a */ /* b */ > {
+                value: T,
+            }
+
+            fn example<T /* a */ /* b */ >(value: T /* a */ /* b */ ) -> (T, T /* a */ /* b */ ) {
+                let pair = (value, value /* a */ /* b */ );
+                let list = [value /* a */ /* b */ /* c */ /* d */ ];
+                let item = Item { value: value /* a */ /* b */ };
+                consume::<T /* a */ /* b */ >(pair, list, item /* a */ /* b */ )
+            }
+        "#]],
+    );
+
+    // They're also kept when the list is broken, on either side of its comma
+    check(
+        "fn example() {\n    consume(\n        1,\n        2 /* a */, /* b */\n    )\n}",
+        expect![[r#"
+            fn example() {
+                consume(
+                    1,
+                    2 /* a */, /* b */
+                )
+            }
+        "#]],
+    );
+}
+
+#[test]
 fn flat_trailing_commas_are_removed_everywhere() {
     check(
         "struct Item<T,>{value:T,}fn example<T,>(value:T,)->(T,T,){let pair=(value,value,);let list=[value,];let item=Item{value:value,};consume::<T,>(pair,list,item,)}",
