@@ -861,6 +861,50 @@ fn reachable_references(db: &Database, root: HirId) -> HashMap<SymbolId, HashSet
     references
 }
 
+/// Every function whose body can run when a node is evaluated, as far as the program says: the
+/// functions and lambdas that it refers to, through bindings, constants and the bodies of those
+/// functions in turn. What a parameter holds isn't known here.
+fn reachable_functions(db: &Database, root: HirId) -> HashSet<SymbolId> {
+    let mut functions: HashSet<SymbolId> = HashSet::new();
+    let mut visited: HashSet<HirId> = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(hir) = stack.pop() {
+        if !visited.insert(hir) {
+            continue;
+        }
+        let node = db.hir(hir);
+        match node {
+            Hir::Reference(symbol) => match db.symbol(*symbol) {
+                Symbol::Binding(binding) => stack.push(binding.value.hir),
+                Symbol::Constant(constant) => stack.push(constant.value.hir),
+                Symbol::Function(function) => {
+                    functions.insert(*symbol);
+                    stack.push(function.body);
+                }
+                _ => {}
+            },
+            Hir::Lambda(symbol) | Hir::Program(symbol) => {
+                if let Symbol::Function(function) = db.symbol(*symbol) {
+                    functions.insert(*symbol);
+                    stack.push(function.body);
+                }
+            }
+            Hir::Block(block) => {
+                for statement in &block.statements {
+                    if let Statement::Let(symbol, _) = statement
+                        && let Symbol::Binding(binding) = db.symbol(*symbol)
+                    {
+                        stack.push(binding.value.hir);
+                    }
+                }
+            }
+            _ => {}
+        }
+        stack.extend(node.children());
+    }
+    functions
+}
+
 /// The solution data of an entrypoint: its parameters not marked `#[curried]`, which whoever
 /// provides the solution chooses.
 fn solution_parameters(db: &Database, function: &FunctionSymbol) -> HashSet<SymbolId> {
@@ -3427,7 +3471,9 @@ fn unchecked_recreates(
         let held: Vec<Vec<Flow>> = paths
             .iter()
             .map(|path| {
-                if path.chosen_elsewhere() {
+                // Nor does a part of a value whose parts aren't told apart: its solution data
+                // names all of them (see `Value::inexact`)
+                if path.chosen_elsewhere() || path.inexact {
                     Vec::new()
                 } else if path.taint.is_empty() {
                     vec![asserts_amount.clone()]
@@ -3467,7 +3513,6 @@ fn unchecked_recreates(
         if !classified.is_condition
             || !is_argument(classified, record, 0)
             || !record.structure
-            || record.from_cut
             || data[index]
             || region_raises(record.region, regions)
         {
@@ -3515,8 +3560,10 @@ fn unchecked_recreates(
         };
         let mut amount = amount.unwrap_or_default();
         amount.extend(identity.map(same_value));
-        // What a fold may drop doesn't tie the amount of a coin that it keeps
-        if !record.kept {
+        // What a fold may drop doesn't tie the amount of a coin that it keeps, and neither does
+        // what's passed to a recursive call, which may not output it. Either may be output,
+        // though, so what it pins is still a puzzle hash that can be the coin's own.
+        if !record.kept || record.from_cut {
             amount.clear();
         }
         if !amount.is_empty() {
@@ -4777,6 +4824,8 @@ struct Alternative {
     /// only holds curried values as they are, what's read from it is a destination, until
     /// something is computed from it in turn. Only alternatives have it.
     reads_curried: bool,
+    /// See `Value::inexact`.
+    inexact: bool,
 }
 
 impl Alternative {
@@ -5945,7 +5994,11 @@ impl Walker<'_> {
         value.pure = precise;
         value.bare = base.bare;
         value.view = base.view;
+        value.inexact = base.inexact || (!precise && !base.taint.is_empty());
         value.split_projection(read_paths(&base.alternatives, read, true));
+        for alternative in &mut value.alternatives {
+            alternative.inexact |= value.inexact && !alternative.taint.is_empty();
+        }
     }
 
     /// Reads a value as the type that `unchecked_cast` gives it. It's the same value, but its fields
@@ -7805,6 +7858,7 @@ impl Walker<'_> {
                     // The callee expression itself can capture solution data — a closure over
                     // a solution value calls with no arguments at all — so its taint is
                     // reported too.
+                    self.mark_reentered(hir, call.function, env);
                     let callee_value = self.value_of(call.function, env, FIELDS_DEPTH);
                     for entry in &callee_value.taint {
                         self.unexamined.push(Unexamined {
@@ -9123,6 +9177,40 @@ impl Walker<'_> {
         id
     }
 
+    /// Marks the bodies being walked that a call that the output walk doesn't follow can run
+    /// again (`Region::recursive`): a function that calls itself through a callee that an `if`
+    /// chooses, or that's read out of a struct, is as much a loop as one that calls itself by
+    /// name. The callee is one of the functions that `visible_callees` finds, each of which can
+    /// call any function that its body refers to. If it can also be something that isn't
+    /// found, anything may run again, so no two branches are told apart any more.
+    fn mark_reentered(&mut self, call: HirId, callee: HirId, env: &Env) {
+        let (callees, elsewhere) = self.visible_callees(callee, env);
+        if elsewhere || callees.is_empty() {
+            self.regions[0].recursive = true;
+            return;
+        }
+        let mut reached = reachable_functions(self.db, call);
+        for (symbol, function, _) in &callees {
+            reached.insert(*symbol);
+            reached.extend(reachable_functions(self.db, function.body));
+        }
+        for index in 0..self.body_stack.len() {
+            let (walked, root) = self.body_stack[index];
+            if reached.contains(&walked) {
+                self.regions[root].recursive = true;
+            }
+        }
+        // One that's being walked without a body of its own, such as the entrypoint
+        let walked = |symbol: &SymbolId| self.body_stack.iter().any(|(body, _)| body == symbol);
+        if self
+            .visiting
+            .iter()
+            .any(|symbol| reached.contains(symbol) && !walked(symbol))
+        {
+            self.regions[0].recursive = true;
+        }
+    }
+
     /// The function a call targets, if its body is visible: a direct reference or lambda, or
     /// one reached through a binding, a constant, a cast, or a parameter holding a function
     /// value (walked to the argument it was called with). Returns the function, its symbol,
@@ -9808,7 +9896,11 @@ fn read_field(base: &Value, name: &str, is_struct: bool, structural: bool) -> Va
     value.vouched = base.vouched;
     value.pure = precise && structural;
     value.bare = base.bare && structural;
+    value.inexact = base.inexact || (structural && !precise && !base.taint.is_empty());
     value.split_projection(read_paths(&base.alternatives, read, structural));
+    for alternative in &mut value.alternatives {
+        alternative.inexact |= value.inexact && !alternative.taint.is_empty();
+    }
     value
 }
 
@@ -9994,6 +10086,14 @@ struct Value {
     /// The layout that the value is read as, if it's not the one that it was given: a field that's
     /// read from it is only the same one as another that's read as the same layout.
     view: Option<u64>,
+    /// Whether the value is a part of what its solution data names, and which part isn't known:
+    /// it's read from a value whose fields aren't told apart, such as one that's cast to another
+    /// layout, so `p.first` and `p.rest.first` both name all of the parameter that `p` is. For a
+    /// use that's the safe side, since the whole parameter is reported. For what an assertion
+    /// asserts it isn't: asserting one part would cover every other. So an assertion of the
+    /// coin's amount asserts none of the solution data on such a path (see
+    /// `unchecked_recreates`), and only ties what's built from the very value that it asserts.
+    inexact: bool,
 }
 
 /// The cap on how many alternatives a value can carry before they're split into one
@@ -10024,6 +10124,7 @@ impl Value {
             direct: self.direct,
             computed: self.computed,
             reads_curried: false,
+            inexact: self.inexact,
         }]
     }
 
@@ -10203,20 +10304,36 @@ impl Value {
             };
             list = rest;
         }
-        if !list.fields.contains_key("first") && !list.taint.is_empty() {
+        // What's left is read like a part of a value whose parts aren't told apart (see
+        // `read_field`): an item of it is any of what it holds, and may be what's curried in
+        // it, or computed from that. A list with nothing from the solution has items too, if
+        // it holds something curried or comes from where the analysis can't see.
+        let holds = !list.taint.is_empty() || list.curried || list.computed || list.unknown;
+        if !list.fields.contains_key("first") && holds {
             let mut rest = Value {
                 taint: list.taint.clone(),
                 unknown: list.unknown,
                 opaque: list.opaque,
                 direct: list.direct,
+                computed: list.computed,
+                curried: list.curried && (list.taint.is_empty() || list.vouched),
+                vouched: list.vouched,
+                bare: list.bare,
+                inexact: list.inexact || !list.taint.is_empty(),
                 ..Value::default()
             };
             // What a loop builds from the later items is bound by what it builds each from
-            rest.alternatives = if list.repeats && !items.is_empty() {
-                rest.single_alternative()
+            if list.repeats && !items.is_empty() {
+                rest.alternatives = rest.single_alternative();
             } else {
-                split_entries(rest.single_alternative())
-            };
+                rest.split_projection(list.paths());
+                for alternative in &mut rest.alternatives {
+                    alternative.inexact |= !alternative.taint.is_empty();
+                }
+                if rest.alternatives.is_empty() {
+                    rest.set_single_alternative();
+                }
+            }
             items.push(rest);
         }
         items
@@ -10230,7 +10347,7 @@ impl Value {
 /// stop being recognized as the coin's own. A path with no solution data is kept as it is, so a
 /// value that's curried, or fixed, on some path still is after the split.
 fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
-    let mut seen: HashSet<(Entry, [bool; 7])> = HashSet::new();
+    let mut seen: HashSet<(Entry, [bool; 8])> = HashSet::new();
     let mut split: Vec<Alternative> = Vec::new();
     for alternative in alternatives {
         if alternative.taint.is_empty() {
@@ -10252,6 +10369,7 @@ fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
             alternative.reads_curried,
             pure,
             alternative.computed,
+            alternative.inexact,
         ];
         for entry in alternative.taint {
             if seen.insert((entry.clone(), flags)) {
@@ -10265,6 +10383,7 @@ fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
                     direct: alternative.direct,
                     computed: alternative.computed,
                     reads_curried: alternative.reads_curried,
+                    inexact: alternative.inexact,
                 });
             }
         }
@@ -10357,6 +10476,7 @@ fn combine(a: Vec<Alternative>, b: Vec<Alternative>) -> Vec<Alternative> {
                 direct: x.direct || y.direct,
                 computed: x.computed || y.computed,
                 reads_curried: x.reads_curried || y.reads_curried,
+                inexact: x.inexact || y.inexact,
             });
         }
     }
