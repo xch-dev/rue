@@ -1918,3 +1918,349 @@ export fn coin_moves_between_fields(
 ) -> List<Condition> {
     coin_moves(amounts, vault).coins
 }
+
+struct Branches {
+    amount: Int,
+    left: Branches | nil,
+    right: Branches | nil,
+}
+
+fn drops_right(tree: Branches | nil, vault: Vault) -> List<Condition> {
+    if tree is nil {
+        return nil;
+    }
+    let right = drops_right(tree.right, vault);
+    [
+        AssertMyAmount { amount: tree.amount },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: tree.amount },
+        ...drops_right(tree.left, vault),
+        ...if right is nil {
+            nil
+        } else {
+            right.rest
+        },
+    ]
+}
+
+// Reported (computed), in `drops_right`: the function calls itself twice. All of what the call for
+// the left side returned is kept, which says nothing about the right side's, whose first
+// condition, the assertion, is dropped.
+export fn two_calls_one_kept(#[curried] vault: Vault, tree: Branches) -> List<Condition> {
+    drops_right(tree, vault)
+}
+
+fn keeps_sides(tree: Branches | nil, vault: Vault) -> List<Condition> {
+    if tree is nil {
+        return nil;
+    }
+    [
+        AssertMyAmount { amount: tree.amount },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: tree.amount },
+        ...keeps_sides(tree.left, vault),
+        ...keeps_sides(tree.right, vault),
+    ]
+}
+
+// Not reported: all of what each of the two calls returned is kept.
+export fn two_calls_both_kept(#[curried] vault: Vault, tree: Branches) -> List<Condition> {
+    keeps_sides(tree, vault)
+}
+
+fn calls_dropper(amounts: List<Int>, vault: Vault) -> List<Condition> {
+    if amounts is nil {
+        return nil;
+    }
+    let calls = Calls { below: without_first, count: 1 };
+    [
+        AssertMyAmount { amount: amounts.first },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: amounts.first },
+        ...calls.below(amounts.rest, vault),
+    ]
+}
+
+fn without_first(amounts: List<Int>, vault: Vault) -> List<Condition> {
+    let below = calls_dropper(amounts, vault);
+    if below is nil {
+        nil
+    } else {
+        below.rest
+    }
+}
+
+// Reported (computed), in `calls_dropper`: everything that the stored callee returns is output,
+// but that callee is another function, which runs this one again and drops the assertion from
+// what it returned.
+export fn stored_callee_drops(#[curried] vault: Vault, amounts: List<Int>) -> List<Condition> {
+    calls_dropper(amounts, vault)
+}
+
+fn calls_keeper(amounts: List<Int>, vault: Vault) -> List<Condition> {
+    if amounts is nil {
+        return nil;
+    }
+    let calls = Calls { below: as_it_is, count: 1 };
+    [
+        AssertMyAmount { amount: amounts.first },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: amounts.first },
+        ...calls.below(amounts.rest, vault),
+    ]
+}
+
+fn as_it_is(amounts: List<Int>, vault: Vault) -> List<Condition> {
+    if amounts is nil {
+        return nil;
+    }
+    calls_keeper(amounts, vault)
+}
+
+// Not reported: the stored callee returns what this function returned as it is.
+export fn stored_callee_keeps(#[curried] vault: Vault, amounts: List<Int>) -> List<Condition> {
+    calls_keeper(amounts, vault)
+}
+
+type Moves = fn(amounts: List<Int>, vault: Vault) -> Apart;
+
+struct Movers {
+    below: Moves,
+    count: Int,
+}
+
+fn coin_moves_stored(amounts: List<Int>, vault: Vault) -> Apart {
+    if amounts is nil {
+        return Apart { coins: nil, asserts: nil };
+    }
+    let movers = Movers { below: coin_moves_stored, count: 1 };
+    let below = movers.below(amounts.rest, vault);
+    Apart {
+        coins: below.asserts,
+        asserts: [CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: amounts.first }],
+    }
+}
+
+// Reported (computed), in `coin_moves_stored`: like `coin_moves_between_fields`, with the function
+// calling itself through a struct's field.
+export fn coin_moves_through_stored(
+    #[curried] vault: Vault,
+    amounts: List<Int>,
+) -> List<Condition> {
+    coin_moves_stored(amounts, vault).coins
+}
+
+type Reads = fn(step: Step) -> Condition;
+
+fn skips_some(step: Step) -> Condition {
+    if step.note > 1 {
+        Remark { rest: 1 }
+    } else {
+        step.condition
+    }
+}
+
+// Reported (computed): the callee that an `if` chooses isn't followed, and can output the
+// condition in the struct that it's given, though the call is an item of the list and the struct
+// isn't a condition.
+export fn struct_given_to_chosen(
+    #[curried] vault: Vault,
+    amount: Int,
+    first: Bool,
+) -> List<Condition> {
+    let reads: Reads = if first {
+        condition_of
+    } else {
+        skips_some
+    };
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash(amount) },
+        reads(Step {
+            note: 0,
+            condition: CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount },
+        }),
+    ]
+}
+
+// Not reported: the same with the amount asserted next to the call.
+export fn struct_given_tied(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    withdrawal: Int,
+    first: Bool,
+) -> List<Condition> {
+    let reads: Reads = if first {
+        condition_of
+    } else {
+        skips_some
+    };
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash(withdrawal) },
+        AssertMyAmount { amount: my_amount },
+        reads(Step {
+            note: 0,
+            condition: CreateCoin {
+                puzzle_hash: vault_puzzle_hash(vault),
+                amount: my_amount - withdrawal,
+            },
+        }),
+    ]
+}
+
+struct Counted {
+    conditions: List<Condition>,
+    total: Int,
+}
+
+fn left_after(amounts: List<Int>, vault: Vault, my_amount: Int) -> Counted {
+    if amounts is nil {
+        return Counted { conditions: nil, total: 0 };
+    }
+    let below = left_after(amounts.rest, vault, my_amount);
+    let total = below.total + amounts.first;
+    Counted {
+        conditions: [
+            AssertMyAmount { amount: my_amount },
+            CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: my_amount - total },
+        ],
+        total,
+    }
+}
+
+// Not reported: only the outermost call's conditions are output. The other field is a sum that's
+// computed from the call inside, which outputs nothing of what that call returned.
+export fn total_next_to_conditions(
+    #[curried] vault: Vault,
+    amounts: List<Int>,
+    my_amount: Int,
+) -> List<Condition> {
+    left_after(amounts, vault, my_amount).conditions
+}
+
+fn maybe_apart(vault: Vault, my_amount: Int, withdrawal: Int, skip: Bool) -> Apart {
+    if skip {
+        return Apart { coins: nil, asserts: nil };
+    }
+    Apart {
+        coins: [CreateCoin {
+            puzzle_hash: vault_puzzle_hash(vault),
+            amount: my_amount - withdrawal,
+        }],
+        asserts: [AssertMyAmount { amount: my_amount }],
+    }
+}
+
+// Not reported: the two fields are of one call's result, which returns by one path, so the coin
+// is output along with the assertion that's returned with it.
+export fn fields_of_one_call(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    withdrawal: Int,
+    skip: Bool,
+) -> List<Condition> {
+    let apart = maybe_apart(vault, my_amount, withdrawal, skip);
+    [...apart.asserts, ...apart.coins]
+}
+
+fn apart_crossed(vault: Vault, my_amount: Int, withdrawal: Int, skip: Bool) -> Apart {
+    if skip {
+        return Apart {
+            coins: [CreateCoin {
+                puzzle_hash: vault_puzzle_hash(vault),
+                amount: my_amount - withdrawal,
+            }],
+            asserts: nil,
+        };
+    }
+    Apart { coins: nil, asserts: [AssertMyAmount { amount: my_amount }] }
+}
+
+// Reported (computed), in `apart_crossed`: the coin is returned on one path and the assertion on
+// the other.
+export fn fields_on_other_paths(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    withdrawal: Int,
+    skip: Bool,
+) -> List<Condition> {
+    let apart = apart_crossed(vault, my_amount, withdrawal, skip);
+    [...apart.asserts, ...apart.coins]
+}
+
+fn both_from_nil(amounts: List<Int>, vault: Vault) -> Apart {
+    if amounts is nil {
+        return Apart { coins: nil, asserts: nil };
+    }
+    let below = both_from_nil(amounts.rest, vault);
+    Apart {
+        coins: [
+            CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: amounts.first },
+            ...below.coins,
+        ],
+        asserts: [AssertMyAmount { amount: amounts.first }, ...below.asserts],
+    }
+}
+
+// Not reported: like `fields_both_kept`, with a base case that returns nothing in either field.
+export fn fields_both_kept_from_nil(
+    #[curried] vault: Vault,
+    amounts: List<Int>,
+) -> List<Condition> {
+    let apart = both_from_nil(amounts, vault);
+    [...apart.asserts, ...apart.coins]
+}
+
+// Reported (computed): a fold over a struct keeps the coins of every item in one field and only
+// the last assertion in the other.
+export fn fold_fields_apart(#[curried] vault: Vault, amounts: List<Int>) -> List<Condition> {
+    let apart = for amount in amounts fold so_far = (Apart { coins: nil, asserts: nil }) {
+        Apart {
+            coins: [CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount }, ...so_far.coins],
+            asserts: [AssertMyAmount { amount }],
+        }
+    };
+    [...apart.asserts, ...apart.coins]
+}
+
+struct Kids {
+    amount: Int,
+    kids: List<Kids>,
+}
+
+fn all_but_first(conditions: List<Condition>) -> List<Condition> {
+    if conditions is nil {
+        nil
+    } else {
+        conditions.rest
+    }
+}
+
+fn drops_kids(tree: Kids, vault: Vault) -> List<Condition> {
+    let below = for kid in tree.kids fold so_far: List<Condition> = nil {
+        [...drops_kids(kid, vault), ...all_but_first(so_far)]
+    };
+    [
+        AssertMyAmount { amount: tree.amount },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: tree.amount },
+        ...below,
+    ]
+}
+
+// Reported (computed), in `drops_kids`: the function calls itself for each item of a list, in a
+// fold that drops the first condition of what it has so far, which is the assertion of the call
+// for the item after.
+export fn fold_drops_calls(#[curried] vault: Vault, tree: Kids) -> List<Condition> {
+    drops_kids(tree, vault)
+}
+
+fn keeps_kids(tree: Kids, vault: Vault) -> List<Condition> {
+    let below = for kid in tree.kids fold so_far: List<Condition> = nil {
+        [...keeps_kids(kid, vault), ...so_far]
+    };
+    [
+        AssertMyAmount { amount: tree.amount },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: tree.amount },
+        ...below,
+    ]
+}
+
+// Not reported: the fold keeps all of what each call returned.
+export fn fold_keeps_calls(#[curried] vault: Vault, tree: Kids) -> List<Condition> {
+    keeps_kids(tree, vault)
+}

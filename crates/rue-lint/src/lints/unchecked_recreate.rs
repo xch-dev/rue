@@ -24,7 +24,10 @@
 //!   `if`, and in a loop or a recursive function that one too, since another iteration can take
 //!   the other branch, also when the function calls itself through a callee that an `if` chooses
 //!   or that's stored in a struct, or through a function that it gives to another one. A pin
-//!   counts wherever it may be output, such as in a field of a struct that a helper reads from;
+//!   counts wherever it may be output, such as in a field of a struct that a helper reads from
+//!   or that's given to a call that isn't followed. A pin that a function returns on one path
+//!   isn't output along with a coin that it returns on another, when two fields of one call's
+//!   result are read in the same place;
 //!   or
 //! - **computed** from a `#[curried]` value: the puzzle's own hash, which it can only know by
 //!   being given it when the coin is created, with the state that the next coin has. A
@@ -54,7 +57,12 @@
 //! its own item picks, leaves the earlier coins with nothing that's asserted. A function calls
 //! itself by name, through a callee that the analysis doesn't follow, or through a function that
 //! it gives to a callee from outside of the puzzle; if it returns a struct, each field has to
-//! keep its own part of what the call inside returned.
+//! keep its own part of what the call inside returned. If it calls itself more than once, also
+//! once for each item of a list, what each of those calls returned has to be kept. A callee that
+//! isn't followed has to return what the function returned as it is: one that drops a part of it
+//! leaves nothing that's known to be kept. A coin in a struct that's given to a call that isn't
+//! followed is examined, since the callee can output it. And two fields of what one call returned
+//! (`[...out.asserts, ...out.coins]`) are matched by the path that the call returns by.
 //!
 //! The analysis ([`rue_hir::solution_flows`]) shares one walk with `malleable_condition`,
 //! `passthrough_conditions` and `unbound_announcement`.
@@ -73,7 +81,9 @@
 //! computed from a `#[curried]` value is taken for a recreation, and so is a destination that a
 //! recursive function picks out of a curried list; an amount that the puzzle fixes isn't
 //! reported, though the coin may hold more; an amount that an inner puzzle chooses isn't judged,
-//! even where the layer has rules about it; a `CreateCoin` that's built by a cast, passed
+//! even where the layer has rules about it; a `CreateCoin` that's built inside of a function
+//! that's given to a callee from outside of the puzzle, or inside of one of several functions
+//! that a callee is chosen from, isn't examined; a `CreateCoin` that's built by a cast, passed
 //! through from the solution or returned by an inner puzzle isn't examined; a coin id that's
 //! hashed with `sha256` instead of `coinid` asserts nothing that's recognized; and that the coin
 //! itself is one that the puzzle made (its lineage) isn't checked.
