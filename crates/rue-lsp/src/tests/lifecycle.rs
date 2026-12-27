@@ -812,7 +812,7 @@ async fn test_recreated_file_refreshes_root_callers() {
     let caller = "fn main() -> Int { outer::inner::scratch::value() }";
     let outer = project.uri("outer/main.rue");
     let main = project.uri("main.rue");
-    for root_last in [false, true] {
+    for (root_last, batched) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut client = Client::initialized().await;
         let mut files = [(&main, caller), (&outer, SOURCE)];
         if root_last {
@@ -823,8 +823,23 @@ async fn test_recreated_file_refreshes_root_callers() {
             client.sync().await;
         }
 
+        // Another event in the same batch can schedule the outer project first.
+        let manifest = project.uri("outer/Rue.toml");
+        let changes = |event| {
+            let mut changes = vec![(&scratch, event)];
+            if batched {
+                changes.push((&manifest, CHANGED));
+            }
+            changes
+        };
+        let expected = if root_last {
+            "outer/main.rue: []"
+        } else {
+            "outer/main.rue: [2]"
+        };
+
         project.remove(path);
-        client.watched(&[(&scratch, DELETED)]).await;
+        client.watched(&changes(DELETED)).await;
         let deleted = project.published(&client.sync().await);
         assert!(
             deleted.contains(&"main.rue: [1]".to_string()),
@@ -832,14 +847,10 @@ async fn test_recreated_file_refreshes_root_callers() {
         );
 
         project.write(path, source);
-        client.watched(&[(&scratch, CREATED)]).await;
+        client.watched(&changes(CREATED)).await;
         let created = project.published(&client.sync().await);
         assert!(created.contains(&"main.rue: []".to_string()), "{created:?}");
-        let expected = if root_last {
-            "outer/main.rue: []"
-        } else {
-            "outer/main.rue: [2]"
-        };
+        assert!(deleted.contains(&expected.to_string()), "{deleted:?}");
         assert!(created.contains(&expected.to_string()), "{created:?}");
         assert!(
             created.contains(&"outer/Rue.toml: []".to_string()),

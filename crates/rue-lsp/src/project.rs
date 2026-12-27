@@ -126,7 +126,28 @@ impl State {
 
         let mut lookups = edited.to_vec();
         let mut removed = Vec::new();
-        let mut entrypoints = Vec::new();
+
+        // A watched file can disappear from all its projects or be new to them (including
+        // after deletion or a failed load). Find those projects before compiling any of them:
+        // another event in the batch may already trigger one but leave callers in another
+        // out of date.
+        let watched = changed
+            .iter()
+            .filter_map(|path| Some((path, paths::canonical(path)?)))
+            .collect::<Vec<_>>();
+        let added_or_removed = watched
+            .iter()
+            .filter(|(client_path, _)| client_path.extension().is_some_and(|ext| ext == "rue"))
+            .filter(|(_, path)| {
+                let kind = SourceKind::File(path.to_string_lossy().into_owned());
+                !path.is_file()
+                    || !self
+                        .published
+                        .values()
+                        .any(|tracked| tracked.files.contains(&kind))
+            })
+            .collect::<Vec<_>>();
+        let mut enclosing = IndexMap::new();
 
         // A project may not exist anymore, or may have become part of another one (for example,
         // if a manifest was deleted, or created in a parent directory). Its files are cleared, and
@@ -135,10 +156,17 @@ impl State {
             if let Some(found) = FoundProject::find(&tracked.path)
                 && &found.key == key
             {
-                if !changed.is_empty()
-                    && let Ok(project) = found.project
+                if !added_or_removed.is_empty()
+                    && let Ok(project) = &found.project
                 {
-                    entrypoints.push((key, project.entrypoint));
+                    // A symlink within an entrypoint may put the canonical file outside it.
+                    let root = project.entrypoint.canonicalize().ok();
+                    if added_or_removed.iter().any(|(client_path, path)| {
+                        client_path.starts_with(&project.entrypoint)
+                            || root.as_ref().is_some_and(|root| path.starts_with(root))
+                    }) {
+                        enclosing.insert(key.clone(), found);
+                    }
                 }
                 continue;
             }
@@ -165,9 +193,15 @@ impl State {
         for path in changed {
             if let Some(project) = FoundProject::find(path)
                 && self.published.contains_key(&project.key)
+                && !enclosing.contains_key(&project.key)
             {
                 projects.entry(project.key.clone()).or_insert(project);
             }
+        }
+
+        // Preserve publication order among the projects that share a recreated file.
+        for (key, project) in enclosing {
+            projects.entry(key).or_insert(project);
         }
 
         let mut compiled = removed
@@ -180,48 +214,22 @@ impl State {
             )
             .collect::<Vec<_>>();
 
-        // A nested project may exclude a changed file. Refresh the last project that reported
-        // it, even after eviction.
+        // A nested project may exclude a changed file. If so, refresh the last project that
+        // reported it, including when an edit is discarded on close or its compile was evicted.
         let mut providers = HashSet::new();
-        let mut unreported = Vec::new();
-        let edits = edited.iter().map(|path| (path, false));
-        let watched = changed.iter().map(|path| (path, true));
-        for (client_path, on_disk) in edits.chain(watched) {
-            let Some(path) = paths::canonical(client_path) else {
-                continue;
-            };
+        let edits = edited.iter().filter_map(|path| paths::canonical(path));
+        for path in edits.chain(watched.into_iter().map(|(_, path)| path)) {
             let kind = SourceKind::File(path.to_string_lossy().into_owned());
-            if compiled
+            if !compiled
                 .iter()
                 .any(|project| project.diagnostics.contains_key(&kind))
-            {
-                continue;
-            }
-
-            if let Some((key, _)) = self
-                .published
-                .iter()
-                .rev()
-                .find(|(_, tracked)| tracked.files.contains(&kind))
+                && let Some((key, _)) = self
+                    .published
+                    .iter()
+                    .rev()
+                    .find(|(_, tracked)| tracked.files.contains(&kind))
             {
                 providers.insert(key);
-            } else if on_disk && client_path.extension().is_some_and(|ext| ext == "rue") {
-                unreported.push((client_path, path));
-            }
-        }
-
-        // Recreated files and files that failed to load have no previous publisher. Refresh
-        // every tracked project that can include them, since each may have its own callers.
-        // A symlink within an entrypoint may put the canonical file outside it.
-        if !unreported.is_empty() {
-            for (key, entrypoint) in entrypoints {
-                let root = entrypoint.canonicalize().ok();
-                if unreported.iter().any(|(client_path, path)| {
-                    client_path.starts_with(&entrypoint)
-                        || root.as_ref().is_some_and(|root| path.starts_with(root))
-                }) {
-                    providers.insert(key);
-                }
             }
         }
 
@@ -240,6 +248,7 @@ impl State {
                         .flat_map(|tracked| &tracked.files)
                         .filter(|kind| !compiled.diagnostics.contains_key(*kind))
                 })
+                .cloned()
                 .collect::<HashSet<_>>();
 
             if providers.is_empty() && dropped.is_empty() {
@@ -249,9 +258,7 @@ impl State {
             start = compiled.len();
             for (key, tracked) in &self.published {
                 if !projects.contains_key(key)
-                    && (providers.contains(key)
-                        || (!dropped.is_empty()
-                            && tracked.files.iter().any(|kind| dropped.contains(kind))))
+                    && (providers.contains(key) || !tracked.files.is_disjoint(&dropped))
                     && let Some(project) = FoundProject::find(&tracked.path)
                     && &project.key == key
                 {
