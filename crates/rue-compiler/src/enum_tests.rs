@@ -120,3 +120,36 @@ fn main(shape: Shape) -> Int {{
 
     assert_eq!(main_program(&matched), main_program(&chain));
 }
+
+/// Comparing each pattern to the remaining variants used to compare their recursive
+/// payloads even for distinct tags (about 1.8 million steps here). Count the types
+/// retained in the arena too, since unused placeholders cost space but no extra steps.
+#[test]
+fn matching_a_large_recursive_enum() {
+    use std::fmt::Write;
+
+    let mut variants = String::new();
+    let mut arms = String::new();
+    for i in 0..20 {
+        writeln!(variants, "S{i} {{ a: Int, next: Step }},").unwrap();
+        writeln!(
+            arms,
+            "Step::S{i} {{ a, next }} => go(next, x + a * {}),",
+            i + 2
+        )
+        .unwrap();
+    }
+    let source = format!(
+        "enum Step {{ {variants} End, }}
+         fn go(step: Step, x: Int) -> Int {{
+             match step {{ {arms} Step::End => x, }}
+         }}
+         fn main(step: Step, x: Int) -> Int {{ go(step, x) }}"
+    );
+
+    let (compiled, steps) = rue_types::count_steps(|| compile(&source));
+    compiled.assert_no_errors();
+    assert!(steps < 450_000, "took {steps} steps");
+    let types = compiled.ctx.types().len();
+    assert!(types < 90_000, "allocated {types} types");
+}

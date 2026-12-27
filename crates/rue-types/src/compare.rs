@@ -1430,7 +1430,14 @@ impl ComparisonContext<'_> {
         } else {
             Monotone::Nested
         };
-        self.monotone.insert(id, monotone);
+        // Every part of a direct type is direct too. Checks and narrowing
+        // compare each variant separately, and each can reach the whole enum.
+        if monotone == Monotone::Direct {
+            self.monotone
+                .extend(reachable.into_iter().map(|ty| (ty, monotone)));
+        } else {
+            self.monotone.insert(id, monotone);
+        }
         monotone
     }
 
@@ -1582,6 +1589,33 @@ fn holds_without_inference(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TooComplex;
 
+/// A pair with a literal in its first field, such as an enum variant. The inner
+/// type of a struct is a reference until it has been substituted.
+fn tag(arena: &Arena<Type>, ty: TypeId) -> Option<&[u8]> {
+    let mut ty = ty;
+    if let Type::Struct(s) = &arena[ty] {
+        ty = s.inner;
+        if let Type::Ref(inner) = arena[ty] {
+            ty = inner;
+        }
+    }
+
+    let Type::Pair(pair) = &arena[ty] else {
+        return None;
+    };
+    let Type::Atom(atom) = &arena[pair.first] else {
+        return None;
+    };
+    match &atom.restriction {
+        Some(AtomRestriction::Value(value)) => Some(value),
+        _ => None,
+    }
+}
+
+fn different_tags(arena: &Arena<Type>, lhs: TypeId, rhs: TypeId) -> bool {
+    tag(arena, lhs).is_some_and(|a| tag(arena, rhs).is_some_and(|b| a != b))
+}
+
 /// Like `compare_with_inference_limited`, but a comparison that gives up is `Invalid`.
 pub fn compare_with_inference(
     arena: &mut Arena<Type>,
@@ -1602,6 +1636,12 @@ pub fn compare_with_inference_limited(
     rhs: TypeId,
     infer: Option<&mut Inference>,
 ) -> Result<Comparison, TooComplex> {
+    // A match compares each remaining variant with each pattern. Avoid copying
+    // both recursive types for every pair of distinct tags.
+    if infer.is_none() && different_tags(arena, lhs, rhs) {
+        return Ok(Comparison::Invalid);
+    }
+
     // Whether a type is compared with itself, whatever substituting gives each side
     let same = lhs == rhs;
     let lhs = substitute(arena, lhs);
@@ -1830,6 +1870,17 @@ fn compare_impl_inner(
     // The comparison that started from an empty stack is unwinding, to iterate instead
     if ctx.fixpoint && ctx.fixpoint_memo.abandoned() {
         return Comparison::Assign;
+    }
+
+    // Comparing two recursive unions reaches every pair of variants. A tag
+    // mismatch settles the result, but even a failed comparison can collect
+    // inference candidates or put bounds on a function's generic parameters.
+    if ctx.infer.is_none()
+        && ctx.lhs_env.is_none()
+        && ctx.rhs_env.is_none()
+        && different_tags(arena, lhs, rhs)
+    {
+        return Comparison::Invalid;
     }
 
     let (bindings, binders) = ctx.bindings(arena, lhs, rhs);
@@ -2857,6 +2908,21 @@ mod tests {
         // Without a summary on one side, the other's is kept
         let joined = (Comparison::Invalid, None).join(&(Comparison::Assign, Some(int.clone())));
         assert_eq!(joined, (Comparison::Invalid, Some(int)));
+    }
+
+    #[test]
+    fn direct_recursive_union_caches_its_members() {
+        let mut db = crate::test_types::Db::new();
+        let list = db.declare_alias("List", &[]);
+        let cons = db.pair(db.builtins.int, list);
+        let nil = db.builtins.nil;
+        let union = db.union(&[cons, nil]);
+        db.define(list, union);
+
+        let mut ctx = ComparisonContext::default();
+        assert_eq!(ctx.monotonicity(&db.arena, list), Monotone::Direct);
+        assert_eq!(ctx.monotone[&cons], Monotone::Direct);
+        assert_eq!(ctx.monotone[&nil], Monotone::Direct);
     }
 
     #[test]

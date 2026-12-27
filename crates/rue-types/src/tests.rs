@@ -1294,6 +1294,21 @@ mod inference {
     }
 
     #[test]
+    fn different_tags_still_collect_candidates() {
+        let mut db = Db::new();
+        let t = db.generic("T");
+        let int = db.builtins.int;
+        let one = db.literal(AtomSemantic::Int, &[1]);
+        let two = db.literal(AtomSemantic::Int, &[2]);
+        let lhs = db.pair(one, int);
+        let rhs = db.pair(two, t);
+        let mut infer = Inference::new([t]);
+
+        assert_eq!(db.infer(lhs, rhs, &mut infer), Comparison::Invalid);
+        assert_eq!(candidates(&infer, t).lower, [int]);
+    }
+
+    #[test]
     fn covariant() {
         let mut db = Db::new();
         let int = db.builtins.int;
