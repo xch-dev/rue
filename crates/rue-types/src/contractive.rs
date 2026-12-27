@@ -1,8 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use id_arena::Arena;
-
-use crate::{Alias, Struct, Type, TypeId, grow_stack, substitute_instances};
+use crate::{Alias, Arena, Struct, Type, TypeId, grow_stack, substitute_instances};
 
 /// Returns `true` if the type can reach itself without passing through a pair or function type.
 ///

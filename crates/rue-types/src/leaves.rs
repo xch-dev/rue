@@ -4,9 +4,7 @@
 
 use std::{convert::Infallible, ops::ControlFlow};
 
-use id_arena::Arena;
-
-use crate::{FxHashSet, Type, TypeId, grow_stack, step};
+use crate::{Arena, FxHashSet, Type, TypeId, grow_stack, step};
 
 /// What a walk over the leaves of a type goes through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

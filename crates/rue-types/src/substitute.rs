@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use id_arena::Arena;
 use indexmap::IndexMap;
 use log::{Level, log_enabled, trace};
 
 use crate::{
-    Alias, FunctionParameter, FunctionType, FxHashMap, FxHashSet, FxIndexMap, FxIndexSet, Pair,
-    Struct, Type, TypeId, Union, grow_stack, step, stringify_substituted,
+    Alias, Arena, FunctionParameter, FunctionType, FxHashMap, FxHashSet, FxIndexMap, FxIndexSet,
+    Pair, Struct, Type, TypeId, Union, grow_stack, step, stringify_substituted,
 };
 
 pub fn substitute(arena: &mut Arena<Type>, id: TypeId) -> TypeId {

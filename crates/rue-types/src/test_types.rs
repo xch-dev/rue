@@ -7,14 +7,13 @@
 
 use std::collections::HashMap;
 
-use id_arena::Arena;
 use indexmap::IndexSet;
 use rue_diagnostic::Name;
 
 use crate::{
-    Alias, Apply, Atom, AtomRestriction, AtomSemantic, BuiltinTypes, Comparison, FunctionParameter,
-    FunctionType, Generic, Inference, Pair, Struct, Type, TypeId, Union, compare,
-    compare_with_inference, stringify,
+    Alias, Apply, Arena, Atom, AtomRestriction, AtomSemantic, BuiltinTypes, Comparison,
+    FunctionParameter, FunctionType, Generic, Inference, Pair, Struct, Type, TypeId, Union,
+    compare, compare_with_inference, stringify,
 };
 
 pub(crate) struct Db {

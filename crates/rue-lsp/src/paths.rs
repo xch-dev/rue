@@ -89,6 +89,15 @@ impl Paths {
         lock(&self.documents).contains_key(kind)
     }
 
+    /// The paths the client uses for the files that are open in the editor.
+    pub fn open_paths(&self) -> Vec<PathBuf> {
+        lock(&self.documents)
+            .values()
+            .flatten()
+            .filter_map(uri_to_path)
+            .collect()
+    }
+
     /// The path the client uses for a file that's open in the editor.
     pub fn open_path(&self, kind: &SourceKind) -> Option<PathBuf> {
         uri_to_path(lock(&self.documents).get(kind)?.first()?)

@@ -1,9 +1,7 @@
 use std::{borrow::Cow, cell::RefCell, collections::HashMap};
 
-use id_arena::Arena;
-
 use crate::{
-    BuiltinTypes, Comparison, Inference, Type, TypeId, add_expected_bounds,
+    Arena, BuiltinTypes, Comparison, Inference, Type, TypeId, add_expected_bounds,
     add_lambda_var_lower_bounds, compare, pass_lower_bounds, pass_upper_bounds, resolve_inference,
     resolve_inference_with_bounds, upper_bounds,
 };

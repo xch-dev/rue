@@ -16,6 +16,11 @@ use crate::paths;
 use crate::worker::{Diagnostics, Snapshot, State};
 use crate::{Task, diagnostic, invalid_manifest_diagnostics, manifest_diagnostics};
 
+/// How many projects without any files open in the editor keep their last compile, which workspace
+/// symbols are searched in. A compile takes a lot of memory, so the ones before those are
+/// forgotten.
+pub const CLOSED_PROJECTS: usize = 3;
+
 /// A project that diagnostics were published for.
 #[derive(Debug, Clone)]
 pub struct Tracked {
@@ -220,6 +225,9 @@ impl State {
             diagnostics.extend(self.update_project(compiled, &snapshot));
         }
 
+        self.forget_closed_projects();
+        self.forget_compilers(projects.values().chain(&others));
+
         diagnostics
     }
 
@@ -380,6 +388,61 @@ impl State {
         }
 
         diagnostics
+    }
+
+    /// Forgets the compiles of projects that don't answer queries for one with a file open in the
+    /// editor, except for the last [`CLOSED_PROJECTS`]. Their diagnostics stay, and they're compiled
+    /// again if one of their files is opened or changes on disk.
+    fn forget_closed_projects(&mut self) {
+        let open = self
+            .shared
+            .paths
+            .open_paths()
+            .iter()
+            .filter_map(|path| Some(FoundProject::find(path)?.key))
+            .collect::<HashSet<_>>();
+
+        // A file that several projects include is answered for by the last one that compiled it,
+        // which isn't always one that's open
+        let needed = open
+            .iter()
+            .filter_map(|key| self.published.get(key))
+            .flat_map(|tracked| &tracked.files)
+            .filter_map(|kind| Some(&self.files.get(kind)?.0))
+            .chain(&open)
+            .collect::<HashSet<_>>();
+
+        let forgotten = self
+            .projects
+            .keys()
+            .rev()
+            .filter(|key| !needed.contains(key))
+            .skip(CLOSED_PROJECTS)
+            .cloned()
+            .collect::<Vec<_>>();
+
+        for key in forgotten {
+            self.remove_project(&key);
+        }
+    }
+
+    /// Forgets the compilers for options that none of the projects that are kept were compiled
+    /// with, such as those from before a manifest changed. Those of the projects compiled just now
+    /// are kept even if they have no compile, since they're likely to be compiled again.
+    fn forget_compilers<'a>(&mut self, recent: impl Iterator<Item = &'a FoundProject>) {
+        let recent = recent
+            .filter_map(|found| Some(found.project.as_ref().ok()?.options))
+            .collect::<HashSet<_>>();
+
+        let used = self
+            .projects
+            .values()
+            .map(Cache::options)
+            .collect::<HashSet<_>>();
+
+        self.compilers.get_mut().retain(|options, compiler| {
+            recent.contains(options) || used.contains(compiler.options())
+        });
     }
 
     /// Compiles a project again, without reporting anything, after a query panicked partway

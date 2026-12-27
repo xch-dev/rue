@@ -1,14 +1,13 @@
 use std::collections::HashSet;
 use std::mem;
 
-use id_arena::Arena;
 use indexmap::{IndexMap, IndexSet};
 
 use rue_diagnostic::Name;
 
 use crate::{
-    Alias, Atom, AtomRestriction, AtomSemantic, DISCRIMINANT_FIELD, FieldShape, Struct, Type,
-    TypeId, grow_stack,
+    Alias, Arena, Atom, AtomRestriction, AtomSemantic, DISCRIMINANT_FIELD, FieldShape, Struct,
+    Type, TypeId, grow_stack,
     hash::{FxHashMap, FxIndexSet},
     step, substitute,
 };

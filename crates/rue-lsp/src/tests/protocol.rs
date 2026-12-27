@@ -120,7 +120,7 @@ impl Client {
             .unwrap()
     }
 
-    fn backend(&self) -> &Backend {
+    pub(super) fn backend(&self) -> &Backend {
         self.service.inner()
     }
 
@@ -140,6 +140,16 @@ impl Client {
     /// How many times the server compiled a project.
     pub(super) fn compiles(&self) -> usize {
         self.backend().shared.compiles.load(Ordering::Relaxed)
+    }
+
+    /// The projects whose compiles are kept, in the order they were compiled.
+    pub(super) async fn projects(&self) -> Vec<PathBuf> {
+        self.backend()
+            .worker
+            .run(None, |state| state.projects.keys().cloned().collect())
+            .await
+            .unwrap()
+            .unwrap()
     }
 
     /// How many compiles stopped partway, because their files were edited.

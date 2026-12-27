@@ -1,3 +1,4 @@
+mod arena;
 mod builtins;
 mod check;
 mod compare;
@@ -19,6 +20,7 @@ mod summary;
 mod types;
 mod unwrap;
 
+pub use arena::Arena;
 pub use builtins::*;
 pub use check::*;
 pub use compare::*;

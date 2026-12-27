@@ -12,10 +12,9 @@ use common::Types;
 use std::{borrow::Cow, collections::HashMap};
 
 use clvmr::{Allocator, NodePtr, SExp};
-use id_arena::Arena;
 use rue_types::{
-    Alias, Atom, AtomRestriction, AtomSemantic, CHECK_SIZE_LIMIT, Check, CheckError, FunctionType,
-    Type, TypeId, check, subtract, with_step_limit,
+    Alias, Arena, Atom, AtomRestriction, AtomSemantic, CHECK_SIZE_LIMIT, Check, CheckError,
+    FunctionType, Type, TypeId, check, subtract, with_step_limit,
 };
 
 impl Types {
