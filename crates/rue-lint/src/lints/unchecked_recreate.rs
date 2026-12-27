@@ -1,0 +1,168 @@
+//! `unchecked_recreate`: a coin that recreates itself with an amount that isn't tied to the amount
+//! it holds.
+//!
+//! A puzzle only learns what its coin holds from the solution, and the solution can say anything:
+//! the chain checks a claim about the coin only when an `AssertMy*` condition asserts it. A puzzle
+//! that continues its coin (a vault, a counter, an offer that's taken in parts) outputs a
+//! `CreateCoin` for the next one, with an amount that it computes from what it was told. If
+//! nothing asserts that, the new coin's amount isn't tied to the amount that this coin holds:
+//! whoever provides the solution claims any amount, the puzzle's own checks pass on the claim, and
+//! what the new coin doesn't keep leaves the coin with the spend.
+//!
+//! The lint differs from `malleable_condition` in who it guards against. There, a trusted
+//! signature over a value is enough, since the question is whether someone who relays the spend
+//! can change it. Here it isn't: whoever signs is the one who makes the claim (the holder of a
+//! key that a vault limits, or the owner of a deposit that a protocol pays interest on), and a
+//! signature on a wrong amount is still a wrong amount. Only an assertion makes the chain check
+//! it.
+//!
+//! A `CreateCoin` **recreates the coin** when its puzzle hash is
+//!
+//! - **pinned**: a value from the solution that's pinned to the coin's own puzzle hash on every
+//!   path, by an `AssertMyPuzzleHash`, or as the puzzle hash of the `coinid` that an
+//!   `AssertMyCoinId` asserts (also when it's inside of what's hashed there, as an inner puzzle
+//!   hash is); or
+//! - **computed** from a `#[curried]` value: the puzzle's own hash, which it can only know by
+//!   being given it when the coin is created, with the state that the next coin has. A
+//!   `#[curried]` puzzle hash as it is, and what a `#[curried]` function returns, is a
+//!   destination instead.
+//!
+//! It's reported when its amount is built from the solution and, on some path that outputs it,
+//! none of the values that it's built from is asserted to be the amount that the coin holds: by
+//! an `AssertMyAmount`, or by an `AssertMyCoinId` whose id is built with `coinid`, which holds the
+//! amount. An assertion of an amount with no solution data in it (`AssertMyAmount { amount: 1 }`,
+//! a curried balance) says what the coin holds without the solution, so it covers every
+//! recreation on its paths. An amount that the puzzle fixes isn't reported, and neither is one
+//! that comes out of a call that can't be seen into: a layer that wraps the coins of its inner
+//! puzzle has no say in their amounts. Conditions are recognized by opcode, and which path
+//! outputs what is the same must analysis as `malleable_condition`'s, so an assertion in one
+//! branch of an `if` doesn't cover a recreation in the other.
+//!
+//! The analysis ([`rue_hir::solution_flows`]) shares one walk with `malleable_condition`,
+//! `passthrough_conditions` and `unbound_announcement`.
+//!
+//! Known limits (see the analysis's module docs for the full list): one value in common is
+//! enough, so an amount that's built from the asserted one and from others isn't judged further;
+//! a new amount that's only compared with the asserted one (`assert new_amount > my_amount`) is
+//! reported, since checks inside of the program aren't seen; a puzzle whose parameters aren't
+//! marked `#[curried]` is only recognized by a pinned puzzle hash; a coin that's created for
+//! another puzzle whose hash is computed from a `#[curried]` value is taken for a recreation; an
+//! amount that the puzzle fixes isn't reported, though the coin may hold more; an amount that an
+//! inner puzzle chooses isn't judged, even where the layer has rules about it; a `CreateCoin`
+//! that's built by a cast, passed through from the solution or returned by an inner puzzle isn't
+//! examined; a coin id that's hashed with `sha256` instead of `coinid` asserts nothing that's
+//! recognized; and that the coin itself is one that the puzzle made (its lineage) isn't checked.
+
+use std::collections::HashSet;
+
+use rue_diagnostic::{Lint, Note};
+use rue_hir::{RecreateKind, SymbolId};
+
+use crate::{LintContext, LintInput};
+
+pub(crate) const LINTS: &[Lint] = &[Lint::UncheckedRecreate];
+
+pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
+    if !cx.is_enabled(Lint::UncheckedRecreate) {
+        return;
+    }
+
+    // The functions the solution's arguments bind to (see `solution_functions`). Skip
+    // entrypoints where the lint is allowed: the analysis is the expensive part, and nothing it
+    // finds there would be reported.
+    let functions = super::solution::solution_functions(cx, input);
+    let functions: Vec<_> = functions
+        .into_iter()
+        .filter(|(_, function)| {
+            cx.db()
+                .hir_srcloc(function.body)
+                .is_none_or(|srcloc| cx.is_enabled_at(Lint::UncheckedRecreate, srcloc))
+        })
+        .collect();
+
+    // The same finding can arise once per entrypoint that shares a helper, at the same location
+    // in the helper: report it once.
+    let mut seen: HashSet<(String, usize, RecreateKind, Vec<String>)> = HashSet::new();
+    let mut seen_budget: HashSet<(String, usize)> = HashSet::new();
+    for (symbol, function) in functions {
+        let flows = input.solution_flows(cx.db_mut(), symbol);
+        for finding in &flows.recreate {
+            let subjects: Vec<String> = finding
+                .flows
+                .iter()
+                .map(|(parameter, path)| subject(cx.db(), *parameter, path))
+                .collect();
+            if !seen.insert((
+                format!("{:?}", finding.srcloc.source.kind),
+                finding.srcloc.span.start,
+                finding.kind,
+                subjects.clone(),
+            )) {
+                continue;
+            }
+            let condition = &finding.condition;
+            let recreates = match finding.kind {
+                RecreateKind::Pinned => "its puzzle hash is pinned to the coin's own",
+                RecreateKind::Computed => "its puzzle hash is computed from a `#[curried]` value",
+            };
+            let from = listed(&subjects);
+            let message = format!(
+                "This `{condition}` recreates the coin ({recreates}) with an amount that's built from the solution ({from}), none of which is asserted to be the amount that the coin holds on every path that outputs it, so the new coin's amount isn't tied to it: whoever provides the solution can claim any amount, and what the new coin doesn't keep is theirs to take"
+            );
+            if let Some(diagnostic) =
+                cx.report(Lint::UncheckedRecreate, finding.srcloc.clone(), message)
+            {
+                diagnostic.notes.push(Note::new(
+                    "Assert the amount that the new one is computed from with an `AssertMyAmount`, or with an `AssertMyCoinId` whose id is built with `coinid`, on every path that recreates the coin (a signature doesn't do this: whoever signs can claim an amount that the coin doesn't hold), or allow `unchecked_recreate` if the new coin's amount doesn't depend on what this coin holds",
+                ));
+            }
+        }
+        if flows.budget_exceeded
+            && let Some(srcloc) = cx.db().hir_srcloc(function.body).cloned()
+        {
+            // Once per entrypoint, at the function body
+            if seen_budget.insert((format!("{:?}", srcloc.source.kind), srcloc.span.start))
+                && let Some(diagnostic) = cx.report(
+                    Lint::UncheckedRecreate,
+                    srcloc,
+                    "The analysis step budget ran out before every condition this function outputs was examined, so a coin that's recreated without its amount being asserted may not have been reported — split the function up".to_string(),
+                )
+            {
+                diagnostic.notes.push(Note::new(
+                    "Split the function up, or allow `unchecked_recreate` if the coins this function creates don't depend on what its coin holds",
+                ));
+            }
+        }
+    }
+}
+
+/// The subject of a flow: the parameter's name plus the path to the value within it.
+fn subject(db: &rue_hir::Database, parameter: SymbolId, path: &[String]) -> String {
+    let name = super::solution::parameter_name(db, parameter)
+        .unwrap_or_else(|| "(destructured parameter)".to_string());
+    if path.is_empty() {
+        name
+    } else {
+        format!("{name}.{}", path.join("."))
+    }
+}
+
+/// The first three subjects, and how many more there are.
+fn listed(subjects: &[String]) -> String {
+    let mut shown: Vec<String> = subjects
+        .iter()
+        .take(3)
+        .map(|subject| format!("`{subject}`"))
+        .collect();
+    if subjects.len() > 3 {
+        shown.push(format!("{} more", subjects.len() - 3));
+    }
+    match shown.len() {
+        0 => String::new(),
+        1 => shown.remove(0),
+        _ => {
+            let last = shown.pop().unwrap_or_default();
+            format!("{} and {last}", shown.join(", "))
+        }
+    }
+}

@@ -88,8 +88,8 @@ impl<'a> LintInput<'a> {
         &self.failures
     }
 
-    /// The malleable conditions and the conditions passed through of an entrypoint, from one
-    /// walk shared between the lints that report them.
+    /// The findings of the solution lints for an entrypoint, from one walk shared between the
+    /// lints that report them.
     pub(crate) fn solution_flows(
         &self,
         db: &mut Database,

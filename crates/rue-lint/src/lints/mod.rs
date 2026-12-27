@@ -28,6 +28,7 @@ mod statements;
 mod struct_spreads;
 mod syntax;
 mod unbound_announcement;
+mod unchecked_recreate;
 mod unchecked_shape;
 mod unions;
 mod unreachable;
@@ -109,6 +110,10 @@ pub(crate) const INPUT_PASSES: &[InputPass] = &[
     InputPass {
         lints: unbound_announcement::LINTS,
         run: unbound_announcement::check,
+    },
+    InputPass {
+        lints: unchecked_recreate::LINTS,
+        run: unchecked_recreate::check,
     },
 ];
 

@@ -133,6 +133,11 @@ fn main() -> Any {
   says: compute the announcer from a `#[curried]` value, and put this coin's pinned id in the
   message — otherwise whoever provides the solution can satisfy the assertion with an announcement
   of their own, or replay one made for another spend. The `unbound_announcement` lint flags this.
+- **A puzzle only knows what its coin holds if it asserts it.** The amount, puzzle hash and id in
+  the solution are claims until an `AssertMy*` condition makes the chain check them, and a
+  signature doesn't: whoever signs can claim an amount the coin doesn't hold. A coin that creates
+  itself again computes the new amount from an amount it asserts with `AssertMyAmount`, or with
+  `AssertMyCoinId` over a `coinid`. The `unchecked_recreate` lint flags a recreation that doesn't.
 - **Declared types on solution values are not checked at run time.** A `main(solution: MyType)`
   trusts the caller, and a guard that only repeats the declared type (`assert amount is Int` on
   an `Int`) compiles to nothing — the declaration is trusted. Make the check real by casting

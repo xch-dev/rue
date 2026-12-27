@@ -259,6 +259,7 @@ lints! {
     MalleableCondition("malleable_condition", Warn, "Solution data that flows into an output condition that no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds"),
     PassthroughConditions("passthrough_conditions", Warn, "Conditions from the solution or an inner puzzle that are output as they are, so whoever provides the solution, or the inner puzzle, can output any condition, including ones the puzzle is meant to control"),
     UnboundAnnouncement("unbound_announcement", Warn, "Announcements and concurrent spends asserted without binding them to a coin id or puzzle hash that whoever provides the solution can't choose, so an announcement they make themselves, or one made for another spend, satisfies the assertion"),
+    UncheckedRecreate("unchecked_recreate", Warn, "Coins that are recreated with an amount that isn't fixed by the puzzle, without an `AssertMyAmount` or an `AssertMyCoinId` built with `coinid` on every path that recreates them, so the new coin's amount isn't tied to the amount that the coin holds and whoever provides the solution can claim any amount"),
 }
 
 impl Lint {
@@ -401,6 +402,7 @@ lint_groups! {
         MalleableCondition,
         PassthroughConditions,
         UnboundAnnouncement,
+        UncheckedRecreate,
     ]),
 }
 

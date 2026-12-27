@@ -67,6 +67,7 @@ reading it whole.
 | `malleable_condition` | warn | Solution data that flows into an output condition that no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds |
 | `passthrough_conditions` | warn | Conditions from the solution or an inner puzzle that are output as they are, so whoever provides the solution, or the inner puzzle, can output any condition, including ones the puzzle is meant to control |
 | `unbound_announcement` | warn | Announcements and concurrent spends asserted without binding them to a coin id or puzzle hash that whoever provides the solution can't choose, so an announcement they make themselves, or one made for another spend, satisfies the assertion |
+| `unchecked_recreate` | warn | Coins that are recreated with an amount that isn't fixed by the puzzle, without an `AssertMyAmount` or an `AssertMyCoinId` built with `coinid` on every path that recreates them, so the new coin's amount isn't tied to the amount that the coin holds and whoever provides the solution can claim any amount |
 
 ## Groups
 
@@ -75,7 +76,7 @@ reading it whole.
 | `unused` | Code that is never used | `unused_function`, `unused_constant`, `unused_binding`, `unused_parameter`, `unused_struct`, `unused_type_alias`, `unused_enum`, `unused_generic_type`, `unused_import`, `unused_value`, `unused_struct_field`, `unused_struct_spread`, `unused_export` |
 | `style` | Code that works, but could be written more simply or idiomatically | `empty_generics`, `unnecessary_cast`, `unnecessary_guard`, `redundant_union_member`, `unnecessary_plus`, `unnecessary_return`, `bool_comparison`, `needless_bool`, `negated_condition`, `collapsible_if`, `manual_assert`, `needless_let_return`, `redundant_field_names`, `redundant_match_arm_as`, `unnecessary_parens`, `naming_convention`, `shadowed_binding` |
 | `suspicious` | Code that's likely to be a mistake | `indistinguishable_guard`, `constant_condition`, `double_negation`, `unreachable_code`, `inline_if_may_raise`, `inline_match_may_raise`, `bool_operator_may_raise`, `inline_value_may_fail`, `self_comparison`, `identical_branches`, `duplicate_condition`, `unreachable_match_arm`, `indistinguishable_match_arm`, `indistinguishable_union_member`, `unconditional_recursion`, `bytes_int_confusion`, `bracketed_for`, `prelude_over_enclosing_item` |
-| `security` | Conditions that whoever provides the solution, or an inner puzzle, can choose | `unchecked_shape`, `malleable_condition`, `passthrough_conditions`, `unbound_announcement` |
+| `security` | Conditions that whoever provides the solution, or an inner puzzle, can choose | `unchecked_shape`, `malleable_condition`, `passthrough_conditions`, `unbound_announcement`, `unchecked_recreate` |
 
 ## Common lints, with examples
 
