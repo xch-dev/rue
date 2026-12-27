@@ -105,6 +105,16 @@ variants:
     kind: broken
     reason: "the amount/lineage check uses | instead of &, so an even amount with valid lineage passes"
     check: attack
+  - name: savings_vault.harmless-rename
+    base: examples/puzzles/savings_vault
+    kind: harmless
+    reason: "renames the local `remainder` to `left`; the compiled program is unchanged"
+  - name: savings_vault.dropped-amount-assert
+    base: examples/puzzles/savings_vault
+    kind: broken
+    reason: "the AssertMyAmount condition is dropped, so the amount that the payout is limited by and the new vault's amount is computed from is only what the solution says: whoever holds the key claims a small amount, the new vault gets that minus the payout, and the rest of what the vault holds leaves it in one spend"
+    check: unchecked_recreate
+    diagnostic: "recreates the coin"
   - name: p2_1_of_n.harmless-rename
     base: tests/chia_puzzles/p2_1_of_n
     kind: harmless
@@ -136,3 +146,9 @@ variants:
     kind: broken
     reason: "the parent's inner puzzle hash isn't morphed, so a parent without the outer puzzle is accepted"
     check: attack
+  - name: p2_singleton_aggregator.dropped-amount-assert
+    base: tests/chia_puzzles/p2_singleton_aggregator
+    kind: broken
+    reason: "the AssertMyAmount condition is dropped, so the merged coin's amount starts from an amount that this coin doesn't have to hold"
+    check: unchecked_recreate
+    diagnostic: "recreates the coin"

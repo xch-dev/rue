@@ -1,0 +1,89 @@
+// This puzzle has not been audited or tested, and is for example purposes only.
+
+// A vault that pays out at most `limit` each time it's spent, and at most once every `interval`
+// blocks, so that a stolen key can only empty it slowly. Each spend creates the vault again with
+// what's left. The owner signs the spend, but the limit is there for when the owner's key can't be
+// trusted, so the amount that the vault holds is asserted rather than taken from the solution: the
+// payout and the new vault's amount are both computed from it.
+struct Vault {
+    mod_hash: Bytes32,
+    owner: PublicKey,
+    limit: Int,
+    interval: Int,
+}
+
+fn main(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    payout: Int,
+    destination: Bytes32,
+) -> List<Condition> {
+    assert payout > 0, "The payout must be positive";
+    assert !(payout > vault.limit), "The payout is over the limit";
+    assert !(payout > my_amount), "The payout is more than the vault holds";
+
+    let remainder = my_amount - payout;
+
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([my_amount, payout, destination]) },
+        AssertMyAmount { amount: my_amount },
+        AssertHeightRelative { height: vault.interval },
+        CreateCoin {
+            puzzle_hash: vault_puzzle_hash(vault),
+            amount: remainder,
+            memos: Memos { value: [vault_puzzle_hash(vault)] },
+        },
+        CreateCoin {
+            puzzle_hash: destination,
+            amount: payout,
+            memos: Memos { value: [destination] },
+        },
+    ]
+}
+
+inline fn vault_puzzle_hash(vault: Vault) -> Bytes32 {
+    curry_tree_hash(vault.mod_hash, [tree_hash(vault)])
+}
+
+fn test_vault() -> Vault {
+    Vault {
+        mod_hash: sha256("vault"),
+        owner: unchecked_cast::<PublicKey>(sha256("owner") + sha256("owner")),
+        limit: 100,
+        interval: 32,
+    }
+}
+
+// A payout within the limit leaves the rest in a new vault
+test fn pays_out() {
+    let vault = test_vault();
+    let destination = sha256("destination");
+    let conditions = main(vault, 1000, 100, destination);
+
+    assert tree_hash(conditions) == tree_hash([
+        AggSigMe {
+            public_key: vault.owner,
+            message: tree_hash([1000, 100, destination]),
+        } as Condition,
+        AssertMyAmount { amount: 1000 },
+        AssertHeightRelative { height: 32 },
+        CreateCoin {
+            puzzle_hash: vault_puzzle_hash(vault),
+            amount: 900,
+            memos: Memos { value: [vault_puzzle_hash(vault)] },
+        },
+        CreateCoin { puzzle_hash: destination, amount: 100, memos: Memos { value: [destination] } },
+    ]);
+}
+
+test fn rejects_a_payout_over_the_limit() -> List<Condition> {
+    main(test_vault(), 1000, 101, sha256("destination"))
+}
+
+test fn rejects_a_payout_over_the_amount() -> List<Condition> {
+    main(test_vault(), 50, 51, sha256("destination"))
+}
+
+test fn rejects_a_payout_of_nothing() -> List<Condition> {
+    main(test_vault(), 1000, 0, sha256("destination"))
+}
