@@ -1006,8 +1006,13 @@ fn reachable_references(db: &Database, root: HirId) -> HashMap<SymbolId, HashSet
 /// Every function whose body can run when a node is evaluated, as far as the program says: the
 /// functions and lambdas that it refers to, through bindings, constants and the bodies of those
 /// functions in turn. What a parameter holds isn't known here, so the parameters that are read
-/// on the way are returned with them (see `Walker::functions_reached`).
-fn reachable_symbols(db: &Database, root: HirId) -> (HashSet<SymbolId>, HashSet<SymbolId>) {
+/// on the way are returned with them (see `Walker::functions_reached`). The bodies of the
+/// functions in `stop` aren't looked into.
+fn reachable_symbols(
+    db: &Database,
+    root: HirId,
+    stop: &[SymbolId],
+) -> (HashSet<SymbolId>, HashSet<SymbolId>) {
     let mut functions: HashSet<SymbolId> = HashSet::new();
     let mut parameters: HashSet<SymbolId> = HashSet::new();
     let mut visited: HashSet<HirId> = HashSet::new();
@@ -1023,7 +1028,9 @@ fn reachable_symbols(db: &Database, root: HirId) -> (HashSet<SymbolId>, HashSet<
                 Symbol::Constant(constant) => stack.push(constant.value.hir),
                 Symbol::Function(function) => {
                     functions.insert(*symbol);
-                    stack.push(function.body);
+                    if !stop.contains(symbol) {
+                        stack.push(function.body);
+                    }
                 }
                 Symbol::Parameter(_) => {
                     parameters.insert(*symbol);
@@ -1033,7 +1040,9 @@ fn reachable_symbols(db: &Database, root: HirId) -> (HashSet<SymbolId>, HashSet<
             Hir::Lambda(symbol) | Hir::Program(symbol) => {
                 if let Symbol::Function(function) = db.symbol(*symbol) {
                     functions.insert(*symbol);
-                    stack.push(function.body);
+                    if !stop.contains(symbol) {
+                        stack.push(function.body);
+                    }
                 }
             }
             Hir::Block(block) => {
@@ -2732,6 +2741,8 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         cut_fired: HashSet::new(),
         in_cut_args: false,
         in_unseen_args: false,
+        in_built_args: false,
+        reaching: HashMap::new(),
         loop_bodies: Vec::new(),
         in_arg_walk: false,
         cut_stack: Vec::new(),
@@ -4977,6 +4988,10 @@ enum Forwards {
     /// All of it as it is, wherever it's any of it: the result of a call of the function, or of
     /// one that returns that in turn.
     Whole,
+    /// All of it, as items of a list that it's spread into: `[note, ...go(rest)]` has every
+    /// condition that the call returned, after something else, and `[...go(first),
+    /// ...each(rest)]` has what several calls returned, one after the other.
+    Moved,
     /// Anything else: a part of it, something that it's a part of, or what isn't known.
     Part,
 }
@@ -4985,6 +5000,7 @@ impl Forwards {
     fn join(self, other: Self) -> Self {
         match (self, other) {
             (Self::Part, _) | (_, Self::Part) => Self::Part,
+            (Self::Moved, _) | (_, Self::Moved) => Self::Moved,
             (Self::Whole, _) | (_, Self::Whole) => Self::Whole,
             _ => Self::Nothing,
         }
@@ -5404,6 +5420,15 @@ struct Walker<'a> {
     /// Whether the walk is inside the arguments of a call whose callee can't be seen into (see
     /// `Asserted::given`).
     in_unseen_args: bool,
+    /// Whether the walk is inside of what a recursive call of a function is given that's cut,
+    /// where that's a value that the body builds, not the parameter itself passed on as it is:
+    /// the next run of the body has another value in the parameter then, and outputs or drops
+    /// what this one put there (see `read_loop`).
+    in_built_args: bool,
+    /// The functions that each call in the other fields of a returned struct can run before it
+    /// gets to one that's written out and being walked, for the fields that `read_other_fields`
+    /// is looking at: the same for every function that it asks `calls_reaching` about.
+    reaching: HashMap<HirId, HashSet<SymbolId>>,
     /// The compiler-generated loop functions being walked and the region each one's body was
     /// walked in, innermost last. A recursive call is attributed to its callee's active body
     /// region rather than the nearest enclosing loop body: a list tail after a spread loop is
@@ -8346,7 +8371,8 @@ impl Walker<'_> {
                             self.rewalking.remove(&symbol);
                         }
                         self.cut_fired.insert(symbol);
-                        self.read_loop(symbol, hir, region, structure, cut_field.as_ref(), true);
+                        let field = cut_field.as_ref();
+                        self.read_loop(symbol, hir, region, structure, field, Forwards::Whole);
                         // Whether the recursive result reaches the output only conditionally:
                         // through a binding's value (a fold's accumulator, which the body may
                         // drop), an argument walk, or without output structure. A loop base
@@ -8449,7 +8475,13 @@ impl Walker<'_> {
                                 _ if is_cons_typed(self.db, arg) => Rc::new(Shape::List),
                                 _ => Rc::new(Shape::Unknown),
                             };
+                            let parameter = function.fixed_parameters().get(index).copied();
+                            let is_built = function.kind != FunctionKind::Loop
+                                && !self.is_parameter(arg, parameter);
+                            let saved_built = self.in_built_args;
+                            self.in_built_args |= is_built;
                             self.walk_as(shape, arg, env, arg_region, structure);
+                            self.in_built_args = saved_built;
                             self.cut_stack.pop();
                             self.in_cut_args = saved;
                         }
@@ -9513,10 +9545,11 @@ impl Walker<'_> {
     }
 
     /// Remembers that a loop's body reads the result of the iteration before, and which part of
-    /// the iteration's own result that is. `call` is the call whose result it is, and `is_whole`
-    /// whether what the call returns is that result as it is: a call that isn't followed can
-    /// return a part of it only (see `read_unfollowed`), which is then no part of the iteration's
-    /// own result that's known, wherever it's output.
+    /// the iteration's own result that is. `call` is the call whose result it is, and `forwards`
+    /// how much of that result the call returns: a call that isn't followed can return a part of
+    /// it only (see `read_unfollowed`), which is then no part of the iteration's own result
+    /// that's known, wherever it's output. Or it returns a list that the result is spread into,
+    /// which is all of it, somewhere later in the list: no field of it is known then.
     fn read_loop(
         &mut self,
         symbol: SymbolId,
@@ -9524,7 +9557,7 @@ impl Walker<'_> {
         region: usize,
         structure: bool,
         cut_field: Option<&CutField>,
-        is_whole: bool,
+        forwards: Forwards,
     ) {
         let bodies = self.loop_bodies.iter().chain(&self.call_bodies);
         let Some(body) = bodies.rev().find(|body| body.symbol == symbol) else {
@@ -9536,8 +9569,19 @@ impl Walker<'_> {
             Some(field) => field.whole.as_deref(),
             None => (structure && (!self.in_list_item || body.in_list_item)).then_some(&[][..]),
         };
+        // What a recursive call of a function is given is the callee's to output or to drop, in
+        // a run of its body that isn't walked: an accumulator whose next value is `[...go(first),
+        // ...rest_of(acc)]` keeps what `go` returned in this call and drops a part of it in the
+        // next one. A fold's body is what its loop is given, and is walked for every iteration,
+        // and a parameter that's passed on as it is holds the same value in the next run.
+        let is_given = self.in_built_args;
+        let is_whole = match forwards {
+            Forwards::Part => false,
+            Forwards::Moved => cut_field.is_none(),
+            Forwards::Whole | Forwards::Nothing => true,
+        };
         let path = names
-            .filter(|_| is_whole && self.projections.len() <= body.projections)
+            .filter(|_| is_whole && !is_given && self.projections.len() <= body.projections)
             .and_then(|names| {
                 let positions = body.path(&self.positions);
                 let mut rest = positions.iter().peekable();
@@ -9558,7 +9602,8 @@ impl Walker<'_> {
                 rest.all(|position| !matches!(position, Position::Field(_)))
                     .then_some((path, is_moved))
             });
-        let is_moved = path.as_ref().is_some_and(|&(_, is_moved)| is_moved);
+        let is_moved =
+            (path.as_ref()).is_some_and(|&(_, is_moved)| is_moved || forwards == Forwards::Moved);
         self.loop_reads.push(LoopRead {
             symbol,
             region,
@@ -9603,7 +9648,8 @@ impl Walker<'_> {
         cut_field: Option<&CutField>,
     ) {
         let forwards = self.call_forwards(hir, env, symbol);
-        let field = cut_field.filter(|_| forwards != Forwards::Part);
+        let is_as_it_is = matches!(forwards, Forwards::Whole | Forwards::Nothing);
+        let field = cut_field.filter(|_| is_as_it_is);
         let mut walked = self.loop_fields.iter().rev();
         let walked = walked.find(|(callee, ..)| *callee == symbol);
         if forwards != Forwards::Nothing
@@ -9615,8 +9661,7 @@ impl Walker<'_> {
             self.walk_same(read_as, function.body, &body_env, region, false);
             self.rewalking.remove(&symbol);
         }
-        let is_whole = forwards != Forwards::Part;
-        self.read_loop(symbol, hir, region, structure, cut_field, is_whole);
+        self.read_loop(symbol, hir, region, structure, cut_field, forwards);
     }
 
     /// How much of what a run of the function returned a call that isn't followed returns: what
@@ -9706,7 +9751,9 @@ impl Walker<'_> {
                 Symbol::Constant(constant) => {
                     self.forwards(constant.value.hir, symbol, apart, active, steps)
                 }
-                _ if self.is_apart(hir, symbol, apart, active, steps) => Forwards::Nothing,
+                _ if self.is_apart(hir, symbol, apart, active, &mut Vec::new(), steps) => {
+                    Forwards::Nothing
+                }
                 _ => Forwards::Part,
             },
             Hir::Const(expression) => {
@@ -9716,13 +9763,73 @@ impl Walker<'_> {
             Hir::Cast(inner) if !cast_reinterprets(self.db, hir, *inner) => {
                 self.forwards(*inner, symbol, apart, active, steps)
             }
+            // A list of things that are apart, with a value spread at the end that's all of the
+            // result: every item of it is in the list, after the other ones. A call of a
+            // function that's being judged counts as nothing where it's returned as it is,
+            // since it adds nothing to what the function returns. In a list it does: whatever
+            // the function returns, here it's after something else.
+            Hir::List(list) => {
+                let (tail, items) = match list.items.split_last() {
+                    Some((tail, items)) if !list.nil_terminated => (Some(*tail), items),
+                    _ => (None, &list.items[..]),
+                };
+                for &item in items {
+                    if !self.is_apart(item, symbol, apart, active, &mut Vec::new(), steps) {
+                        return Forwards::Part;
+                    }
+                }
+                let Some(tail) = tail else {
+                    return Forwards::Nothing;
+                };
+                match self.forwards(tail, symbol, apart, active, steps) {
+                    Forwards::Part => Forwards::Part,
+                    forwards if items.is_empty() => forwards,
+                    Forwards::Nothing
+                        if self.is_apart(tail, symbol, apart, active, &mut Vec::new(), steps) =>
+                    {
+                        Forwards::Nothing
+                    }
+                    _ => Forwards::Moved,
+                }
+            }
             Hir::FunctionCall(call) => {
                 let Some((callee, function)) = self.named_callee(call.function) else {
                     return Forwards::Part;
                 };
+                // The compiler's `spread` builtin, which a spread before the last item of a
+                // list is compiled to: its first argument's items, and then its second one
+                let is_spread = (function.name.as_ref())
+                    .is_some_and(|name| name.text() == "spread")
+                    && self.db.hir_srcloc(function.body).is_none();
+                if is_spread {
+                    let mut is_nothing = true;
+                    for &arg in &call.args {
+                        match self.forwards(arg, symbol, apart, active, steps) {
+                            Forwards::Part => return Forwards::Part,
+                            Forwards::Nothing => {
+                                is_nothing &= self.is_apart(
+                                    arg,
+                                    symbol,
+                                    apart,
+                                    active,
+                                    &mut Vec::new(),
+                                    steps,
+                                );
+                            }
+                            Forwards::Whole | Forwards::Moved => is_nothing = false,
+                        }
+                    }
+                    return if is_nothing {
+                        Forwards::Nothing
+                    } else {
+                        Forwards::Moved
+                    };
+                }
                 // What it's given is evaluated before it runs, and it may return a part of that
                 let mut args = call.args.iter();
-                if !args.all(|&arg| self.is_apart(arg, symbol, apart, active, steps)) {
+                if !args
+                    .all(|&arg| self.is_apart(arg, symbol, apart, active, &mut Vec::new(), steps))
+                {
                     Forwards::Part
                 } else if callee == symbol {
                     Forwards::Whole
@@ -9743,9 +9850,28 @@ impl Walker<'_> {
                     forwards
                 }
             }
-            _ if self.is_apart(hir, symbol, apart, active, steps) => Forwards::Nothing,
+            _ if self.is_apart(hir, symbol, apart, active, &mut Vec::new(), steps) => {
+                Forwards::Nothing
+            }
             _ => Forwards::Part,
         }
+    }
+
+    /// Whether a node is the parameter itself, also through bindings and casts that keep the
+    /// layout.
+    fn is_parameter(&self, mut hir: HirId, parameter: Option<SymbolId>) -> bool {
+        for _ in 0..CALLEE_DEPTH {
+            match self.db.hir(hir) {
+                Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                    Symbol::Parameter(_) => return Some(*symbol) == parameter,
+                    Symbol::Binding(binding) => hir = binding.value.hir,
+                    _ => return false,
+                },
+                Hir::Cast(inner) if !cast_reinterprets(self.db, hir, *inner) => hir = *inner,
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// The function that a callee is, if it's written as a lambda or by the function's name,
@@ -9773,11 +9899,17 @@ impl Walker<'_> {
     /// too, so they're apart inside of its body, and only there. Any other parameter holds what
     /// isn't known here, unless it's one of `apart` or its type can't hold a condition: what a
     /// closure captured, or what the callee of a call that isn't followed makes up.
+    ///
+    /// `judged` are the functions whose return paths `forwards` is looking at, which this is
+    /// asked for: a call of one of them isn't apart, since what it returns is the very thing
+    /// that's being judged, and can be the function's result. `active` are the functions whose
+    /// bodies this is inside of itself, which run nothing else when they're called again.
     fn is_apart(
         &self,
         root: HirId,
         symbol: SymbolId,
         apart: &[SymbolId],
+        judged: &[SymbolId],
         active: &mut Vec<SymbolId>,
         steps: &mut usize,
     ) -> bool {
@@ -9799,8 +9931,8 @@ impl Walker<'_> {
                     // A function that's a value there can be run by whatever it's given to, with
                     // anything: its body has to be apart with nothing known of its parameters
                     Symbol::Function(function) => {
-                        if !self.is_value_apart(*reference, function, symbol, apart, active, steps)
-                        {
+                        let run = (symbol, judged);
+                        if !self.is_value_apart(*reference, function, run, apart, active, steps) {
                             return false;
                         }
                     }
@@ -9812,8 +9944,9 @@ impl Walker<'_> {
                     _ => {}
                 },
                 Hir::Lambda(lambda) => {
+                    let run = (symbol, judged);
                     if let Symbol::Function(function) = self.db.symbol(*lambda)
-                        && !self.is_value_apart(*lambda, function, symbol, apart, active, steps)
+                        && !self.is_value_apart(*lambda, function, run, apart, active, steps)
                     {
                         return false;
                     }
@@ -9822,14 +9955,15 @@ impl Walker<'_> {
                     let Some((callee, function)) = self.named_callee(call.function) else {
                         return false;
                     };
-                    if callee == symbol {
+                    if callee == symbol || judged.contains(&callee) {
                         return false;
                     }
                     if function.kind != FunctionKind::External && !active.contains(&callee) {
                         let mut inside = apart.to_vec();
                         inside.extend(&function.parameters);
                         active.push(callee);
-                        let is_apart = self.is_apart(function.body, symbol, &inside, active, steps);
+                        let body = function.body;
+                        let is_apart = self.is_apart(body, symbol, &inside, judged, active, steps);
                         active.pop();
                         if !is_apart {
                             return false;
@@ -9844,24 +9978,26 @@ impl Walker<'_> {
     }
 
     /// Whether a function that's a value, rather than called where it's written, runs nothing
-    /// of the function when it's called (see `is_apart`).
+    /// of the function when it's called (see `is_apart`, which `run` is the function and the
+    /// judged ones of).
     fn is_value_apart(
         &self,
         value: SymbolId,
         function: &FunctionSymbol,
-        symbol: SymbolId,
+        run: (SymbolId, &[SymbolId]),
         apart: &[SymbolId],
         active: &mut Vec<SymbolId>,
         steps: &mut usize,
     ) -> bool {
-        if value == symbol {
+        let (symbol, judged) = run;
+        if value == symbol || judged.contains(&value) {
             return false;
         }
         if function.kind == FunctionKind::External || active.contains(&value) {
             return true;
         }
         active.push(value);
-        let is_apart = self.is_apart(function.body, symbol, apart, active, steps);
+        let is_apart = self.is_apart(function.body, symbol, apart, judged, active, steps);
         active.pop();
         is_apart
     }
@@ -9875,6 +10011,15 @@ impl Walker<'_> {
     /// in a function that's walked whole (see `exit_loop`). The other fields aren't walked for
     /// it: what a field holds that isn't output isn't examined. Which calls those are is read
     /// from what's written there (see `calls_reaching`).
+    ///
+    /// The same goes for the functions whose bodies the walk is inside of when it gets to this
+    /// one: a helper that's called in a function's body can call the function again, twice, and
+    /// return the coins of both calls and the assertions of one (`Out { coins: [...a.coins,
+    /// ...b.coins], asserts: a.asserts }`). Those are reads of that function's result which only
+    /// the helper's fields tell apart, so each of them is remembered with the calls that the walk
+    /// went into to get here, as a read by the walked field is (`LoopRead::call`). What a
+    /// parameter of the helper holds isn't counted for them: it's written where the helper is
+    /// called, whose other fields are read there.
     fn read_other_fields(
         &mut self,
         symbol: SymbolId,
@@ -9882,23 +10027,35 @@ impl Walker<'_> {
         callee_env: &Env,
         region: usize,
     ) {
-        let mut bodies = self.loop_bodies.iter().chain(&self.call_bodies);
-        if !bodies.any(|body| body.symbol == symbol) {
+        let mut bodies = self.loop_bodies.iter().chain(&self.call_bodies).rev();
+        let Some(own) = bodies.find(|body| body.symbol == symbol) else {
             return;
+        };
+        // The function itself, and the functions that are written out around it, each with how
+        // many calls the walk was inside of when it got to the body
+        let mut walked = vec![(symbol, own.sites)];
+        for body in self.call_bodies.iter().rev() {
+            if walked.iter().all(|&(found, _)| found != body.symbol) {
+                walked.push((body.symbol, body.sites));
+            }
         }
-        let (sites, unknown) = self.calls_reaching(symbol, others, callee_env);
-        let sites = sites.into_iter().map(Some);
-        for site in sites.chain(unknown.then_some(None)) {
-            self.loop_reads.push(LoopRead {
-                symbol,
-                region,
-                path: None,
-                is_moved: false,
-                positions: self.positions.clone(),
-                call: (others[0], Vec::new()),
-                site,
-                is_other: true,
-            });
+        self.reaching.clear();
+        for (walked, depth) in walked {
+            let (sites, unknown) = self.calls_reaching(walked, others, callee_env);
+            let around = self.sites.get(depth..).unwrap_or_default().to_vec();
+            let sites = sites.into_iter().map(Some);
+            for site in sites.chain((unknown && walked == symbol).then_some(None)) {
+                self.loop_reads.push(LoopRead {
+                    symbol: walked,
+                    region,
+                    path: None,
+                    is_moved: false,
+                    positions: self.positions.clone(),
+                    call: (others[0], around.clone()),
+                    site,
+                    is_other: true,
+                });
+            }
         }
     }
 
@@ -9927,6 +10084,11 @@ impl Walker<'_> {
         let casts_lost = self.casts_lost;
         let mut sites: Vec<HirId> = Vec::new();
         let mut unknown = false;
+        // The functions that are written out and being walked
+        let around: Vec<SymbolId> = (self.call_bodies.iter())
+            .map(|body| body.symbol)
+            .filter(|walked| self.visiting.contains(walked))
+            .collect();
         // Each node with whether it's in what a call is given, where a function that's passed
         // on is the call's to run
         let mut seen: HashSet<(HirId, bool)> = HashSet::new();
@@ -9959,6 +10121,11 @@ impl Walker<'_> {
                                 .is_some_and(|name| name.text() == "spread")
                                 && db.hir_srcloc(function.body).is_none() => {}
                         Some((callee, ..)) if callee == symbol => sites.push(hir),
+                        // Another function that's written out and being walked: the call is a
+                        // read of that function's result, which `read_other_fields` remembers
+                        // for it, and what it holds of this one's is kept or dropped along with
+                        // it
+                        Some((callee, ..)) if around.contains(&callee) => {}
                         Some((callee, function, callee_env)) if self.visiting.contains(&callee) => {
                             let reached = self.functions_reached(&[function.body], &callee_env);
                             unknown |= reached.contains(&symbol);
@@ -9966,16 +10133,25 @@ impl Walker<'_> {
                         Some((_, function, _)) if function.kind == FunctionKind::Loop => {
                             stack.push((function.body, false));
                         }
+                        // A function that only runs it by calling one of those isn't one that
+                        // runs it, for the same reason. Which functions the call runs before it
+                        // gets to one of them is the same whichever function is asked for, so
+                        // it's looked up once (see `reaching`).
                         Some((_, function, callee_env)) => {
-                            let reached = self.functions_reached(&[function.body], &callee_env);
-                            let runs = reached.contains(&symbol)
-                                || (self.functions_given(&call.args, env).0.iter()).any(
-                                    |(given, given_env, _)| {
-                                        self.functions_reached(&[*given], given_env)
-                                            .contains(&symbol)
-                                    },
-                                );
-                            if runs {
+                            if !self.reaching.contains_key(&hir) {
+                                let body = [function.body];
+                                let mut reached =
+                                    self.functions_reached_past(&body, &callee_env, &around);
+                                for (given, given_env, _) in self.functions_given(&call.args, env).0
+                                {
+                                    let given = [given];
+                                    reached.extend(
+                                        self.functions_reached_past(&given, &given_env, &around),
+                                    );
+                                }
+                                self.reaching.insert(hir, reached);
+                            }
+                            if self.reaching[&hir].contains(&symbol) {
                                 sites.push(hir);
                             }
                         }
@@ -10128,6 +10304,7 @@ impl Walker<'_> {
         if let Some(body) = self.call_bodies.pop_if(|body| body.symbol == symbol) {
             if self.reads_of(&body).next().is_some() {
                 self.drop_unkept_assertions(&body, &function.parameters);
+                self.drop_unkept_reads(&body);
                 // They're the reads of no loop
                 let mut index = 0;
                 self.loop_reads.retain(|read| {
@@ -10170,9 +10347,22 @@ impl Walker<'_> {
             }
         }
         self.drop_unkept_assertions(body, parameters);
-        // What's read can be what the loop around it has so far, which each iteration reads
-        // again. What a function that's written out returned for the item is another result
-        // each time, so the iterations after it have to keep it.
+        self.drop_unkept_reads(body);
+    }
+
+    /// The same for what a body reads of the results of the bodies around it: the read is a
+    /// part of this body's result, which a later iteration, or the call that this one was made
+    /// by, outputs all or a part of. If that can drop the part, the read is of nothing that's
+    /// known to be kept (`LoopRead::path`).
+    ///
+    /// What's read can be what a loop around it has so far, which each iteration reads again.
+    /// What a function that's written out returned is another result for each call of it, so
+    /// the iterations after the one that reads it have to keep it. That goes for a fold, and
+    /// for a helper function that calls itself for the rest of a list, which is a fold that's
+    /// written out: `[...go(first), ...rest_of(each(rest))]` drops the first condition of what
+    /// `go` returned for every item but the first.
+    fn drop_unkept_reads(&mut self, body: &LoopBody) {
+        let groups = self.read_groups(body);
         for index in body.reads..self.loop_reads.len() {
             let read = &self.loop_reads[index];
             let is_loop = self
@@ -10284,7 +10474,9 @@ impl Walker<'_> {
     /// kept or dropped by itself, so the reads of each are judged apart (see `keeps`). A read by
     /// the other fields of a returned struct (see `read_other_fields`) counts for every call
     /// that's read through the call that it names, and by itself if there's none: then nothing
-    /// of that call's result is kept.
+    /// of that call's result is kept. The call that it names is one in the function's own code,
+    /// or one in a helper's that the walk went into from there, in which case it only counts for
+    /// the reads that went the same way (see `read_other_fields`).
     fn read_groups(&self, body: &LoopBody) -> Vec<Vec<usize>> {
         let reads: Vec<usize> = (body.reads..self.loop_reads.len())
             .filter(|&index| self.loop_reads[index].symbol == body.symbol)
@@ -10317,11 +10509,13 @@ impl Walker<'_> {
                 continue;
             }
             let mut is_read = false;
+            // The calls that lead to the one that it names, and that one
+            let through: Vec<HirId> = read.call.1.iter().copied().chain(read.site).collect();
             for group in &mut groups[..own] {
-                let mut members = group.iter().map(|&member| &self.loop_reads[member]);
-                if read.site.is_some()
-                    && members.any(|member| !member.is_other && member.site == read.site)
-                {
+                // Every read of a group is of the same call
+                let member = &self.loop_reads[group[0]];
+                let calls = member.call.1.iter().chain([&member.call.0]);
+                if read.site.is_some() && calls.take(through.len()).eq(&through) {
                     group.push(index);
                     is_read = true;
                 }
@@ -10495,6 +10689,16 @@ impl Walker<'_> {
     /// arguments of the calls that are being walked, each in the environment that it's written
     /// in. A parameter of a function that isn't being walked holds what isn't known here.
     fn functions_reached(&self, roots: &[HirId], env: &Env) -> HashSet<SymbolId> {
+        self.functions_reached_past(roots, env, &[])
+    }
+
+    /// The same, without what's only reached through a call of one of the functions in `stop`.
+    fn functions_reached_past(
+        &self,
+        roots: &[HirId],
+        env: &Env,
+        stop: &[SymbolId],
+    ) -> HashSet<SymbolId> {
         let mut functions: HashSet<SymbolId> = HashSet::new();
         let mut seen: HashSet<(HirId, usize)> = HashSet::new();
         let mut stack: Vec<(HirId, Vec<Rc<Frame>>)> =
@@ -10503,7 +10707,7 @@ impl Walker<'_> {
             if !seen.insert((root, env.last().map_or(0, |frame| frame.id))) {
                 continue;
             }
-            let (found, parameters) = reachable_symbols(self.db, root);
+            let (found, parameters) = reachable_symbols(self.db, root, stop);
             functions.extend(found);
             for parameter in parameters {
                 if let Some((args, frame)) = lookup_arg(&env, parameter) {
