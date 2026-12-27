@@ -79,7 +79,7 @@ pub fn comment_signature(
 
     for (boundary, gap) in stream.gaps() {
         let gap_index = boundary.index();
-        if covered_gaps.contains(&gap_index) {
+        if gap.comments.is_empty() || covered_gaps.contains(&gap_index) {
             continue;
         }
         // Paths can be nested in other paths through import groups, so the gap belongs to the

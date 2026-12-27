@@ -227,3 +227,22 @@ fn deeply_nested_expressions_format_quickly() {
         );
     }
 }
+
+/// Checking the comments used to count the tokens before each gap between tokens, whether or not
+/// it had a comment, which took most of a minute here.
+#[test]
+fn large_files_format_quickly() {
+    let source = format!(
+        "fn main() -> List<Int> {{\n{}    [{}]\n}}\n",
+        "    let a = f(a);\n".repeat(16_000),
+        vec!["a"; 16_000].join(", ")
+    );
+    let started = std::time::Instant::now();
+    let formatted = format_source(&source, &FormatOptions::default()).unwrap();
+    assert_eq!(formatted.matches("let a = f(a);").count(), 16_000);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(15),
+        "took {:?}",
+        started.elapsed()
+    );
+}
