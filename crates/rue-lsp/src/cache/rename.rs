@@ -450,7 +450,6 @@ impl Cache {
         files.iter().find_map(|&file| {
             plan.resolved
                 .unresolved_uses(file, name)
-                .into_iter()
                 .find(|(token, possible)| {
                     if let Target::Field(..) = plan.target {
                         return possible.field;
@@ -497,24 +496,6 @@ impl Cache {
                     !found && *globs
                 })
                 .map(|(token, _)| (file, token.text_range().start()))
-        })
-    }
-
-    /// A type argument still finds its type even if a binding gets the same name.
-    fn other_namespace(
-        &self,
-        token: &SyntaxToken,
-        scopes: &[ScopeId],
-        namespaces: &[Namespace],
-    ) -> bool {
-        preferred_namespace(token).is_some_and(|namespace| {
-            !namespaces.contains(&namespace)
-                && scopes.iter().any(|&scope| {
-                    self.ctx
-                        .scope(scope)
-                        .item(namespace, token.text())
-                        .is_some()
-                })
         })
     }
 
@@ -589,14 +570,13 @@ impl Cache {
             |scope: &Scope, namespaces: &[Namespace]| has_name(scope, namespaces, new_name);
 
         // The scopes that the name is declared in or imported into can't have the new name too
-        let mut scopes = self
-            .syntax_map
-            .items()
-            .filter_map(|item| match item.kind {
-                SyntaxItemKind::Scope(scope) => Some(scope),
-                _ => None,
-            })
-            .collect::<HashSet<ScopeId>>();
+        let mut scopes = plan
+            .resolved
+            .scopes
+            .values()
+            .flatten()
+            .map(|&(_, id)| id)
+            .collect::<HashSet<_>>();
 
         // A directory has no file that its scope would be recorded for
         if let Some(parent) = plan.module.as_ref().and_then(|module| module.parent) {
@@ -627,12 +607,9 @@ impl Cache {
                 continue;
             }
 
-            let scopes = self
-                .scopes_in(
-                    &site.file.source.kind,
-                    site.token.text_range().start().into(),
-                )
-                .0;
+            let scopes = plan
+                .resolved
+                .scopes(self, site.file, site.token.text_range());
 
             let declared = scopes
                 .iter()
@@ -676,9 +653,7 @@ impl Cache {
                 continue;
             }
 
-            let scopes = self
-                .scopes_in(&item.source_kind, item.span.start().into())
-                .0;
+            let scopes = plan.resolved.scopes(self, file, item.span);
 
             let Some(renamed) = scopes
                 .iter()
@@ -717,25 +692,33 @@ impl Cache {
                                 .any(|&parent| has_new(self.ctx.scope(parent), &namespaces))
                     })
                 {
-                    return Err(conflict(file, span));
+                    return Err(format!(
+                        "Renaming `{old_name}` to `{new_name}` might change what `{new_name}` refers to \
+                        at {}. Fix the syntax error first",
+                        self.place(file, span.start())
+                    ));
                 }
                 let scopes = plan.resolved.scopes(self, file, span);
 
-                if self.other_namespace(&token, &scopes, &namespaces) {
-                    continue;
-                }
-
-                let renamed = scopes
-                    .iter()
-                    .position(|&scope| has_old(self.ctx.scope(scope)));
-
-                let found = scopes
-                    .iter()
-                    .position(|&scope| has_new(self.ctx.scope(scope), &namespaces));
-
-                if let (Some(renamed), Some(found)) = (renamed, found)
-                    && renamed <= found
-                {
+                // A nearer generic type doesn't hide a module of the same name. When the path
+                // resolves in its preferred namespace, only a rename there can affect it.
+                let preferred = preferred_namespace(&token).filter(|&namespace| {
+                    scopes
+                        .iter()
+                        .any(|&scope| self.ctx.scope(scope).item(namespace, new_name).is_some())
+                });
+                if namespaces.iter().any(|&namespace| {
+                    if preferred.is_some_and(|other| other != namespace) {
+                        return false;
+                    }
+                    let renamed = scopes.iter().position(|&scope| {
+                        self.has_target(self.ctx.scope(scope), &[namespace], old_name, plan.target)
+                    });
+                    let found = scopes.iter().position(|&scope| {
+                        self.ctx.scope(scope).item(namespace, new_name).is_some()
+                    });
+                    matches!((renamed, found), (Some(renamed), Some(found)) if renamed <= found)
+                }) {
                     return Err(conflict(file, span));
                 }
             }
@@ -834,24 +817,6 @@ enum Lookup {
     Unknown,
 }
 
-/// Each place in a file that uses a name, or that could be meant to, rather than declaring it.
-fn possible_uses(file: &File, name: &str) -> Vec<(SyntaxToken, PossibleUse)> {
-    if !file.source.text.contains(name) {
-        return Vec::new();
-    }
-
-    file.document
-        .syntax()
-        .descendants_with_tokens()
-        .filter_map(NodeOrToken::into_token)
-        .filter(|token| token.text() == name)
-        .filter_map(|token| {
-            let possible = possible_use(&token)?;
-            Some((token, possible))
-        })
-        .collect()
-}
-
 /// Index resolved spans once per rename, so checking each file or import doesn't require a
 /// separate pass over the whole project. A shorthand can be both a field and a name.
 #[derive(Default)]
@@ -906,17 +871,28 @@ impl<'a> Resolved<'a> {
             .0
     }
 
-    fn unresolved_uses(&self, file: &File, name: &str) -> Vec<(SyntaxToken, PossibleUse)> {
-        let mut uses = possible_uses(file, name);
-        uses.retain_mut(|(token, possible)| {
-            let key = (&file.source.kind, token.text_range());
-            if self.names.contains(&key) {
-                possible.name = None;
-            }
-            possible.field &= !self.fields.contains(&key);
-            possible.name.is_some() || possible.field
-        });
-        uses
+    fn unresolved_uses(
+        &self,
+        file: &File,
+        name: &str,
+    ) -> impl Iterator<Item = (SyntaxToken, PossibleUse)> {
+        file.source
+            .text
+            .contains(name)
+            .then(|| file.document.syntax().descendants_with_tokens())
+            .into_iter()
+            .flatten()
+            .filter_map(NodeOrToken::into_token)
+            .filter(move |token| token.text() == name)
+            .filter_map(move |token| {
+                let mut possible = possible_use(&token)?;
+                let key = (&file.source.kind, token.text_range());
+                if self.names.contains(&key) {
+                    possible.name = None;
+                }
+                possible.field &= !self.fields.contains(&key);
+                (possible.name.is_some() || possible.field).then_some((token, possible))
+            })
     }
 
     /// Whether a file imports everything from a module that the compiler didn't resolve.

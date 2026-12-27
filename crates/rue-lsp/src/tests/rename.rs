@@ -2826,6 +2826,11 @@ fn test_rename_refused_by_unresolved_uses() {
         "3:17",
     );
 
+    refused(
+        "type $0_ = Bytes;\nfn main(v: _) -> _ {\n    let x = Nope::<_> { value: v };\n    v\n}\n",
+        "3:20",
+    );
+
     // A generic can shadow the type without hiding its module.
     refused(
         "enum $0Color { Red, Blue }\nfn f<Color>(x: Color) -> Int {\n    nope(Color::Red)\n}\nfn main() -> Int { f(1) }\n",
@@ -3277,7 +3282,7 @@ fn test_rename_skipped_name_after_a_stray_brace() {
         )],
         "fee",
         expect![[r#"
-            error: Renaming `amount` to `fee` would change what `fee` refers to at main.rue:3:12
+            error: Renaming `amount` to `fee` might change what `fee` refers to at main.rue:3:12. Fix the syntax error first
         "#]],
     );
     check_with_errors(
@@ -3317,6 +3322,23 @@ fn test_rename_shadowed_enum_and_wildcard() {
             main.rue:
             type Blob = Bytes;
             fn main(v: Blob) -> Blob { match v { _ => v, } }
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_enum_hiding_a_module_in_a_skipped_argument() {
+    check_with_errors(
+        &[
+            (
+                "main.rue",
+                "enum $0Shade { Red, Blue }\nfn f<Color>(x: Color) -> Int {\n    nope(Color::number())\n}\nfn main() -> Int { f(1) }\n",
+            ),
+            ("Color.rue", "export fn number() -> Int { 1 }\n"),
+        ],
+        "Color",
+        expect![[r#"
+            error: Renaming `Shade` to `Color` would change what `Color` refers to at main.rue:3:10
         "#]],
     );
 }
