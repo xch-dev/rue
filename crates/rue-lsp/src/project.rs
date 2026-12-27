@@ -1,7 +1,6 @@
 //! Finding the projects that files belong to, compiling them, and keeping track of what each one
 //! reported, so that diagnostics and queries never come from a compile that's out of date.
 
-use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -139,10 +138,7 @@ impl State {
                 if !changed.is_empty()
                     && let Ok(project) = found.project
                 {
-                    // Resolve each entrypoint at most once per batch, and only if a file
-                    // without a previous publisher needs it.
-                    let entrypoint = LazyCell::new(move || project.entrypoint.canonicalize().ok());
-                    entrypoints.push((key, entrypoint));
+                    entrypoints.push((key, project.entrypoint));
                 }
                 continue;
             }
@@ -185,13 +181,13 @@ impl State {
             .collect::<Vec<_>>();
 
         // A nested project may exclude a changed file. Refresh the last project that reported
-        // it, even after eviction. A recreated file has no previous publisher, so look for it
-        // under the entrypoints of tracked projects, in the same order.
+        // it, even after eviction.
         let mut providers = HashSet::new();
+        let mut unreported = Vec::new();
         let edits = edited.iter().map(|path| (path, false));
         let watched = changed.iter().map(|path| (path, true));
-        for (path, on_disk) in edits.chain(watched) {
-            let Some(path) = paths::canonical(path) else {
+        for (client_path, on_disk) in edits.chain(watched) {
+            let Some(path) = paths::canonical(client_path) else {
                 continue;
             };
             let kind = SourceKind::File(path.to_string_lossy().into_owned());
@@ -209,17 +205,23 @@ impl State {
                 .find(|(_, tracked)| tracked.files.contains(&kind))
             {
                 providers.insert(key);
-            } else if on_disk
-                && path.extension().is_some_and(|ext| ext == "rue")
-                && path.is_file()
-                && let Some((key, _)) = entrypoints.iter().rev().find(|(key, entrypoint)| {
-                    !projects.contains_key(*key)
-                        && entrypoint
-                            .as_ref()
-                            .is_some_and(|root| path.starts_with(root))
-                })
-            {
-                providers.insert(*key);
+            } else if on_disk && client_path.extension().is_some_and(|ext| ext == "rue") {
+                unreported.push((client_path, path));
+            }
+        }
+
+        // Recreated files and files that failed to load have no previous publisher. Refresh
+        // every tracked project that can include them, since each may have its own callers.
+        // A symlink within an entrypoint may put the canonical file outside it.
+        if !unreported.is_empty() {
+            for (key, entrypoint) in entrypoints {
+                let root = entrypoint.canonicalize().ok();
+                if unreported.iter().any(|(client_path, path)| {
+                    client_path.starts_with(&entrypoint)
+                        || root.as_ref().is_some_and(|root| path.starts_with(root))
+                }) {
+                    providers.insert(key);
+                }
             }
         }
 
@@ -248,7 +250,8 @@ impl State {
             for (key, tracked) in &self.published {
                 if !projects.contains_key(key)
                     && (providers.contains(key)
-                        || tracked.files.iter().any(|kind| dropped.contains(kind)))
+                        || (!dropped.is_empty()
+                            && tracked.files.iter().any(|kind| dropped.contains(kind))))
                     && let Some(project) = FoundProject::find(&tracked.path)
                     && &project.key == key
                 {

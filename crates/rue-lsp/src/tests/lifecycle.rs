@@ -802,6 +802,112 @@ async fn test_recreated_file_compiled_only_by_an_outer_project() {
 }
 
 #[tokio::test]
+async fn test_recreated_file_refreshes_root_callers() {
+    let root = format!("{MANIFEST}\n[lints]\nunnecessary_plus = \"allow\"\n");
+    let project = nested_project(Some(&root));
+    let path = "outer/inner/scratch.rue";
+    let scratch = project.uri(path);
+    let source = "export fn value() -> Int { 42 }";
+    project.write(path, source);
+    let caller = "fn main() -> Int { outer::inner::scratch::value() }";
+    let outer = project.uri("outer/main.rue");
+    let main = project.uri("main.rue");
+    for root_last in [false, true] {
+        let mut client = Client::initialized().await;
+        let mut files = [(&main, caller), (&outer, SOURCE)];
+        if root_last {
+            files.reverse();
+        }
+        for (uri, text) in files {
+            client.open(uri, text).await;
+            client.sync().await;
+        }
+
+        project.remove(path);
+        client.watched(&[(&scratch, DELETED)]).await;
+        let deleted = project.published(&client.sync().await);
+        assert!(
+            deleted.contains(&"main.rue: [1]".to_string()),
+            "{deleted:?}"
+        );
+
+        project.write(path, source);
+        client.watched(&[(&scratch, CREATED)]).await;
+        let created = project.published(&client.sync().await);
+        assert!(created.contains(&"main.rue: []".to_string()), "{created:?}");
+        let expected = if root_last {
+            "outer/main.rue: []"
+        } else {
+            "outer/main.rue: [2]"
+        };
+        assert!(created.contains(&expected.to_string()), "{created:?}");
+        assert!(
+            created.contains(&"outer/Rue.toml: []".to_string()),
+            "{created:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_deleting_unreadable_file_restores_outer_project() {
+    let project = nested_project(None);
+    let outer = project.uri("outer/main.rue");
+    let path = "outer/inner/bad.rue";
+    let bad = project.uri(path);
+    let mut client = Client::initialized().await;
+    client.open(&outer, SOURCE).await;
+    client.sync().await;
+    project.write(path, [0xff, 0xfe]);
+    client.watched(&[(&bad, CREATED)]).await;
+    client.sync().await;
+    assert_eq!(client.hover(&outer, 2, 6).await, Value::Null);
+
+    project.remove(path);
+    client.watched(&[(&bad, DELETED)]).await;
+    let restored = project.published(&client.sync().await);
+    assert!(
+        restored.contains(&"outer/main.rue: [2]".to_string()),
+        "{restored:?}"
+    );
+    assert_ne!(client.hover(&outer, 2, 6).await, Value::Null);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_recreated_file_in_symlinked_inner_project() {
+    let project = TempProject::with_manifest(
+        None,
+        &[
+            ("outer/Rue.toml", MANIFEST),
+            ("outer/main.rue", SOURCE),
+            (
+                "shared/Rue.toml",
+                "[compiler]\nentrypoint = \"src\"\nstd = false\n",
+            ),
+            ("shared/src/main.rue", SOURCE),
+            ("shared/scratch.rue", OTHER),
+        ],
+    );
+    project.symlink("outer/inner", "../shared");
+    let path = "outer/inner/scratch.rue";
+    let scratch = project.uri(path);
+    let mut client = Client::initialized().await;
+    client.open(&project.uri("outer/main.rue"), SOURCE).await;
+    client.sync().await;
+    let hover = client.hover(&scratch, 0, 4).await;
+    assert_ne!(hover, Value::Null);
+    project.remove(path);
+    client.watched(&[(&scratch, DELETED)]).await;
+    client.sync().await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+
+    project.write(path, OTHER);
+    client.watched(&[(&scratch, CREATED)]).await;
+    client.sync().await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+}
+
+#[tokio::test]
 async fn test_open_file_compiled_only_by_an_outer_project() {
     let project = nested_project(Some(&format!(
         "{MANIFEST}\n[lints]\nunused_function = \"allow\"\n"
