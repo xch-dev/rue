@@ -200,17 +200,21 @@ fn fits(
     remaining_commands: &[Command<'_>],
     initial_mode: Mode,
 ) -> bool {
-    let mut commands = remaining_commands.to_vec();
-    commands.push(Command {
+    let mut commands = vec![Command {
         indent: initial_indent,
         mode: initial_mode,
         doc,
-    });
+    }];
+    // What comes after the doc is usually only needed up to its first line break, so it isn't copied
+    let mut remaining_commands = remaining_commands.iter().rev();
     // Spaces only take up width if text follows them on the same line, since `render` removes
     // them at the end of a line
     let mut pending_spaces = 0;
 
-    while let Some(command) = commands.pop() {
+    while let Some(command) = commands
+        .pop()
+        .or_else(|| remaining_commands.next().copied())
+    {
         match command.doc {
             Doc::Nil => {}
             Doc::Text(text) if text.chars().all(|char| char == ' ') => {
@@ -541,6 +545,28 @@ mod tests {
                 },
             ),
             "abcde\ntail\n"
+        );
+    }
+
+    /// Measuring whether a group fits used to copy everything after it first.
+    #[test]
+    fn many_groups_render_quickly() {
+        let doc = Doc::concat((0..200_000).flat_map(|_| {
+            [
+                Doc::concat([Doc::text("a"), Doc::soft_line(), Doc::text("b")]).group(),
+                Doc::hard_line(),
+            ]
+        }));
+        let started = std::time::Instant::now();
+        let output = render(&doc, &FormatOptions::default());
+        assert_eq!(
+            output.lines().filter(|line| *line == "a b").count(),
+            200_000
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
         );
     }
 }
