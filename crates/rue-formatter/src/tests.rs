@@ -2885,3 +2885,13 @@ fn struct_initializer_spread() {
         "#]],
     );
 }
+
+#[test]
+fn malformed_output_is_an_internal_error() {
+    let text = "fn incomplete(";
+    let FormatError::Internal(message) = super::parse_output(text).unwrap_err() else {
+        panic!("malformed output must not be reported as a source error");
+    };
+    assert!(message.contains("formatted source contains syntax errors"));
+    assert!(!message.contains(text));
+}
