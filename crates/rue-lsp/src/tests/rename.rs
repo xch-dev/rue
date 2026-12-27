@@ -3580,7 +3580,7 @@ fn test_rename_hiding_a_prelude_function_through_a_glob() {
 
 #[test]
 fn test_rename_through_a_private_parent_glob() {
-    for call in ["deep_equal(K, K)", "nope(deep_equal(K, K))"] {
+    for (call, col) in [("deep_equal(K, K)", 29), ("nope(deep_equal(K, K))", 34)] {
         let source = format!(
             "fn $0same(x: Any, y: Any) -> Bool {{ false }}\nconst K: Int = 1;\nmod user {{\n    import super::*;\n    fn same() -> Int {{ 0 }}\n    export fn f() -> Bool {{ {call} }}\n}}\nfn main() -> Bool {{ user::f() }}\n"
         );
@@ -3595,9 +3595,11 @@ fn test_rename_through_a_private_parent_glob() {
             "{diagnostics}"
         );
         let result = project.rename("deep_equal");
-        assert!(
-            result.starts_with("error: Renaming `same` to `deep_equal`"),
-            "{result}"
+        assert_eq!(
+            result,
+            format!(
+                "error: Renaming `same` to `deep_equal` would change what `deep_equal` refers to at main.rue:6:{col}\n"
+            )
         );
     }
 }
@@ -3616,9 +3618,9 @@ fn test_rename_creating_an_ambiguous_reexport() {
             "{diagnostics}"
         );
         let result = project.rename("VALUE");
-        assert!(
-            result.starts_with("error: Renaming `OLD` to `VALUE` could make `VALUE` ambiguous"),
-            "{result}"
+        assert_eq!(
+            result,
+            "error: Renaming `OLD` to `VALUE` could make `VALUE` ambiguous through the glob import at main.rue:3:49\n"
         );
     }
 }
@@ -3636,4 +3638,37 @@ fn test_rename_through_a_parent_glob_keeps_private_items_private() {
         project.rename("deep_equal"),
         format!("main.rue:\n{}", source.replace("$0same", "deep_equal"))
     );
+}
+
+#[test]
+fn test_rename_sibling_ambiguous_reexport() {
+    let source = "mod b { export mod utils { export fn number() -> Int { 2 } } }\nmod both { export super::*; export super::b::*; mod helpers {} }\nfn main() -> Int { project::$0helpers::number() + both::utils::number() }\n";
+    let sibling = "export fn number() -> Int { 1 }\n";
+    let before = project(&[("main.rue", source), ("helpers.rue", sibling)]);
+    let diagnostics = before.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    let changed = source.replace("$0helpers", "$0utils");
+    let after = project(&[("main.rue", &changed), ("utils.rue", sibling)]);
+    let diagnostics = after.diagnostics();
+    assert!(diagnostics.contains("is ambiguous"), "{diagnostics}");
+    let result = before.rename("utils");
+    assert!(
+        result.starts_with("error: Renaming `helpers` to `utils`"),
+        "{result}"
+    );
+}
+
+#[test]
+fn test_rename_with_unused_private_glob_collision() {
+    let source = "mod a { export const $0OLD: Int = 1; export const K: Int = 0; }\nmod b { export const VALUE: Int = 2; export const L: Int = 4; }\nmod both { import super::a::*; import super::b::*; const OLD: Int = 3; export fn f() -> Int { OLD + K + L } }\nfn main() -> Int { a::OLD + b::VALUE + both::f() }\n";
+    let expected = source
+        .replace("$0OLD", "VALUE")
+        .replace("a::OLD", "a::VALUE");
+    let after = project(&[("main.rue", &expected.replace("a::VALUE", "a::$0VALUE"))]);
+    let diagnostics = after.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    let before = project(&[("main.rue", source)]);
+    let diagnostics = before.diagnostics();
+    assert!(!diagnostics.contains(" Error"), "{diagnostics}");
+    assert_eq!(before.rename("VALUE"), format!("main.rue:\n{expected}"));
 }

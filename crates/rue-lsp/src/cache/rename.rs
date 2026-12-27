@@ -782,6 +782,19 @@ impl Cache {
             }
         }
 
+        // A private glob that nobody uses can share a name with another glob.
+        let used = |id: ImportId, item: Item, file: &File| {
+            self.ctx.import(id).exported
+                || self
+                    .ctx
+                    .import_uses(id)
+                    .any(|(decl, _)| decl == item.into())
+                || plan
+                    .resolved
+                    .unresolved_uses(file, new_name)
+                    .any(|(_, possible)| possible.name.is_some())
+        };
+
         // A parent glob can pass a sibling on through further imports or qualified
         // paths, even if a local declaration shadows the old spelling. Check the first
         // affected binding, where all those paths still have the same source.
@@ -806,15 +819,7 @@ impl Cache {
                 let Some(file) = self.tree.find(&import.source.kind) else {
                     continue;
                 };
-                if (import.exported
-                    || self
-                        .ctx
-                        .import_uses(id)
-                        .any(|(decl, _)| decl == sibling.into())
-                    || plan
-                        .resolved
-                        .unresolved_uses(file, new_name)
-                        .any(|(_, possible)| possible.name.is_some()))
+                if used(id, sibling, file)
                     && let Some(location) = star.srcloc()
                 {
                     return Err(format!(
@@ -836,7 +841,9 @@ impl Cache {
                 {
                     return None;
                 }
-                via
+                let via = via?;
+                let file = self.tree.find(&self.ctx.import(via).source.kind)?;
+                used(via, item, file).then_some(via)
             })
             .min_by_key(|id| id.index());
         if let Some(id) = collision {
@@ -906,6 +913,20 @@ impl Cache {
                     };
                     source
                 } else {
+                    // A parent glob also imports the file's siblings unless a local
+                    // module would take precedence over the new sibling name.
+                    if let Some(parent) = plan.module.as_ref().and_then(|module| module.parent)
+                        && self.ctx.scope(import.base_scope).module(new_name).is_none()
+                        && self
+                            .ctx
+                            .sibling_item(import.base_scope, Namespace::Module, &plan.name)
+                            .is_some_and(|binding| self.could_refer_to(binding, plan.target))
+                    {
+                        globs
+                            .entry(self.ctx.module(parent).scope)
+                            .or_default()
+                            .push((id, import));
+                    }
                     import.base_scope
                 };
                 globs.entry(source).or_default().push((id, import));
