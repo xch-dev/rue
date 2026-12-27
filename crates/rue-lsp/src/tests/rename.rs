@@ -2843,6 +2843,16 @@ fn test_rename_refused_by_unresolved_uses() {
         "4:11",
     );
 
+    // Either glob could have supplied the skipped argument.
+    for (first, second) in [("$0X", "X"), ("X", "$0X")] {
+        refused(
+            &format!(
+                "import a::*;\nimport b::*;\nmod a {{ export const {first}: Int = 1; }}\nmod b {{ export const {second}: Int = 2; }}\nfn main() -> Int {{\n    nope(X)\n}}\n"
+            ),
+            "6:10",
+        );
+    }
+
     // Extra arguments, and the fields of an unknown struct
     refused(
         "fn one(a: Int) -> Int { a }\nfn main($0value: Int) -> Int {\n    one(value, value)\n}\n",
@@ -3339,6 +3349,51 @@ fn test_rename_enum_hiding_a_module_in_a_skipped_argument() {
         "Color",
         expect![[r#"
             error: Renaming `Shade` to `Color` would change what `Color` refers to at main.rue:3:10
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_hiding_a_sibling_after_super() {
+    check_with_errors(
+        &[
+            (
+                "main.rue",
+                "mod $0helpers { export fn number() -> Int { 1 } }\nmod user { export fn f() -> Int {\n    nope(super::utils::number())\n} }\nfn main() -> Int { user::f() }\n",
+            ),
+            ("utils.rue", "export fn number() -> Int { 2 }\n"),
+        ],
+        "utils",
+        expect![[r#"
+            error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:3:17
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_type_around_a_skipped_shorthand() {
+    check_with_errors(
+        &[(
+            "main.rue",
+            "type fee = Int;\nfn f<$0Amount>(fee: Int, x: Amount) -> Int { let y = Nope { fee }; fee }\n",
+        )],
+        "fee",
+        expect![[r#"
+            main.rue:
+            type fee = Int;
+            fn f<fee>(fee: Int, x: fee) -> Int { let y = Nope { fee }; fee }
+        "#]],
+    );
+    check_with_errors(
+        &[(
+            "main.rue",
+            "type $0fee = Int;\nfn f(fee: Int) -> Int { let y = Nope { fee }; fee }\n",
+        )],
+        "Amount",
+        expect![[r#"
+            main.rue:
+            type Amount = Int;
+            fn f(fee: Int) -> Int { let y = Nope { fee }; fee }
         "#]],
     );
 }

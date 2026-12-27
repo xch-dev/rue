@@ -17,12 +17,12 @@ use std::path::{Component, Path, PathBuf};
 use indexmap::IndexMap;
 use rowan::{NodeOrToken, TextRange, TextSize};
 use rue_ast::{
-    AstEnumItem, AstFunctionItem, AstGenericParameters, AstImportPath, AstNode,
+    AstEnumItem, AstFunctionItem, AstGenericParameters, AstImportPath, AstNode, AstPathSegment,
     AstStructFieldBinding, AstStructInitializerField, AstType,
 };
 use rue_compiler::{File, FileTree};
 use rue_diagnostic::SourceKind;
-use rue_hir::{Declaration, Item, Namespace, Scope, ScopeId, Symbol, SymbolId};
+use rue_hir::{Declaration, Namespace, Scope, ScopeId, Symbol, SymbolId};
 use rue_lexer::{Lexer, TokenKind, string_value};
 use rue_parser::{SyntaxKind, SyntaxToken};
 use rue_types::{Type, TypeId};
@@ -472,26 +472,27 @@ impl Cache {
                     }
 
                     // A generic can hide the type of an enum without hiding its module.
-                    let scopes = plan.resolved.scopes(self, file, token.text_range());
-                    if let Some(namespace) = preferred_namespace(token)
-                        && let Some(item) = scopes
-                            .iter()
-                            .find_map(|&scope| self.ctx.scope(scope).item(namespace, name))
-                    {
-                        return self.item_target(item) == plan.target;
+                    let scope = plan.resolved.innermost(file, token.text_range());
+                    let matches_target = |namespace| {
+                        let (item, import) = self.ctx.resolve_item_in(scope?, namespace, name)?;
+                        // A glob import can bind one declaration while another is just as likely.
+                        let declaration = Declaration::from(item);
+                        Some(
+                            std::iter::once(declaration)
+                                .chain(self.ctx.ambiguous_alternatives(import, declaration))
+                                .any(|decl| self.declaration_target(decl) == plan.target),
+                        )
+                    };
+                    if let Some(matches) = preferred_namespace(token).and_then(matches_target) {
+                        return matches;
                     }
 
                     let mut found = false;
-                    for &namespace in &namespaces {
-                        if let Some(item) = scopes
-                            .iter()
-                            .find_map(|&scope| self.ctx.scope(scope).item(namespace, name))
-                        {
-                            if self.item_target(item) == plan.target {
-                                return true;
-                            }
-                            found = true;
+                    for matches in namespaces.iter().copied().filter_map(matches_target) {
+                        if matches {
+                            return true;
                         }
+                        found = true;
                     }
                     !found && *globs
                 })
@@ -675,6 +676,23 @@ impl Cache {
         // it can't, giving a declaration the name it uses may well be how the error is fixed
         for file in self.tree.all_files() {
             for (token, possible) in plan.resolved.unresolved_uses(file, new_name) {
+                // A file's own module takes precedence over its sibling files in a
+                // path like super::utils::number(), even though their scopes differ.
+                if possible.name == Some(Lookup::Path) && through_file_scope(&token) {
+                    let scope = self.ctx.module(file.module).scope;
+                    if self.has_target(
+                        self.ctx.scope(scope),
+                        &[Namespace::Module],
+                        old_name,
+                        plan.target,
+                    ) && self
+                        .ctx
+                        .sibling_item(scope, Namespace::Module, new_name)
+                        .is_some()
+                    {
+                        return Err(conflict(file, token.text_range()));
+                    }
+                }
                 if !matches!(possible.name, Some(Lookup::Scopes | Lookup::Unknown)) {
                     continue;
                 }
@@ -763,13 +781,13 @@ impl Cache {
         namespaces.iter().any(|&namespace| {
             scope
                 .item(namespace, name)
-                .is_some_and(|item| self.item_target(item) == target)
+                .is_some_and(|item| self.declaration_target(item.into()) == target)
         })
     }
 
     /// What a reference to an item in a scope is about.
-    fn item_target(&self, item: Item) -> Target<'static> {
-        match self.ctx.reference_target(Declaration::from(item)) {
+    fn declaration_target(&self, declaration: Declaration) -> Target<'static> {
+        match self.ctx.reference_target(declaration) {
             Declaration::Symbol(symbol) => Target::Symbol(symbol),
             Declaration::Type(ty) => Target::Type(ty),
         }
@@ -862,13 +880,12 @@ impl<'a> Resolved<'a> {
             .copied()
     }
 
+    fn innermost(&self, file: &File, span: TextRange) -> Option<ScopeId> {
+        super::innermost_scope(self.file_scopes(file), span.start().into())
+    }
+
     fn scopes(&self, cache: &Cache, file: &File, span: TextRange) -> Vec<ScopeId> {
-        cache
-            .scope_chain(super::innermost_scope(
-                self.file_scopes(file),
-                span.start().into(),
-            ))
-            .0
+        cache.scope_chain(self.innermost(file, span)).0
     }
 
     fn unresolved_uses(
@@ -917,9 +934,34 @@ impl<'a> Resolved<'a> {
     }
 }
 
+/// Whether the leading `super` segments walk out of exactly the inline modules in the file.
+fn through_file_scope(token: &SyntaxToken) -> bool {
+    let Some(segment) = token.parent().and_then(AstPathSegment::cast) else {
+        return false;
+    };
+    let mut depth = 0;
+    let mut previous = segment.syntax().prev_sibling();
+    while let Some(prefix) = previous.and_then(AstPathSegment::cast) {
+        if prefix.name().is_none_or(|name| name.text() != "super") {
+            return false;
+        }
+        depth += 1;
+        previous = prefix.syntax().prev_sibling();
+    }
+    depth > 0
+        && depth
+            == token
+                .parent_ancestors()
+                .filter(|node| node.kind() == SyntaxKind::ModuleItem)
+                .count()
+}
+
 /// The namespace a path looks in first, before falling back to other kinds of declarations.
 fn preferred_namespace(token: &SyntaxToken) -> Option<Namespace> {
     let segment = token.parent()?;
+    if segment.kind() == SyntaxKind::StructInitializerField && shorthand_field(token) {
+        return Some(Namespace::Value);
+    }
     if segment.kind() != SyntaxKind::PathSegment {
         return None;
     }
