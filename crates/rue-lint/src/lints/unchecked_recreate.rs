@@ -57,12 +57,19 @@
 //! its own item picks, leaves the earlier coins with nothing that's asserted. A function calls
 //! itself by name, through a callee that the analysis doesn't follow, or through a function that
 //! it gives to a callee from outside of the puzzle; if it returns a struct, each field has to
-//! keep its own part of what the call inside returned. If it calls itself more than once, also
-//! once for each item of a list, what each of those calls returned has to be kept. A callee that
-//! isn't followed has to return what the function returned as it is: one that drops a part of it
-//! leaves nothing that's known to be kept. A coin in a struct that's given to a call that isn't
-//! followed is examined, since the callee can output it. And two fields of what one call returned
-//! (`[...out.asserts, ...out.coins]`) are matched by the path that the call returns by.
+//! keep its own part of what the call inside returned. If it calls itself more than once, also once
+//! for each item of a list, what each of those calls returned has to be kept. A helper that it
+//! calls is judged along with it: one that calls the function twice and returns the coins of both
+//! calls with the assertions of one, or one that calls itself for the rest of a list and drops a
+//! part of what that returned, leaves the other calls' coins with nothing that's asserted. What a
+//! function builds for a call of itself, such as an accumulator, isn't followed into that call, so
+//! what it holds isn't known to be kept. A callee that isn't followed has to return what the
+//! function returned as it is, or spread into a list: one that drops a part of it, also through a
+//! call of itself, leaves nothing that's known to be kept. A coin in a struct that's given to a
+//! call that isn't followed is examined, since the callee can output it. Two fields of what one
+//! call returned (`[...out.asserts, ...out.coins]`) are matched by the path that the call returns
+//! by. And the right operand of `&&` and `||` is output as it is, so conditions that are cast to
+//! `Bool` are found there.
 //!
 //! The analysis ([`rue_hir::solution_flows`]) shares one walk with `malleable_condition`,
 //! `passthrough_conditions` and `unbound_announcement`.
@@ -75,7 +82,8 @@
 //! to be asserted and continued; an asserted constant doesn't tie a new amount that's built from
 //! the same constant and a value from the solution (`1000 - withdrawal`), named or not; an
 //! asserted amount that a recursion computes with the sum so far as an argument has to be bound
-//! once, like anything that a recursive call returns; a puzzle
+//! once, like anything that a recursive call returns; a recursion that gathers its conditions in
+//! an accumulator is reported even if it keeps all of them; a puzzle
 //! whose parameters aren't marked `#[curried]` is only
 //! recognized by a pinned puzzle hash; a coin that's created for another puzzle whose hash is
 //! computed from a `#[curried]` value is taken for a recreation, and so is a destination that a

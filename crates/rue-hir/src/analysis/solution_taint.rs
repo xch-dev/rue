@@ -67,8 +67,10 @@
 //! (`[a, ...source]`), as a spread before other items (`[...source, a]`), or as a single item —
 //! and classifies them after the walk into `PassthroughCondition` findings for the
 //! `passthrough_conditions` lint. Bindings, blocks, `if` branches, casts, struct and tuple round
-//! trips, and visible helpers that return their parameter are all followed. There are two
-//! families with different rules:
+//! trips, and visible helpers that return their parameter are all followed. So is the right operand
+//! of `&&` and `||`, which is the expression's value as it is where the left operand doesn't
+//! decide: a list of conditions that's cast to `Bool` comes out of `open && list` whole, so the
+//! operand is walked like a branch of an `if`. There are two families with different rules:
 //!
 //! - **Attacker-chosen** (`PassthroughSource::Solution`, an unmarked parameter or a part of one,
 //!   and `SolutionPuzzle`, the result of calling a function that is solution data): reported
@@ -285,22 +287,46 @@
 //! walk went through to get to it (`Walker::sites`). The same goes for the fields of a struct
 //! that's returned: each call that the other fields output something of has to be kept by the
 //! field that's walked, and which calls those are is read from what's written in the other
-//! fields (`Walker::calls_reaching`). A field that only computes an atom from what a call
-//! returned, such as `total: r.total + amount`, outputs nothing of it. And where the function
-//! calls itself for each item of a list, in a fold, the fold has to keep what each of those
-//! calls returned: it's another result for every item, so an iteration that drops a part of what
-//! the fold has so far doesn't build the same thing again (`Walker::drop_unkept`).
+//! fields (`Walker::calls_reaching`). A field that only computes an atom from what a call returned,
+//! such as `total: r.total + amount`, outputs nothing of it, and neither does a helper function
+//! that computes one from what it's given (`total: add(r.total, amount)`): what a call is given is
+//! only followed for the parameters that the callee's result can hold something of
+//! (`Walker::parameters_output`). And where the function calls itself for each item of a list, in a
+//! fold, the fold has to keep what each of those calls returned: it's another result for every
+//! item, so an iteration that drops a part of what the fold has so far doesn't build the same thing
+//! again (`Walker::drop_unkept`).
+//!
+//! A helper that's called in such a function's body is a part of that body. If only one field of
+//! what the helper returns is walked, its other fields are read in the same way for every function
+//! that's written out around it: `Out { coins: [...a.coins, ...b.coins], asserts: a.asserts }`,
+//! with `a` and `b` two calls of the function that the helper was called by, outputs the coins of
+//! both and the assertions of one, and each of the two is a call whose assertions have to be kept
+//! (`Walker::read_other_fields`). A call of one of those functions is a read of that function's
+//! result there, not of the helper's, and neither is a call of something that only runs the helper
+//! again through one of them. And a helper that calls itself is a fold that's written out: what it
+//! reads of the results of the functions around it is a part of its own result, which the call that
+//! it was made by has to keep. `[...go(first), ...rest_of(each(rest))]` drops the first condition
+//! of what `go` returned for every item but the first, so that read keeps nothing
+//! (`Walker::drop_unkept_reads`). What a function builds for a call of itself, such as the next
+//! value of an accumulator, is that call's to output or to drop, in a run of the body that isn't
+//! walked. A read there keeps nothing either, unless the argument is the parameter itself, passed
+//! on as it is, which holds the same value in the next run (`Walker::in_built_args`).
 //!
 //! A call that isn't followed returns what its callee makes of the body's result, which doesn't
 //! have to be all of it: the callee can be another function, which runs the body again and
 //! returns its result without the first condition. Such a read is of no part of the result
 //! that's known, wherever it's output, and of no field that's known, unless every function that
 //! the callee can be, or that the call is given, returns the result as it is on each of its
-//! paths (`Walker::call_forwards`): the function itself, or one whose value is a call of it by
-//! its name, also through other functions, bindings and `if`s. A callee from outside of the
-//! puzzle is trusted to return what a function that it's given returned. It can call such a
-//! function with anything, though, so a parameter of one that can hold conditions may hold the
-//! result, and `fn(r) => r.rest` returns a part of it.
+//! paths (`Walker::call_forwards`): the function itself, or one whose value is a call of it by its
+//! name, also through other functions, bindings and `if`s. A call of the callee itself adds nothing
+//! to that where it's returned as it is. Anywhere else it's what the callee returns, which is the
+//! very thing that's judged: `rest_of(skip(rest))` on one path, next to `go(rest)` on another, is a
+//! part (`Walker::is_apart`). A callee that spreads the result into a list returns all of it,
+//! somewhere later in the list, which is only known to be kept where the call is output whole:
+//! `[note, ...go(rest)]`, or `[...go(first), ...each(rest)]` for what several calls returned
+//! (`Forwards::Moved`). A callee from outside of the puzzle is trusted to return what a function
+//! that it's given returned. It can call such a function with anything, though, so a parameter of
+//! one that can hold conditions may hold the result, and `fn(r) => r.rest` returns a part of it.
 //!
 //! Two fields of what one call returned that are read in the same place (`[...out.asserts,
 //! ...out.coins]`) are walked in the same regions, one for each of the callee's return paths
@@ -420,9 +446,22 @@
 //! of what the call inside returned that's read through another function (`wrap(rest).asserts`,
 //! `same(go(rest)).asserts`) isn't known to be kept, and a field that passes on a value of that
 //! result as it is counts as outputting it, even one that's typed as a number (`count:
-//! below.count`), since a cast can hide anything in it; a tree that's walked by a fold over a
-//! struct of two lists is reported, since the other field's read of each call is taken to be on
-//! every path through the function, also where the list is empty (a fold over one list isn't);
+//! below.count`), since a cast can hide anything in it, and so does one that a helper returns as it
+//! is on some path (`larger(below.total, amount)`) or that's the right operand of `&&` or `||`
+//! (`ok: amount > 0 && below.ok`, where `below.ok && amount > 0` computes a new value); what a
+//! function builds for a call of itself isn't followed into that call, so a helper that gathers
+//! what another function's calls returned in an accumulator (`each(rest, [...go(first),
+//! ...so_far])`) is reported though it keeps everything, like a function whose own assertions are
+//! in one, and so is a result that's passed on in another parameter than the one that it came in; a
+//! callee that isn't followed and returns what it returned itself through another function
+//! (`same(skip(rest))`) is taken to return a part, and one that adds something to the result is
+//! only known to keep it where the call is output whole, so dropping what it added again is
+//! reported; a tree that's walked by a fold over a struct of two lists is reported, since the other
+//! field's read of each call is taken to be on every path through the function, also where the list
+//! is empty (a fold over one list isn't), and so is the same fold written as a helper function that
+//! calls itself; what a function's calls returned, gathered in a list of their own (`for kid in
+//! kids { go(kid) }`) and spread out of it afterwards, by a fold or by a helper, isn't known to be
+//! kept either, since an item that's read out of a list is a part of that list;
 //! two fields of one call's result that are read in different branches (`[...out.asserts, ...if
 //! f { out.coins } else { nil }]`) aren't matched by return path, and neither are two calls with
 //! the same arguments; a read of a call's result inside of a lambda that's called in the body
@@ -2743,6 +2782,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         in_unseen_args: false,
         in_built_args: false,
         reaching: HashMap::new(),
+        outputs: HashMap::new(),
         loop_bodies: Vec::new(),
         in_arg_walk: false,
         cut_stack: Vec::new(),
@@ -5429,6 +5469,8 @@ struct Walker<'a> {
     /// gets to one that's written out and being walked, for the fields that `read_other_fields`
     /// is looking at: the same for every function that it asks `calls_reaching` about.
     reaching: HashMap<HirId, HashSet<SymbolId>>,
+    /// The parameters that each function outputs something of (see `parameters_output`).
+    outputs: HashMap<SymbolId, Option<HashSet<SymbolId>>>,
     /// The compiler-generated loop functions being walked and the region each one's body was
     /// walked in, innermost last. A recursive call is attributed to its callee's active body
     /// region rather than the nearest enclosing loop body: a list tail after a spread loop is
@@ -8144,6 +8186,17 @@ impl Walker<'_> {
                     self.walk_same(&read_as, *else_, env, else_region, structure);
                 }
             }
+            // `a && b` is `if a { b } else { false }` and `a || b` is `if a { true } else { b }`,
+            // with the right operand as it is, not turned into `1` or `()` again: a value that's
+            // cast to `Bool` is output whole where the left operand doesn't decide. So it's
+            // walked like the branch of an `if`, next to a branch that outputs nothing.
+            Hir::Binary(BinaryOp::And | BinaryOp::Or, _, right) => {
+                let group = self.regions.len();
+                let raising = always_raises(self.db, *right, EXIT_DEPTH);
+                let right_region = self.child_region(region, Some(group), false, raising);
+                self.child_region(region, Some(group), false, false);
+                self.walk_same(&read_as, *right, env, right_region, structure);
+            }
             Hir::Block(block) => {
                 let statements = block.reachable_statements();
                 let mut current = region;
@@ -9167,6 +9220,13 @@ impl Walker<'_> {
                     }
                 }
             }
+            // The right operand of `&&` and `||` is the value as it is where the left one
+            // doesn't decide (see the output walk)
+            Hir::Binary(BinaryOp::And | BinaryOp::Or, _, right) => {
+                if !always_raises(db, *right, EXIT_DEPTH) {
+                    self.reach(*right, env, steps, reading, visited, found);
+                }
+            }
             Hir::Block(block) => {
                 for statement in block.reachable_statements() {
                     let exit = match statement {
@@ -10113,6 +10173,10 @@ impl Walker<'_> {
                     unknown |= !given && self.functions_reached(&[hir], env).contains(&symbol);
                 }
                 Hir::FunctionCall(call) => {
+                    // The parameters that what the call returns can hold something of, if
+                    // that's known: what it's given for the others isn't output by it
+                    let mut output: Option<HashSet<SymbolId>> = None;
+                    let mut parameters: Vec<Option<SymbolId>> = Vec::new();
                     match self.visible_callee(call.function, env, CALLEE_DEPTH) {
                         Some((_, function, _))
                             if function
@@ -10137,7 +10201,7 @@ impl Walker<'_> {
                         // runs it, for the same reason. Which functions the call runs before it
                         // gets to one of them is the same whichever function is asked for, so
                         // it's looked up once (see `reaching`).
-                        Some((_, function, callee_env)) => {
+                        Some((callee, function, callee_env)) => {
                             if !self.reaching.contains_key(&hir) {
                                 let body = [function.body];
                                 let mut reached =
@@ -10154,6 +10218,14 @@ impl Walker<'_> {
                             if self.reaching[&hir].contains(&symbol) {
                                 sites.push(hir);
                             }
+                            if !self.outputs.contains_key(&callee) {
+                                let found = self.parameters_output(&function);
+                                self.outputs.insert(callee, found);
+                            }
+                            output.clone_from(&self.outputs[&callee]);
+                            let indices = 0..call.args.len();
+                            parameters =
+                                (indices.map(|index| function.argument_parameter(index))).collect();
                         }
                         None => {
                             if self.functions_reached(&[hir], env).contains(&symbol) {
@@ -10161,7 +10233,15 @@ impl Walker<'_> {
                             }
                         }
                     }
-                    stack.extend(call.args.iter().map(|&arg| (arg, true)));
+                    for (index, &arg) in call.args.iter().enumerate() {
+                        let is_output = output.as_ref().is_none_or(|output| {
+                            let parameter = parameters.get(index).copied().flatten();
+                            parameter.is_none_or(|parameter| output.contains(&parameter))
+                        });
+                        if is_output {
+                            stack.push((arg, true));
+                        }
+                    }
                 }
                 Hir::Cast(inner)
                 | Hir::Unary(UnaryOp::First | UnaryOp::Rest | UnaryOp::Plus, inner) => {
@@ -10173,6 +10253,8 @@ impl Walker<'_> {
                 Hir::Const(expression) => {
                     stack.push((expression.result.unwrap_or(expression.value), given));
                 }
+                // The right operand as it is (see the output walk)
+                Hir::Binary(BinaryOp::And | BinaryOp::Or, _, right) => stack.push((*right, given)),
                 Hir::If(_, then, else_, _) => stack.extend([(*then, given), (*else_, given)]),
                 Hir::Block(block) => {
                     for statement in block.reachable_statements() {
@@ -10196,6 +10278,91 @@ impl Walker<'_> {
         sites.sort_unstable();
         sites.dedup();
         (sites, unknown)
+    }
+
+    /// The parameters of a function that what it returns can hold something of, as far as it's
+    /// written: the ones that are reached from its body by what `calls_reaching` follows, which
+    /// is what the output walk follows. A helper that only computes an atom from what it's
+    /// given, such as a sum or a tree hash, outputs nothing of it, so `total: add(r.total, x)`
+    /// reads no call, like `total: r.total + x`. What a function that's called there is given is
+    /// followed for the parameters that it outputs in turn, whichever of its calls it's given
+    /// by, and all of what a loop or a builtin is given. `None` if it isn't known: a function is
+    /// a value there, which can return what it captured, or a callee isn't one of the puzzle's
+    /// functions by its name.
+    fn parameters_output(&self, function: &FunctionSymbol) -> Option<HashSet<SymbolId>> {
+        let db = self.db;
+        let mut output: HashSet<SymbolId> = HashSet::new();
+        // What each parameter is given by the calls that are looked at
+        let mut given: HashMap<SymbolId, Vec<HirId>> = HashMap::new();
+        let mut seen: HashSet<HirId> = HashSet::new();
+        let mut stack = vec![function.body];
+        let mut steps = COLLECT_NODE_CAP;
+        while let Some(hir) = stack.pop() {
+            if !seen.insert(hir) {
+                continue;
+            }
+            steps = steps.checked_sub(1)?;
+            match db.hir(hir) {
+                Hir::Reference(reference) => match db.symbol(*reference) {
+                    Symbol::Binding(binding) => stack.push(binding.value.hir),
+                    Symbol::Constant(constant) => stack.push(constant.value.hir),
+                    Symbol::Parameter(_) => {
+                        if output.insert(*reference) {
+                            stack.extend(given.get(reference).into_iter().flatten());
+                        }
+                    }
+                    Symbol::Function(_) => return None,
+                    _ => {}
+                },
+                Hir::Lambda(_) | Hir::Program(_) => return None,
+                Hir::FunctionCall(call) => {
+                    let (_, callee) = self.named_callee(call.function)?;
+                    if callee.kind == FunctionKind::External {
+                        return None;
+                    }
+                    // A function that the compiler makes, such as a loop or the `spread`
+                    // builtin, outputs what it's given in ways that aren't written out
+                    let is_made =
+                        callee.kind == FunctionKind::Loop || db.hir_srcloc(callee.body).is_none();
+                    for (index, &arg) in call.args.iter().enumerate() {
+                        let parameter = callee.argument_parameter(index)?;
+                        if is_made || output.contains(&parameter) {
+                            stack.push(arg);
+                        }
+                        given.entry(parameter).or_default().push(arg);
+                    }
+                    stack.push(callee.body);
+                }
+                Hir::Cast(inner)
+                | Hir::Unary(UnaryOp::First | UnaryOp::Rest | UnaryOp::Plus, inner) => {
+                    stack.push(*inner);
+                }
+                Hir::FieldAccess(access) if matches!(access.kind, FieldKind::Path(_)) => {
+                    stack.push(access.value);
+                }
+                Hir::Const(expression) => {
+                    stack.push(expression.result.unwrap_or(expression.value));
+                }
+                Hir::Binary(BinaryOp::And | BinaryOp::Or, _, right) => stack.push(*right),
+                Hir::If(_, then, else_, _) => stack.extend([*then, *else_]),
+                Hir::Block(block) => {
+                    for statement in block.reachable_statements() {
+                        match statement {
+                            Statement::Return(value, _) => stack.push(*value),
+                            Statement::If(statement) => stack.push(statement.then),
+                            Statement::Control(statement) => stack.push(statement.hir),
+                            _ => {}
+                        }
+                    }
+                    stack.extend(block.reachable_body());
+                }
+                Hir::List(_) | Hir::Pair(..) | Hir::Struct(_) => {
+                    stack.extend(db.hir(hir).children());
+                }
+                _ => {}
+            }
+        }
+        Some(output)
     }
 
     /// The functions that are among the values of the nodes or inside of them, each with the
