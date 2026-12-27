@@ -188,10 +188,10 @@ impl State {
             .cloned()
             .collect::<HashSet<_>>();
 
-        // A nested project may exclude an open file. If so, refresh the last project that
+        // A nested project may exclude a changed file. If so, refresh the last project that
         // reported it, including when an edit is discarded on close or its compile was evicted.
         let mut providers = HashSet::new();
-        for path in edited {
+        for path in edited.iter().chain(changed) {
             if let Some(path) = paths::canonical(path) {
                 let kind = SourceKind::File(path.to_string_lossy().into_owned());
                 if !compiled

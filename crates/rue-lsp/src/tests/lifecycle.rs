@@ -699,16 +699,7 @@ async fn test_projects_that_open_documents_need_are_not_forgotten() {
     client.open(&inner, OTHER).await;
     client.close(&inner).await;
 
-    for i in 0..=CLOSED_PROJECTS {
-        project.write(&format!("p{i}/Rue.toml"), MANIFEST);
-        project.write(&format!("p{i}/main.rue"), SOURCE);
-
-        let uri = project.uri(&format!("p{i}/main.rue"));
-        client.open(&uri, SOURCE).await;
-        client.close(&uri).await;
-    }
-
-    client.sync().await;
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS + 1).await;
     assert_eq!(client.projects().await.len(), CLOSED_PROJECTS + 3);
 
     for uri in [&outer, &inner, &compiled] {
@@ -716,9 +707,8 @@ async fn test_projects_that_open_documents_need_are_not_forgotten() {
     }
 }
 
-/// Opens and closes as many projects as are kept once they're closed.
-async fn fill_closed_projects(client: &mut Client, project: &TempProject) {
-    for i in 0..CLOSED_PROJECTS {
+async fn fill_closed_projects(client: &mut Client, project: &TempProject, count: usize) {
+    for i in 0..count {
         project.write(&format!("p{i}/Rue.toml"), MANIFEST);
         project.write(&format!("p{i}/main.rue"), SOURCE);
 
@@ -734,8 +724,11 @@ async fn fill_closed_projects(client: &mut Client, project: &TempProject) {
 async fn test_open_file_compiled_only_by_an_outer_project() {
     // The nearest manifest excludes scratch.rue, but the outer project answers queries for it.
     let project = TempProject::with_manifest(
-        None,
+        Some(&format!(
+            "{MANIFEST}\n[lints]\nunused_function = \"allow\"\n"
+        )),
         &[
+            ("main.rue", SOURCE),
             ("outer/Rue.toml", MANIFEST),
             ("outer/main.rue", SOURCE),
             (
@@ -750,20 +743,27 @@ async fn test_open_file_compiled_only_by_an_outer_project() {
     let outer = project.uri("outer/main.rue");
 
     let mut client = Client::initialized().await;
-    client.open(&outer, SOURCE).await;
-    client.close(&outer).await;
-    client.sync().await;
+    // Both the root and outer projects compile scratch.rue. Only the most recent one,
+    // outer, reports the unused function warning. Refresh it after compiling the root.
+    let root = project.uri("main.rue");
+    for uri in [&outer, &root, &outer] {
+        client.open(uri, SOURCE).await;
+        // Let the compile finish before closing the document can cancel it.
+        client.sync().await;
+        client.close(uri).await;
+        client.sync().await;
+    }
     client.open(&scratch, OTHER).await;
     client.sync().await;
     let hover = client.hover(&scratch, 0, 4).await;
     assert_ne!(hover, Value::Null);
 
-    fill_closed_projects(&mut client, &project).await;
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS).await;
     assert_eq!(client.hover(&scratch, 0, 4).await, hover);
 
     // Reopening the file must also bring back the compile if it was forgotten while closed.
     client.close(&scratch).await;
-    fill_closed_projects(&mut client, &project).await;
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS).await;
     assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
     client.open(&scratch, "fn fresh() -> Int { 42 }").await;
     client.sync().await;
@@ -781,6 +781,19 @@ async fn test_open_file_compiled_only_by_an_outer_project() {
     client.open(&scratch, OTHER).await;
     client.sync().await;
     assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+    client.close(&scratch).await;
+
+    // A disk change should also restore the last provider after eviction.
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS).await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+    project.write("outer/inner/scratch.rue", "fn fresh() -> Int { 42 }");
+    client.watched(&[(&scratch, CHANGED)]).await;
+    let published = project.published(&client.sync().await);
+    assert!(
+        published.contains(&"outer/inner/scratch.rue: [2]".to_string()),
+        "{published:?}"
+    );
+    assert_eq!(client.hover(&scratch, 0, 4).await, fresh);
 }
 
 #[tokio::test]
@@ -793,7 +806,7 @@ async fn test_open_project_that_is_out_of_date_is_not_closed() {
     let uri = project.uri("open/main.rue");
 
     let mut client = Client::initialized().await;
-    fill_closed_projects(&mut client, &project).await;
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS).await;
     assert_eq!(client.projects().await.len(), CLOSED_PROJECTS);
     client.set_debounce(TIMEOUT);
 
@@ -839,7 +852,7 @@ async fn test_project_with_a_file_open_through_a_symlink_is_not_closed() {
     // The other project is compiled last, so it answers for the file
     client.change(&shared, 2, &[OTHER]).await;
     client.sync().await;
-    fill_closed_projects(&mut client, &project).await;
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS).await;
 
     assert_eq!(client.projects().await.len(), CLOSED_PROJECTS + 2);
 }
