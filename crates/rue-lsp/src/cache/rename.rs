@@ -18,7 +18,7 @@ use indexmap::IndexMap;
 use rowan::{NodeOrToken, TextRange, TextSize};
 use rue_ast::{
     AstEnumItem, AstFunctionItem, AstGenericParameters, AstImportPath, AstNode,
-    AstStructFieldBinding, AstStructInitializerField,
+    AstStructFieldBinding, AstStructInitializerField, AstType,
 };
 use rue_compiler::{File, FileTree};
 use rue_diagnostic::SourceKind;
@@ -69,6 +69,7 @@ struct Plan<'a> {
     span: TextRange,
     sites: Vec<Site<'a>>,
     module: Option<ModulePath>,
+    resolved: Resolved<'a>,
 }
 
 /// A module that's a file or a directory.
@@ -405,6 +406,7 @@ impl Cache {
             span,
             sites,
             module,
+            resolved: Resolved::new(self),
         };
 
         if let Some((file, offset)) = self.unresolved_use(&plan) {
@@ -438,11 +440,16 @@ impl Cache {
 
         // A glob import that couldn't be resolved might have been what a name is found through,
         // even in another file, whose names can be exported again
-        let globs =
-            LazyCell::new(|| in_module && files.iter().any(|file| self.has_unresolved_glob(file)));
+        let globs = LazyCell::new(|| {
+            in_module
+                && files
+                    .iter()
+                    .any(|file| plan.resolved.has_unresolved_glob(file))
+        });
 
         files.iter().find_map(|&file| {
-            self.unresolved_uses(file, name)
+            plan.resolved
+                .unresolved_uses(file, name)
                 .into_iter()
                 .find(|(token, possible)| {
                     if let Target::Field(..) = plan.target {
@@ -465,97 +472,62 @@ impl Cache {
                         }
                     }
 
-                    // Only the innermost declaration with the name can be what it refers to
-                    self.scopes_in(&file.source.kind, token.text_range().start().into())
-                        .0
-                        .into_iter()
-                        .map(|scope| self.ctx.scope(scope))
-                        .find(|scope| has_name(scope, &namespaces, name))
-                        .map_or_else(
-                            || *globs,
-                            |scope| self.has_target(scope, &namespaces, name, plan.target),
-                        )
+                    // A generic can hide the type of an enum without hiding its module.
+                    let scopes = self
+                        .scopes_in(&file.source.kind, token.text_range().start().into())
+                        .0;
+                    if self.other_namespace(token, &scopes, &namespaces) {
+                        return false;
+                    }
+
+                    let mut found = false;
+                    for &namespace in &namespaces {
+                        if let Some(item) = scopes
+                            .iter()
+                            .find_map(|&scope| self.ctx.scope(scope).item(namespace, name))
+                        {
+                            if self.item_target(item) == plan.target {
+                                return true;
+                            }
+                            found = true;
+                        }
+                    }
+                    !found && *globs
                 })
                 .map(|(token, _)| (file, token.text_range().start()))
         })
     }
 
-    /// The places in a file that use a name, or could be meant to, without the compiler having
-    /// resolved what they refer to. There are none in code without errors.
-    fn unresolved_uses(&self, file: &File, name: &str) -> Vec<(SyntaxToken, PossibleUse)> {
-        let mut uses = possible_uses(file, name);
-
-        if uses.is_empty() {
-            return uses;
-        }
-
-        let mut names = HashSet::new();
-        let mut fields = HashSet::new();
-
-        for item in self.syntax_map.items() {
-            if item.source_kind != file.source.kind {
-                continue;
-            }
-
-            match self.classify(&item.kind) {
-                Some((Target::Field(owner, name), _)) => {
-                    if self.has_field(owner, name) {
-                        fields.insert(item.span);
-                    }
-                }
-                Some(_) => {
-                    names.insert(item.span);
-                }
-                None => {}
-            }
-        }
-
-        uses.retain_mut(|(token, possible)| {
-            let span = token.text_range();
-
-            if names.contains(&span) {
-                possible.name = None;
-            }
-
-            possible.field &= !fields.contains(&span);
-            possible.name.is_some() || possible.field
-        });
-
-        uses
+    /// A type argument still finds its type even if a binding gets the same name.
+    fn other_namespace(
+        &self,
+        token: &SyntaxToken,
+        scopes: &[ScopeId],
+        namespaces: &[Namespace],
+    ) -> bool {
+        preferred_namespace(token).is_some_and(|namespace| {
+            !namespaces.contains(&namespace)
+                && scopes.iter().any(|&scope| {
+                    self.ctx
+                        .scope(scope)
+                        .item(namespace, token.text())
+                        .is_some()
+                })
+        })
     }
 
     /// Whether a type has a field, which it may not in code with errors, though the field is still
     /// recorded.
-    fn has_field(&self, owner: TypeId, name: &str) -> bool {
+    fn has_field(&self, owner: TypeId, name: &str, kind: &SyntaxItemKind) -> bool {
         match self.ctx.ty(owner) {
             Type::Struct(ty) => ty.fields.contains(name),
             Type::Unresolved => false,
-            // These are the fields of types that aren't declared
-            _ => matches!(name, "first" | "rest" | "length"),
+            // Even a failed binding records a field reference, but with an unresolved type.
+            // A built-in field such as `first` only counts if the compiler found it.
+            _ => {
+                matches!(kind, SyntaxItemKind::FieldReference(field) if !matches!(self.ctx.ty(field.ty), Type::Unresolved))
+            }
         }
-    }
-
-    /// Whether a file imports everything from a module that the compiler didn't resolve.
-    fn has_unresolved_glob(&self, file: &File) -> bool {
-        file.document
-            .syntax()
-            .descendants()
-            .filter_map(AstImportPath::cast)
-            .filter(|path| path.segments().any(|segment| segment.star().is_some()))
-            .filter_map(|path| {
-                // The path of `a::{*}` is in the braces, and only has the `*`
-                path.syntax()
-                    .ancestors()
-                    .filter_map(AstImportPath::cast)
-                    .find_map(|path| path.segments().filter_map(|segment| segment.name()).last())
-            })
-            .any(|module| {
-                !self.syntax_map.items().any(|item| {
-                    item.source_kind == file.source.kind
-                        && item.span == module.text_range()
-                        && self.classify(&item.kind).is_some()
-                })
-            })
     }
 
     /// Checks that renaming wouldn't declare a name twice, or change what a name refers to.
@@ -725,13 +697,17 @@ impl Cache {
         // The same goes for one that the compiler didn't resolve, if it could find something. If
         // it can't, giving a declaration the name it uses may well be how the error is fixed
         for file in self.tree.all_files() {
-            for (token, possible) in self.unresolved_uses(file, new_name) {
+            for (token, possible) in plan.resolved.unresolved_uses(file, new_name) {
                 if !matches!(possible.name, Some(Lookup::Scopes | Lookup::Unknown)) {
                     continue;
                 }
 
                 let span = token.text_range();
                 let scopes = self.scopes_in(&file.source.kind, span.start().into()).0;
+
+                if self.other_namespace(&token, &scopes, &namespaces) {
+                    continue;
+                }
 
                 let renamed = scopes
                     .iter()
@@ -860,9 +836,116 @@ fn possible_uses(file: &File, name: &str) -> Vec<(SyntaxToken, PossibleUse)> {
         .collect()
 }
 
+/// Index resolved spans once per rename, so checking each file or import doesn't require a
+/// separate pass over the whole project. A shorthand can be both a field and a name.
+#[derive(Default)]
+struct Resolved<'a> {
+    names: HashSet<(&'a SourceKind, TextRange)>,
+    fields: HashSet<(&'a SourceKind, TextRange)>,
+}
+
+impl<'a> Resolved<'a> {
+    fn new(cache: &'a Cache) -> Self {
+        let mut resolved = Self::default();
+        for item in cache.syntax_map.items() {
+            let key = (&item.source_kind, item.span);
+            match cache.classify(&item.kind) {
+                Some((Target::Field(owner, name), _)) => {
+                    if cache.has_field(owner, name, &item.kind) {
+                        resolved.fields.insert(key);
+                    }
+                }
+                Some(_) => {
+                    resolved.names.insert(key);
+                }
+                None => {}
+            }
+        }
+        resolved
+    }
+
+    fn unresolved_uses(&self, file: &File, name: &str) -> Vec<(SyntaxToken, PossibleUse)> {
+        let mut uses = possible_uses(file, name);
+        uses.retain_mut(|(token, possible)| {
+            let key = (&file.source.kind, token.text_range());
+            if self.names.contains(&key) {
+                possible.name = None;
+            }
+            possible.field &= !self.fields.contains(&key);
+            possible.name.is_some() || possible.field
+        });
+        uses
+    }
+
+    /// Whether a file imports everything from a module that the compiler didn't resolve.
+    fn has_unresolved_glob(&self, file: &File) -> bool {
+        file.document
+            .syntax()
+            .descendants()
+            .filter_map(AstImportPath::cast)
+            .filter(|path| path.segments().any(|segment| segment.star().is_some()))
+            .filter_map(|path| {
+                // The path of `a::{*}` is in the braces, and only has the `*`
+                path.syntax()
+                    .ancestors()
+                    .filter_map(AstImportPath::cast)
+                    .find_map(|path| path.segments().filter_map(|segment| segment.name()).last())
+            })
+            .any(|module| {
+                !self
+                    .names
+                    .contains(&(&file.source.kind, module.text_range()))
+            })
+    }
+}
+
+/// The namespace a path looks in first, before falling back to other kinds of declarations.
+fn preferred_namespace(token: &SyntaxToken) -> Option<Namespace> {
+    let segment = token.parent()?;
+    if segment.kind() != SyntaxKind::PathSegment {
+        return None;
+    }
+    if segment
+        .next_sibling()
+        .is_some_and(|next| next.kind() == SyntaxKind::PathSegment)
+    {
+        return Some(Namespace::Module);
+    }
+    let path = segment.parent()?;
+    match path.kind() {
+        SyntaxKind::PathType => Some(Namespace::Type),
+        SyntaxKind::PathExpr if path.parent()?.kind() == SyntaxKind::StructInitializerExpr => {
+            Some(Namespace::Type)
+        }
+        SyntaxKind::PathExpr => Some(Namespace::Value),
+        _ => None,
+    }
+}
+
+/// A bare underscore matches any type in a match arm and leaves a function argument to be
+/// inferred. Elsewhere, including the arguments of a type, it can name a declaration.
+fn is_placeholder(token: &SyntaxToken) -> bool {
+    let Some(ty) = token.parent_ancestors().nth(1).and_then(AstType::cast) else {
+        return false;
+    };
+    if !ty.is_placeholder() {
+        return false;
+    }
+    let Some(parent) = ty.syntax().parent() else {
+        return false;
+    };
+    match parent.kind() {
+        SyntaxKind::MatchArm => true,
+        SyntaxKind::GenericArguments => parent
+            .parent()
+            .and_then(|segment| segment.first_token())
+            .is_some_and(|name| preferred_namespace(&name) == Some(Namespace::Value)),
+        _ => false,
+    }
+}
+
 fn possible_use(token: &SyntaxToken) -> Option<PossibleUse> {
-    // It leaves a generic argument to be inferred, even if something is named `_`
-    if token.text() == "_" {
+    if token.text() == "_" && is_placeholder(token) {
         return None;
     }
 

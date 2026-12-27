@@ -2796,7 +2796,9 @@ fn test_rename_in_unfinished_struct_update() {
 fn test_rename_refused_by_unresolved_uses() {
     let refused = |source: &str, place: &str| {
         let name = source.split_once("$0").unwrap().1;
-        let name = &name[..name.find(|c: char| !c.is_alphanumeric()).unwrap()];
+        let name = &name[..name
+            .find(|c: char| !c.is_alphanumeric() && c != '_')
+            .unwrap()];
 
         let project = project(&[("main.rue", source)]);
         let diagnostics = project.diagnostics();
@@ -2816,6 +2818,24 @@ fn test_rename_refused_by_unresolved_uses() {
     refused(
         "fn main(amount: Int, fee: Int) -> Int {\n    let $0amount = amount - fee;\n    assert check(amount);\n    amount\n}\n",
         "3:18",
+    );
+
+    // A type argument can refer to a declared underscore.
+    refused(
+        "type $0_ = Bytes;\nfn main(a: _) -> _ {\n    let v: Nope<_> = a;\n    a\n}\n",
+        "3:17",
+    );
+
+    // A generic can shadow the type without hiding its module.
+    refused(
+        "enum $0Color { Red, Blue }\nfn f<Color>(x: Color) -> Int {\n    nope(Color::Red)\n}\nfn main() -> Int { f(1) }\n",
+        "3:10",
+    );
+
+    // A binding on a mixed union isn't a reference to the built-in pair field.
+    refused(
+        "struct P { $0first: Int }\nstruct R { y: Int, z: Int }\nfn main(p: P, q: P | R) -> Int {\n    let { first } = q;\n    first + p.first\n}\n",
+        "4:11",
     );
 
     // Extra arguments, and the fields of an unknown struct
@@ -3203,6 +3223,47 @@ fn test_rename_that_would_be_found_by_an_unresolved_use() {
         "fee",
         expect![[r#"
             error: Renaming `amount` to `fee` would change what `fee` refers to at main.rue:3:10
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_unresolved_namespaces() {
+    check_with_errors(
+        &[(
+            "main.rue",
+            "type fee = Int;\nfn main($0fee: Int) -> Int { let x: Nope<fee> = 1; fee }\n",
+        )],
+        "amount",
+        expect![[r#"
+            main.rue:
+            type fee = Int;
+            fn main(amount: Int) -> Int { let x: Nope<fee> = 1; amount }
+        "#]],
+    );
+    check_with_errors(
+        &[(
+            "main.rue",
+            "type fee = Int;\nfn main(fee: Int) -> Int { let $0amount = fee; let x: Nope<fee> = 1; amount }\n",
+        )],
+        "fee",
+        expect![[r#"
+            main.rue:
+            type fee = Int;
+            fn main(fee: Int) -> Int { let fee = fee; let x: Nope<fee> = 1; fee }
+        "#]],
+    );
+    check(
+        &[(
+            "main.rue",
+            "type $0_ = Bytes;\nfn id<T>(v: T) -> T { v }\nfn main(v: _) -> _ { id::<_>(v) }\n",
+        )],
+        "Blob",
+        expect![[r#"
+            main.rue:
+            type Blob = Bytes;
+            fn id<T>(v: T) -> T { v }
+            fn main(v: Blob) -> Blob { id::<_>(v) }
         "#]],
     );
 }
