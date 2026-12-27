@@ -3583,7 +3583,8 @@ fn unchecked_recreates(
                 kind = Some(RecreateKind::Pinned);
                 break;
             }
-            if (path.curried || path.reads_curried) && !path.bare && !path.vouched {
+            if (path.curried || path.reads_curried) && path.computed && !path.bare && !path.vouched
+            {
                 kind = Some(RecreateKind::Computed);
             }
         }
@@ -4680,12 +4681,15 @@ struct Alternative {
     pure: bool,
     opaque: bool,
     direct: bool,
+    computed: bool,
     /// Whether, on this path, the value is read from one that's built from a `#[curried]` value
-    /// along with solution data, where the parts can't be told apart: it may be the part that's
-    /// computed from the curried value. `curried` is unset for such a read, since a curried
-    /// sibling vouches for nothing, which is the safe side for an anchor. For recognizing the
-    /// coin's own puzzle hash the safe side is the other one, so this is kept next to it. Only
-    /// alternatives have it.
+    /// along with solution data, where the parts can't be told apart: it may be the curried
+    /// part. `curried` is unset for such a read, since a curried sibling vouches for nothing,
+    /// which is the safe side for an anchor. For recognizing the coin's own puzzle hash the safe
+    /// side is the other one, so this is kept next to it. Whether the part may be one that's
+    /// computed from a curried value is `computed`, as for a path that's curried: if the value
+    /// only holds curried values as they are, what's read from it is a destination, until
+    /// something is computed from it in turn. Only alternatives have it.
     reads_curried: bool,
 }
 
@@ -5517,6 +5521,7 @@ impl Walker<'_> {
         value.unknown = base.unknown;
         value.opaque = base.opaque;
         value.direct = base.direct;
+        value.computed = base.computed;
         // A field only inherits the base's curried flag when the base carries no solution data
         // at all: a curried sibling must not vouch for an unrelated solution-chosen field.
         // A curried callee does vouch for its result (a curried function vouches for its result), through `vouched`.
@@ -5594,6 +5599,7 @@ impl Walker<'_> {
                     value.unknown |= field_value.unknown;
                     value.opaque |= field_value.opaque;
                     value.direct |= field_value.direct;
+                    value.computed |= field_value.computed;
                     value.curried |= field_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
@@ -5609,6 +5615,7 @@ impl Walker<'_> {
                     value.unknown |= tail_value.unknown;
                     value.opaque |= tail_value.opaque;
                     value.direct |= tail_value.direct;
+                    value.computed |= tail_value.computed;
                     value.curried |= tail_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
@@ -5634,6 +5641,7 @@ impl Walker<'_> {
                 value.unknown |= first_value.unknown || rest_value.unknown;
                 value.opaque |= first_value.opaque || rest_value.opaque;
                 value.direct |= first_value.direct || rest_value.direct;
+                value.computed |= first_value.computed || rest_value.computed;
                 value.curried |= first_value.curried || rest_value.curried;
                 value.alternatives = combine(
                     first_value.alternatives.clone(),
@@ -5662,6 +5670,7 @@ impl Walker<'_> {
                     value.unknown = first.unknown || rest.unknown;
                     value.opaque = first.opaque || rest.opaque;
                     value.direct = first.direct || rest.direct;
+                    value.computed = first.computed || rest.computed;
                     value.curried = first.curried || rest.curried;
                     value.alternatives =
                         combine(first.alternatives.clone(), rest.alternatives.clone());
@@ -5722,12 +5731,14 @@ impl Walker<'_> {
                         value.unknown |= arg_value.unknown;
                         value.opaque |= arg_value.opaque;
                         value.direct |= arg_value.direct;
+                        value.computed |= arg_value.computed;
                         value.curried |= arg_value.curried;
                         value.alternatives = combine(
                             std::mem::take(&mut value.alternatives),
                             arg_value.alternatives,
                         );
                     }
+                    value.set_computed();
                 } else {
                     // Any other callee — a function-typed parameter, an `if` result — is opaque:
                     // the relayer chooses what it returns, so the result is unknown rather than
@@ -5769,7 +5780,9 @@ impl Walker<'_> {
                     value.curried = body.curried;
                     value.taint = derived(body.taint);
                     value.unknown = true;
+                    value.computed = body.computed;
                     value.alternatives = built(body.alternatives);
+                    value.set_computed();
                 }
             }
             // A guard's value is a Bool that doesn't carry the checked value's data.
@@ -5815,12 +5828,14 @@ impl Walker<'_> {
                     value.unknown |= child_value.unknown;
                     value.opaque |= child_value.opaque;
                     value.direct |= child_value.direct;
+                    value.computed |= child_value.computed;
                     value.curried |= child_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
                         child_value.alternatives,
                     );
                 }
+                value.set_computed();
             }
             // `first` and `rest` are projections, like field accesses: they extend the path
             // precisely when the base is a single parameter path. (Loop items are read with
@@ -5841,12 +5856,14 @@ impl Walker<'_> {
                     value.unknown |= child_value.unknown;
                     value.opaque |= child_value.opaque;
                     value.direct |= child_value.direct;
+                    value.computed |= child_value.computed;
                     value.curried |= child_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
                         child_value.alternatives,
                     );
                 }
+                value.set_computed();
             }
         }
         value
@@ -5890,12 +5907,14 @@ impl Walker<'_> {
                 value.unknown |= arg_value.unknown;
                 value.opaque |= arg_value.opaque;
                 value.direct |= arg_value.direct;
+                value.computed |= arg_value.computed;
                 value.curried |= arg_value.curried;
                 value.alternatives = combine(
                     std::mem::take(&mut value.alternatives),
                     arg_value.alternatives,
                 );
             }
+            value.set_computed();
         } else if self.visiting.insert(symbol) {
             // The callee's body runs in the environment its expression was written
             // in (a lambda passed as an argument captures its definition site),
@@ -5906,6 +5925,7 @@ impl Walker<'_> {
             value.unknown = body.unknown;
             value.opaque = body.opaque;
             value.direct = body.direct;
+            value.computed = body.computed;
             value.curried = body.curried;
             value.vouched = body.vouched;
             value.bare = body.bare;
@@ -5932,6 +5952,8 @@ impl Walker<'_> {
                 value.opaque |= arg_value.opaque;
                 value.direct |= arg_value.direct;
             }
+            // What a deeper call does with the arguments isn't seen
+            value.computed = value.curried;
             if function.kind == FunctionKind::Loop {
                 value.repeats = true;
                 self.cut_loops.insert(symbol);
@@ -8797,6 +8819,7 @@ impl Walker<'_> {
                 value.unknown |= arg_value.unknown;
                 value.opaque |= arg_value.opaque;
                 value.direct |= arg_value.direct;
+                value.computed |= arg_value.computed;
                 value.curried |= arg_value.curried;
                 rest_args.push(arg);
             }
@@ -9148,6 +9171,8 @@ fn read_field(base: &Value, name: &str, is_struct: bool, structural: bool) -> Va
     value.unknown = base.unknown;
     value.opaque = base.opaque;
     value.direct = base.direct;
+    // A length is computed from the value
+    value.computed = base.computed || (!structural && base.curried);
     // A field only inherits the base's curried flag when the base carries no solution data at
     // all, or the base is vouched for by a curried callee (see `Walker::project`).
     value.curried = base.curried && (base.taint.is_empty() || base.vouched);
@@ -9298,6 +9323,15 @@ struct Value {
     /// that's `opaque` without being `direct` is the callee's to choose; one that's both is
     /// computed by the puzzle with what the callee returned. Carried wherever `unknown` is.
     direct: bool,
+    /// Whether something in the value is computed from a `#[curried]` parameter of the entrypoint:
+    /// hashed, or derived from one in another way, rather than being one as it is (`bare`), a
+    /// struct, tuple or list that holds one, or what a curried function returned (`vouched`).
+    /// `Payment { puzzle_hash: treasury, amount }` holds a destination, and so does what's read
+    /// from it once its fields aren't told apart; `Payment { puzzle_hash: sha256(mod_hash + ..),
+    /// amount }` may hold the puzzle's own hash (see `Alternative::reads_curried`). Set by
+    /// everything that derives a value from others (`set_computed`), and carried wherever
+    /// `unknown` is.
+    computed: bool,
     /// Whether the value is exactly a `#[curried]` parameter of the entrypoint or a part of one,
     /// rather than something that's computed from one: a curried puzzle hash is a destination
     /// that's fixed when the coin is created, while one that's hashed from curried values is the
@@ -9356,8 +9390,18 @@ impl Value {
             pure: self.pure,
             opaque: self.opaque,
             direct: self.direct,
+            computed: self.computed,
             reads_curried: false,
         }]
+    }
+
+    /// The value is derived from what it's built from, rather than holding it: whatever is
+    /// curried in it isn't a curried value as it is any more, on any path.
+    fn set_computed(&mut self) {
+        self.computed |= self.curried;
+        for alternative in &mut self.alternatives {
+            alternative.computed |= alternative.curried || alternative.reads_curried;
+        }
     }
 
     /// What the value is on each path: its alternatives, or itself if it isn't one of several.
@@ -9410,8 +9454,11 @@ impl Value {
                         ..alternative
                     }
                 } else if alternative.curried || alternative.reads_curried {
-                    // No solution data of its own: the entries are above, one each
+                    // No solution data of its own: the entries are above, one each. A path that
+                    // only holds curried values as they are has no part that's computed from
+                    // one, so what's read from it is a destination or solution data.
                     Alternative {
+                        computed: alternative.computed,
                         reads_curried: true,
                         ..Alternative::default()
                     }
@@ -9447,6 +9494,7 @@ impl Value {
             let mut field = Value {
                 curried: self.curried,
                 vouched: self.vouched,
+                computed: self.computed,
                 ..Value::default()
             };
             field.set_single_alternative();
@@ -9487,6 +9535,7 @@ impl Value {
             joined_value.unknown |= value.unknown;
             joined_value.opaque |= value.opaque;
             joined_value.direct |= value.direct;
+            joined_value.computed |= value.computed;
             joined_value.taint.extend(derived(value.taint));
             joined_value.alternatives.extend(value.alternatives);
             joined_value.cap_alternatives();
@@ -9549,7 +9598,7 @@ impl Value {
 /// stop being recognized as the coin's own. A path with no solution data is kept as it is, so a
 /// value that's curried, or fixed, on some path still is after the split.
 fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
-    let mut seen: HashSet<(Entry, [bool; 6])> = HashSet::new();
+    let mut seen: HashSet<(Entry, [bool; 7])> = HashSet::new();
     let mut split: Vec<Alternative> = Vec::new();
     for alternative in alternatives {
         if alternative.taint.is_empty() {
@@ -9570,6 +9619,7 @@ fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
             alternative.direct,
             alternative.reads_curried,
             pure,
+            alternative.computed,
         ];
         for entry in alternative.taint {
             if seen.insert((entry.clone(), flags)) {
@@ -9581,6 +9631,7 @@ fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
                     pure,
                     opaque: alternative.opaque,
                     direct: alternative.direct,
+                    computed: alternative.computed,
                     reads_curried: alternative.reads_curried,
                 });
             }
@@ -9632,6 +9683,7 @@ fn read_paths(
         .map(|alternative| Alternative {
             taint: alternative.taint.iter().map(&read).collect(),
             bare: alternative.bare && structural,
+            computed: alternative.computed || (!structural && alternative.curried),
             ..alternative.clone()
         })
         .collect()
@@ -9671,6 +9723,7 @@ fn combine(a: Vec<Alternative>, b: Vec<Alternative>) -> Vec<Alternative> {
                 pure: false,
                 opaque: x.opaque || y.opaque,
                 direct: x.direct || y.direct,
+                computed: x.computed || y.computed,
                 reads_curried: x.reads_curried || y.reads_curried,
             });
         }
