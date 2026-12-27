@@ -729,27 +729,33 @@ async fn test_atomic_save_over_a_symlink_keeps_newer_text() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn test_atomic_save_over_a_symlink_keeps_new_diagnostics() {
+async fn test_replacing_a_symlink_or_its_target_keeps_new_diagnostics() {
     const PLUS: &str = "export fn main() -> Int { +42 }\n";
     let project = TempProject::new(&[("original.txt", PLUS)]);
     project.symlink("main.rue", "original.txt");
     let uri = project.uri("main.rue");
     let mut client = Client::initialized().await;
-    client.open(&uri, PLUS).await;
+    client.open(&uri, &format!("// unsaved\n{PLUS}")).await;
     client.sync().await;
 
-    project.remove("main.rue");
-    project.write("main.rue", PLUS);
-    client.save(&uri).await;
-    let published = client.sync().await;
-    let last = published
-        .iter()
-        .rev()
-        .filter_map(|message| message.params())
-        .find(|params| params["uri"] == uri.as_str())
-        .unwrap();
-    assert_eq!(
-        fixed_lines(&mut client, &uri, &last["diagnostics"]).await,
-        [0]
-    );
+    for link in [false, true] {
+        project.remove("main.rue");
+        if link {
+            project.symlink("main.rue", "original.txt");
+        } else {
+            project.write("main.rue", PLUS);
+        }
+        client.save(&uri).await;
+        let published = client.sync().await;
+        let last = published
+            .iter()
+            .rev()
+            .filter_map(|message| message.params())
+            .find(|params| params["uri"] == uri.as_str())
+            .unwrap();
+        assert_eq!(
+            fixed_lines(&mut client, &uri, &last["diagnostics"]).await,
+            [1]
+        );
+    }
 }
