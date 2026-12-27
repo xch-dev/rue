@@ -31,6 +31,7 @@ use rue_compiler::normalize_path;
 use rue_diagnostic::LineIndex;
 use tower_lsp_server::LanguageServer;
 use tower_lsp_server::LspService;
+use tower_lsp_server::jsonrpc::Error;
 use tower_lsp_server::ls_types::{
     CodeActionContext, CodeActionOrCommand, CodeActionParams, CompletionParams, CompletionResponse,
     Diagnostic, DocumentChangeOperation, DocumentChanges, DocumentFormattingParams, DocumentSymbol,
@@ -748,14 +749,12 @@ impl TestProject {
         output
     }
 
-    pub fn formatting(&self, name: &str) -> Result<Vec<TextEdit>, String> {
-        self.backend()
-            .on_formatting(&DocumentFormattingParams {
-                text_document: TextDocumentIdentifier::new(self.uri(name)),
-                options: FormattingOptions::default(),
-                work_done_progress_params: WorkDoneProgressParams::default(),
-            })
-            .map_err(|error| error.message.to_string())
+    pub fn formatting(&self, name: &str) -> Result<Option<Vec<TextEdit>>, Error> {
+        self.backend().on_formatting(&DocumentFormattingParams {
+            text_document: TextDocumentIdentifier::new(self.uri(name)),
+            options: FormattingOptions::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+        })
     }
 
     /// Recompiles the project after a file changes, and renders the code actions for its
