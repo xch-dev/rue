@@ -3452,3 +3452,41 @@ fn test_rename_around_a_nested_super_path() {
         "#]],
     );
 }
+
+#[test]
+fn test_rename_hiding_a_sibling_through_a_parent_glob() {
+    check_with_errors(
+        &[
+            (
+                "main.rue",
+                "mod $0helpers { export fn number() -> Int { 1 } }\nmod user {\n    import super::*;\n    mod helpers {}\n    export fn f() -> Int {\n        nope(utils::number())\n    }\n}\nfn main() -> Int { user::f() }\n",
+            ),
+            ("utils.rue", "export fn number() -> Int { 2 }\n"),
+        ],
+        "utils",
+        expect![[r#"
+            error: Renaming `helpers` to `utils` would change what `utils` refers to at main.rue:6:14
+        "#]],
+    );
+}
+
+#[test]
+fn test_rename_with_a_sibling_imported_from_the_project() {
+    let source = "mod $0helpers { export fn number() -> Int { 1 } }\nmod user {\n    import project::utils;\n    export fn f() -> Int { utils::number() }\n}\nfn main() -> Int { user::f() }\n";
+    check(
+        &[
+            ("main.rue", source),
+            ("utils.rue", "export fn number() -> Int { 2 }\n"),
+        ],
+        "utils",
+        expect![[r#"
+            main.rue:
+            mod utils { export fn number() -> Int { 1 } }
+            mod user {
+                import project::utils;
+                export fn f() -> Int { utils::number() }
+            }
+            fn main() -> Int { user::f() }
+        "#]],
+    );
+}

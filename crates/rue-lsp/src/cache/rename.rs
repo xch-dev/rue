@@ -22,7 +22,7 @@ use rue_ast::{
 };
 use rue_compiler::{File, FileTree};
 use rue_diagnostic::SourceKind;
-use rue_hir::{Declaration, ImportId, Item, Namespace, Scope, ScopeId, Symbol, SymbolId};
+use rue_hir::{Declaration, ImportId, Item, Items, Namespace, Scope, ScopeId, Symbol, SymbolId};
 use rue_lexer::{Lexer, TokenKind, string_value};
 use rue_parser::{SyntaxKind, SyntaxToken};
 use rue_types::{Type, TypeId};
@@ -68,6 +68,7 @@ struct Plan<'a> {
     name: String,
     span: TextRange,
     sites: Vec<Site<'a>>,
+    files: Vec<&'a File>,
     module: Option<ModulePath>,
     resolved: Resolved<'a>,
 }
@@ -405,6 +406,7 @@ impl Cache {
             name: name.to_string(),
             span,
             sites,
+            files,
             module,
             resolved: Resolved::new(self),
         };
@@ -422,7 +424,7 @@ impl Cache {
 
     /// The first place with the name that the compiler didn't resolve, but that could be about
     /// what's being renamed.
-    fn unresolved_use(&self, plan: &Plan<'_>) -> Option<(&File, TextSize)> {
+    fn unresolved_use<'a>(&self, plan: &Plan<'a>) -> Option<(&'a File, TextSize)> {
         let name = plan.name.as_str();
 
         // Nothing but the module that a name is in can be named after its path, so a path that
@@ -439,7 +441,7 @@ impl Cache {
                 });
 
         let namespaces = self.namespaces(plan.target);
-        let files = self.tree.all_files();
+        let files = &plan.files;
 
         // A glob import that couldn't be resolved might have been what a name is found through,
         // even in another file, whose names can be exported again
@@ -624,19 +626,33 @@ impl Cache {
 
         // A file's own module takes precedence over its sibling files in a path like
         // super::utils::number(), including when a skipped use goes through a named import.
-        let hides_sibling = |file: &File, token: &SyntaxToken| {
-            let scope = self.ctx.module(file.module).scope;
-            through_file_scope(token)
-                && self.has_target(
-                    self.ctx.scope(scope),
-                    &[Namespace::Module],
-                    old_name,
-                    plan.target,
-                )
-                && self
-                    .ctx
-                    .sibling_item(scope, Namespace::Module, new_name)
-                    .is_some()
+        let hides_sibling = |scope| {
+            self.has_target(
+                self.ctx.scope(scope),
+                &[Namespace::Module],
+                old_name,
+                plan.target,
+            ) && self
+                .ctx
+                .sibling_item(scope, Namespace::Module, new_name)
+                .is_some()
+        };
+
+        // A local declaration can shadow the old name from super::* while the new name
+        // still comes from that glob. Check where it was imported from in that case.
+        let hides_imported_sibling = |scopes: &[ScopeId]| {
+            let Some((_, Some(id))) = scopes.iter().find_map(|&scope| {
+                self.ctx
+                    .scope(scope)
+                    .item_with_import(Namespace::Module, new_name)
+            }) else {
+                return false;
+            };
+            let import = self.ctx.import(id);
+            import.from_parent
+                && import.path.is_empty()
+                && matches!(import.items, Items::All(_))
+                && hides_sibling(import.base_scope)
         };
 
         // And a reference to something else with the new name has to keep finding it, rather than
@@ -667,7 +683,7 @@ impl Cache {
             let Some(token) = name_token(file, item.span, new_name) else {
                 continue;
             };
-            if hides_sibling(file, &token) {
+            if through_file_scope(&token) && hides_sibling(self.ctx.module(file.module).scope) {
                 return Err(conflict(file, item.span));
             }
             if !is_unqualified(&token) {
@@ -675,6 +691,9 @@ impl Cache {
             }
 
             let scopes = plan.resolved.scopes(self, file, item.span);
+            if shared.contains(&Namespace::Module) && hides_imported_sibling(&scopes) {
+                return Err(conflict(file, item.span));
+            }
 
             let Some(renamed) = scopes
                 .iter()
@@ -694,9 +713,12 @@ impl Cache {
 
         // The same goes for one that the compiler didn't resolve, if it could find something. If
         // it can't, giving a declaration the name it uses may well be how the error is fixed
-        for file in self.tree.all_files() {
+        for &file in &plan.files {
             for (token, possible) in plan.resolved.unresolved_uses(file, new_name) {
-                if possible.name == Some(Lookup::Path) && hides_sibling(file, &token) {
+                if possible.name == Some(Lookup::Path)
+                    && through_file_scope(&token)
+                    && hides_sibling(self.ctx.module(file.module).scope)
+                {
                     return Err(conflict(file, token.text_range()));
                 }
                 if !matches!(possible.name, Some(Lookup::Scopes | Lookup::Unknown)) {
@@ -734,6 +756,9 @@ impl Cache {
                 if namespaces.iter().any(|&namespace| {
                     if preferred.is_some_and(|other| other != namespace) {
                         return false;
+                    }
+                    if namespace == Namespace::Module && hides_imported_sibling(&scopes) {
+                        return true;
                     }
                     let renamed = scopes.iter().position(|&scope| {
                         self.has_target(self.ctx.scope(scope), &[namespace], old_name, plan.target)
