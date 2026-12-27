@@ -3509,6 +3509,10 @@ fn test_rename_redirecting_a_sibling_through_globs() {
     let sibling = ("utils.rue", "export fn number() -> Int { 2 }\n");
     for (modules, call) in [
         (
+            "mod a { export mod helpers { export fn number() -> Int { 1 } } export fn keep() -> Int { 0 } }\nmod b { export super::a::*; mod helpers {} }\nimport b::*;",
+            "keep() + utils::number()",
+        ),
+        (
             "export mod helpers { export fn number() -> Int { 1 } }\nmod user { export super::*; mod helpers {} }",
             "user::utils::number()",
         ),
@@ -3546,6 +3550,30 @@ fn test_rename_redirecting_a_sibling_through_globs() {
         assert!(
             result.starts_with("error: Renaming `helpers` to `utils`"),
             "{source}\n{result}"
+        );
+    }
+}
+
+#[test]
+fn test_rename_hiding_a_prelude_function_through_a_glob() {
+    for call in ["deep_equal(K, K)", "nope(deep_equal(K, K))"] {
+        let source = format!(
+            "mod a {{ export fn $0same(x: Any, y: Any) -> Bool {{ false }} export const K: Int = 1; }}\nimport a::*;\nfn same() -> Int {{ 0 }}\nfn main() -> Bool {{ {call} }}\n"
+        );
+        let project = TestProject::with_manifest(
+            Some("[compiler]\nentrypoint = \".\"\n"),
+            &[("main.rue", &source)],
+        );
+        let diagnostics = project.diagnostics();
+        assert_eq!(
+            diagnostics.contains(" Error"),
+            call.starts_with("nope"),
+            "{diagnostics}"
+        );
+        let result = project.rename("deep_equal");
+        assert!(
+            result.starts_with("error: Renaming `same` to `deep_equal`"),
+            "{result}"
         );
     }
 }

@@ -583,7 +583,7 @@ impl Cache {
             scopes.insert(self.ctx.module(parent).scope);
         }
 
-        if scopes.into_iter().any(|scope| {
+        if scopes.iter().any(|&scope| {
             let scope = self.ctx.scope(scope);
             has_old(scope) && has_new(scope, &namespaces)
         }) {
@@ -624,6 +624,8 @@ impl Cache {
             }
         }
 
+        let imported = self.glob_bindings(plan, new_name, &namespaces, &scopes);
+
         // A file's own module takes precedence over its sibling files in a path like
         // super::utils::number(), including when a skipped use goes through a named import.
         let mut hidden = HashMap::new();
@@ -637,7 +639,7 @@ impl Cache {
                 let local = self.ctx.scope(scope);
                 if local.module(new_name).is_none()
                     && (self.has_target(local, &[Namespace::Module], old_name, plan.target)
-                        || self.glob_brings_in(local, plan))
+                        || imported.contains(&(scope, Namespace::Module)))
                 {
                     hidden.insert(scope, sibling);
                 }
@@ -704,10 +706,10 @@ impl Cache {
 
             let scopes = plan.resolved.scopes(self, file, item.span);
 
-            let Some(renamed) = scopes
-                .iter()
-                .position(|&scope| has_old(self.ctx.scope(scope)))
-            else {
+            let Some(renamed) = scopes.iter().position(|&scope| {
+                has_old(self.ctx.scope(scope))
+                    || shared.iter().any(|&ns| imported.contains(&(scope, ns)))
+            }) else {
                 continue;
             };
 
@@ -768,6 +770,7 @@ impl Cache {
                     }
                     let renamed = scopes.iter().position(|&scope| {
                         self.has_target(self.ctx.scope(scope), &[namespace], old_name, plan.target)
+                            || imported.contains(&(scope, namespace))
                     });
                     let found = scopes.iter().position(|&scope| {
                         self.ctx.scope(scope).item(namespace, new_name).is_some()
@@ -824,38 +827,84 @@ impl Cache {
         Ok(())
     }
 
-    /// The old name can be hidden where a glob imports the renamed module. Look at
-    /// the module named by the import path, before local declarations take priority.
-    fn glob_brings_in(&self, scope: &Scope, plan: &Plan<'_>) -> bool {
-        scope.imports().any(|id| {
-            let import = self.ctx.import(id);
-            if !matches!(import.items, Items::All(_)) {
-                return false;
-            }
-            let Some(last) = import.path.last().and_then(|name| name.srcloc()) else {
-                return false;
-            };
-            self.syntax_map.items().any(|item| {
+    /// A declaration can shadow the old spelling in a glob import without shadowing
+    /// the new one. Follow exported names from their source through any re-exports.
+    fn glob_bindings(
+        &self,
+        plan: &Plan<'_>,
+        new_name: &str,
+        namespaces: &[Namespace],
+        scopes: &HashSet<ScopeId>,
+    ) -> HashSet<(ScopeId, Namespace)> {
+        let modules = self
+            .syntax_map
+            .items()
+            .filter_map(|item| {
                 let SyntaxItemKind::SymbolReference(symbol) = item.kind else {
-                    return false;
+                    return None;
                 };
-                if item.source_kind != import.source.kind
-                    || Range::<usize>::from(item.span) != last.span
-                {
-                    return false;
-                }
                 let Symbol::Module(module) = self.ctx.symbol(symbol) else {
-                    return false;
+                    return None;
                 };
-                let source = self.ctx.scope(module.scope);
-                source
-                    .item_with_import(Namespace::Module, &plan.name)
-                    .is_some_and(|binding| {
-                        source.is_item_exported(binding.0)
-                            && self.could_refer_to(binding, plan.target)
-                    })
+                Some((
+                    (&item.source_kind, Range::<usize>::from(item.span)),
+                    module.scope,
+                ))
             })
-        })
+            .collect::<HashMap<_, _>>();
+
+        let mut globs = HashMap::<_, Vec<_>>::new();
+        let mut pending = Vec::new();
+        for &id in scopes {
+            let scope = self.ctx.scope(id);
+            for &ns in namespaces {
+                if let Some(binding) = scope.item_with_import(ns, &plan.name)
+                    && scope.is_item_exported(binding.0)
+                    && self.could_refer_to(binding, plan.target)
+                {
+                    pending.push((id, ns));
+                }
+            }
+
+            for import in scope.imports() {
+                let import = self.ctx.import(import);
+                if !matches!(import.items, Items::All(_)) {
+                    continue;
+                }
+                let source = if let Some(last) = import.path.last() {
+                    let Some(loc) = last.srcloc() else { continue };
+                    let Some(&source) = modules.get(&(&import.source.kind, loc.span.clone()))
+                    else {
+                        continue;
+                    };
+                    source
+                } else {
+                    import.base_scope
+                };
+                globs.entry(source).or_default().push((id, import.exported));
+            }
+        }
+
+        let mut imported = HashSet::new();
+        let mut visited = HashSet::new();
+        while let Some((source, ns)) = pending.pop() {
+            if !visited.insert((source, ns)) {
+                continue;
+            }
+            for &(id, exported) in globs.get(&source).into_iter().flatten() {
+                // A local declaration or named import still wins over a glob.
+                if let Some((_, via)) = self.ctx.scope(id).item_with_import(ns, new_name)
+                    && via.is_none_or(|via| !matches!(self.ctx.import(via).items, Items::All(_)))
+                {
+                    continue;
+                }
+                imported.insert((id, ns));
+                if exported {
+                    pending.push((id, ns));
+                }
+            }
+        }
+        imported
     }
 
     /// The namespaces that a name for the target is looked up in. An enum is also the namespace of
