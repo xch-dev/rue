@@ -5590,6 +5590,7 @@ impl Walker<'_> {
                         value.opaque = body.opaque;
                         value.curried = body.curried;
                         value.vouched = body.vouched;
+                        value.bare = body.bare;
                         value.alternatives = body.alternatives;
                         // The result is exactly what the body constructs, so its resolved
                         // fields and its purity carry over: a call that returns a parameter
