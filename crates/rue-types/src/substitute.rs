@@ -148,7 +148,7 @@ struct SubstitutionContext {
     /// `scopes`), along with the placeholders for their results. The same type can be substituted
     /// under different mappings at the same time (for example, the inner `Alt<B, A>` in
     /// `type Alt<A, B> = nil | (A, Alt<B, A>)`), so it isn't keyed by the type alone.
-    stack: FxIndexMap<(TypeId, usize), TypeId>,
+    stack: FxIndexMap<(TypeId, usize), Option<TypeId>>,
     /// The generic mappings that have been in effect, keyed by their bindings. Mappings with the
     /// same bindings substitute to the same types, so the ones that were inserted first are used.
     scopes: IndexMap<BTreeMap<TypeId, Binding>, HashMap<TypeId, TypeId>>,
@@ -184,7 +184,7 @@ impl SubstitutionContext {
         references_generic(arena, ty, generic, |id| {
             self.stack
                 .iter()
-                .filter(|&(_, &placeholder)| placeholder == id)
+                .filter(|&(_, &placeholder)| placeholder == Some(id))
                 .flat_map(|(&(old_id, scope), _)| {
                     std::iter::once(old_id).chain(self.scopes[scope].values().copied())
                 })
@@ -217,8 +217,10 @@ fn substitute_impl_inner(
         return id;
     }
 
-    if let Some(&id) = ctx.stack.get(&(old_id, scope)) {
-        return id;
+    // Only a cycle needs a placeholder. Allocating one for every type would
+    // leave a copy of the whole graph in the arena on every substitution.
+    if let Some(placeholder) = ctx.stack.get_mut(&(old_id, scope)) {
+        return *placeholder.get_or_insert_with(|| arena.alloc(Type::Unresolved));
     }
 
     if let Some(&result) = ctx.memo.get(&(old_id, scope)) {
@@ -239,8 +241,7 @@ fn substitute_impl_inner(
         return result;
     }
 
-    let new_id = arena.alloc(Type::Unresolved);
-    ctx.stack.insert((old_id, scope), new_id);
+    ctx.stack.insert((old_id, scope), None);
 
     let result = match arena[old_id].clone() {
         Type::Apply(apply) => {
@@ -367,9 +368,9 @@ fn substitute_impl_inner(
         }
     };
 
-    ctx.stack.pop().unwrap();
-
-    *arena.get_mut(new_id).unwrap() = Type::Ref(result);
+    if let (_, Some(placeholder)) = ctx.stack.pop().unwrap() {
+        arena[placeholder] = Type::Ref(result);
+    }
 
     ctx.memo.insert((old_id, scope), result);
 
