@@ -193,53 +193,95 @@
 //! A puzzle only learns what its coin holds from the solution, and the chain checks that claim
 //! only when an `AssertMy*` condition asserts it. A puzzle that continues its coin outputs a
 //! `CreateCoin` for the next one, with an amount that it computes from what it was told; if that
-//! isn't asserted, the new coin's amount isn't tied to the amount that this coin holds. A
-//! `CreateCoin` (opcode 51) **recreates the coin** when what's in the slot of its first argument,
-//! the puzzle hash, is one of:
+//! isn't asserted, the new coin's amount isn't tied to the amount that this coin holds.
+//!
+//! Every value is judged path by path here: what one branch of an `if`, or one `return` of a
+//! helper, gives a value says nothing about the others, so each alternative of a value carries
+//! what the value is on that path by itself (`Alternative`, `Asserted::paths`).
+//!
+//! A `CreateCoin` (opcode 51) **recreates the coin** when what's in the slot of its first
+//! argument, the puzzle hash, is one of these on some path:
 //!
 //! - **pinned**: exactly a solution value (an unmarked parameter or a part of one) that an
 //!   `AssertMyPuzzleHash` asserts as it is, or that the puzzle hash of the `coinid` that an
-//!   `AssertMyCoinId` asserts is built from, on every path (`must_of`, over these pins alone);
+//!   `AssertMyCoinId` asserts is built from. The assertion only has to be one that can be output
+//!   along with the `CreateCoin`, which is any that isn't in another branch of the same `if`: on
+//!   the path that outputs both, the coin is recreated;
 //! - **computed**: derived from a `#[curried]` parameter (`Value::curried`) without being one or a
 //!   part of one as it is (`Value::bare`), and without being what a curried function returns
 //!   (`Value::vouched`). A puzzle can't hold its own hash, so it's given its mod hash when the
 //!   coin is created and hashes the next coin's state into it; a curried puzzle hash that's used
-//!   as it is, is a destination.
+//!   as it is, is a destination. What's read from a value whose parts aren't told apart, and
+//!   that's built from a curried value, may be the part that's computed from it
+//!   (`Alternative::reads_curried`).
 //!
-//! It's reported by the `unchecked_recreate` lint when its amount (the slot of the second
-//! argument, or the struct that it's updated from if the amount isn't written) holds solution
-//! data, doesn't come out of a call whose callee can't be seen (`Value::opaque`: an inner puzzle
-//! chooses the amounts of the coins that a layer wraps), and on some path that outputs it no
-//! assertion of the coin's own amount covers it. Such an assertion is an `AssertMyAmount`, or an
-//! `AssertMyCoinId` whose id is a visible `coinid` on every path (`Walker::coin_parts`), in true
-//! output position (as for `binding_allowed`). It covers a recreation when the new amount holds a
-//! flow that the asserted amount holds (by path prefix, as in `bound_at`), or when the asserted
-//! amount holds no solution data at all, which says what the coin holds without the solution.
-//! Signatures don't count, unlike for the malleable findings: there the question is whether
-//! someone who relays the spend can change a value, here whoever signs is who makes the claim.
+//! An argument's slot is a field of the condition; a field that a struct update takes from the
+//! value that it updates, which is read from that value by name (`Walker::tail_fields`); or the
+//! part of a spread field that's laid out there, as in `Make = 51 { ...payment: Payment }`
+//! (`Walker::value_at`). The chain sees the same condition in each case.
+//!
+//! It's reported by the `unchecked_recreate` lint when, on some path of its amount (the slot of
+//! the second argument), the amount holds solution data, isn't all what a call whose callee can't
+//! be seen returned (`Alternative::chosen_elsewhere`: an inner puzzle chooses the amounts of the
+//! coins that a layer wraps), and on some path that outputs the condition no assertion of the
+//! coin's own amount ties it. Such an assertion is an `AssertMyAmount`, or an `AssertMyCoinId`
+//! whose id is a visible `coinid` on every path (`Walker::coin_parts`), in true output position
+//! (as for `binding_allowed`). It asserts what its value holds on every path that the value takes:
+//! `AssertMyAmount { amount: if first { a } else { b } }` asserts neither. It ties a path of the
+//! new amount that holds a flow that it asserts (by path prefix, as in `bound_at`). When what it
+//! asserts holds no solution data on any path, the puzzle knows what the coin holds without the
+//! solution, and that ties a path of the new amount that's built from a `#[curried]` value; an
+//! amount that's built from the solution alone is still a claim that nothing checks. Signatures
+//! don't count, unlike for the malleable findings: there the question is whether someone who
+//! relays the spend can change a value, here whoever signs is who makes the claim.
+//!
+//! For the value of a call, the callee is also seen into when it's one of several functions of
+//! the puzzle's own: chosen by an `if` or an early `return`, held in a struct that's written in
+//! the puzzle, or returned by another function (`Walker::visible_callees`). The output walk
+//! doesn't follow such a call, and still reports it as one that it can't see into.
 //!
 //! Known limits, on top of the general ones below. Silent where there may be harm: one flow in
-//! common covers, so an amount that's built from the asserted one and from an unrelated claim
-//! isn't judged further, and neither is one that's built from a part of what's asserted
-//! (`AssertMyAmount { amount: a + b }` covers `a - w`); an amount with no solution data is never
-//! reported, though the coin may hold more than the puzzle gives the next one; an amount that
-//! comes out of a call that can't be seen into isn't judged, even when the puzzle has rules about
-//! it or computes with it; a puzzle hash is only recognized as the coin's own when it's pinned or
-//! computed from a `#[curried]` value, so a puzzle without markers is only recognized by a pin,
-//! and one whose curried values are captured by a fold's state isn't (`captured_by_loop` carries
-//! taint only); a curried function's result is a destination, even if it wraps the coin's own
-//! puzzle; only struct initializers of a condition variant are examined, so a `CreateCoin` that's
-//! built by a cast or as a raw pair, passed through from the solution or returned by an inner
-//! puzzle isn't; entrypoints whose return type lists no condition element are skipped; a
-//! recursive function's deeper iterations aren't examined; whether the coin itself is one that
-//! the puzzle made (its lineage), and whether the state in a computed puzzle hash matches the new
-//! amount, aren't checked. Extra warnings on safe code: a new amount that's only compared with the
-//! asserted one (`assert new_amount > my_amount`) is reported, since checks inside of the program
-//! aren't seen; a coin that's created for another puzzle whose hash is computed from a
-//! `#[curried]` value is taken for a recreation; a coin id that's computed with `sha256` instead
-//! of `coinid`, read back out of a struct or returned by a function that can't be seen into
-//! asserts nothing that's recognized; an assertion that a loop or a recursion reaches on another
-//! path doesn't cover; a helper that's reached by several calls is judged for each.
+//! common ties a path, so an amount that's built from the asserted one and from an unrelated
+//! claim isn't judged further, and neither is one that's built from a part of what's asserted
+//! (`AssertMyAmount { amount: a + b }` ties `a - w`); likewise, an asserted amount that the puzzle
+//! knows ties whatever is built from any curried value, not only from that one; an amount with no
+//! solution data is never reported, though the coin may hold more than the puzzle gives the next
+//! one; an amount that's all what a call that can't be seen into returned isn't judged, even
+//! when the puzzle has rules about it, and that includes a function from the solution, a struct
+//! of functions that a call returns, a callee that's found by recursion and one of more than
+//! eight; a puzzle hash is only recognized as the coin's own when it's pinned or computed from a
+//! `#[curried]` value, so a puzzle without markers is only recognized by a pin, and one whose
+//! curried values are captured by a fold's state isn't (`captured_by_loop` carries taint only); a
+//! pinned puzzle hash has to be the asserted value itself, so `AssertMyPuzzleHash { puzzle_hash:
+//! wrap(inner) }` pins nothing that's recognized; a curried function's result is a destination,
+//! even if it wraps the coin's own puzzle; only struct initializers of a condition variant are
+//! examined, so a `CreateCoin` that's built by a cast or as a raw pair, passed through from the
+//! solution or returned by an inner puzzle isn't; an argument inside of a spread field is only
+//! found where the types say how the field is laid out; entrypoints whose return type lists no
+//! condition element are skipped; a recursive function's deeper iterations aren't examined;
+//! whether the coin itself is one that the puzzle made (its lineage), and whether the state in a
+//! computed puzzle hash matches the new amount, aren't checked.
+//!
+//! Extra warnings on safe code: the paths of the puzzle hash and of the amount aren't matched up,
+//! so `if close { (destination, rest) } else { (own, my_amount) }` is reported when `rest` isn't
+//! tied, though it never goes to the coin's own puzzle; a new amount that's only compared with
+//! the asserted one (`assert new_amount > my_amount`) is reported, since checks inside of the
+//! program aren't seen; the fields of a struct that a `fold` or a recursion carries aren't told
+//! apart once it's cut, so `state.left` is one of everything in the state, and it's reported even
+//! if `left` starts from the asserted amount (an `Int` state, or subtracting the state's sum
+//! afterwards, is silent); for the same reason a field that's read from a struct that's a
+//! solution value on one path names the whole value there; an asserted amount that's a constant
+//! on one of its paths, such as the base case of a recursive sum in `AssertMyAmount { amount:
+//! total(payments) }`, asserts nothing (asserting `change + total(payments)` does); an inner
+//! puzzle's amount that the puzzle changes by a value from the solution is judged, and the value
+//! named; a coin that's created for another puzzle whose hash is computed from a `#[curried]`
+//! value is taken for a recreation, and so is a destination that's read from a value that holds
+//! such a hash along with solution data, when its parts aren't told apart; a coin id that's
+//! computed with `sha256` instead of `coinid`, read back out of a struct, returned by a function
+//! that can't be seen into, or reached through more than 32 bindings, calls and `if`s asserts
+//! nothing that's recognized; an assertion that a loop or a recursion reaches on another path
+//! doesn't cover; a helper that's reached by several calls is judged for each; past 64 paths a
+//! value's alternatives are split into one per entry, which no assertion of another entry ties.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -444,7 +486,7 @@ use id_arena::Id;
 
 use crate::{
     BinaryOp, Block, Database, FieldKind, FunctionKind, FunctionSymbol, Hir, HirId, Statement,
-    Symbol, SymbolId, UnaryOp, control_may_return,
+    StructInitializer, Symbol, SymbolId, UnaryOp, control_may_return,
 };
 
 /// How deep fields are resolved through constructors and bindings, past which a field access
@@ -3084,6 +3126,9 @@ fn unbound_announcements(
     let mut unbound: Vec<UnboundAnnouncement> = Vec::new();
     let mut seen = HashSet::new();
     for record in asserted {
+        if record.synthetic {
+            continue;
+        }
         let Some(classified) = classify_struct(db, record.hir, elements, elements_overflow, cache)
         else {
             continue;
@@ -3129,6 +3174,7 @@ fn unbound_announcements(
                 single = Alternative {
                     taint: part.taint.clone(),
                     curried: part.curried,
+                    ..Alternative::default()
                 };
                 std::slice::from_ref(&single)
             } else {
@@ -3245,14 +3291,19 @@ fn unbound_announcements(
 /// The `CreateCoin` conditions that recreate the coin without the coin's own amount being
 /// asserted, from the fields recorded for every struct in output position (see `Asserted`).
 ///
-/// A `CreateCoin` recreates the coin when its puzzle hash is a value from the solution that's
-/// pinned to the coin's own puzzle hash on every path (`RecreateKind::Pinned`), or is computed
-/// from a `#[curried]` value (`RecreateKind::Computed`). It's reported when its amount is built
-/// from the solution, doesn't come out of a call that can't be seen into, and isn't tied to the
-/// amount that the coin holds on every path that outputs it: no `AssertMyAmount`, and no
-/// `AssertMyCoinId` whose id is built with `coinid` on every path, asserts a value that the amount
-/// is built from, or an amount that the puzzle knows without the solution. A signature doesn't
-/// count: whoever signs can claim an amount that the coin doesn't hold.
+/// Every value is judged path by path (`Asserted::paths`), since what one branch of an `if`
+/// gives it says nothing about the other.
+///
+/// A `CreateCoin` recreates the coin when, on some path, its puzzle hash is a value from the
+/// solution that an assertion that can be output along with it pins to the coin's own puzzle hash
+/// (`RecreateKind::Pinned`), or is computed from a `#[curried]` value (`RecreateKind::Computed`).
+/// It's reported when, on some path, its amount is built from the solution, isn't all what a call
+/// that can't be seen into returned, and isn't tied to the amount that the coin holds: no
+/// `AssertMyAmount`, and no `AssertMyCoinId` whose id is built with `coinid` on every path, that's
+/// output on every path that outputs it asserts a value that the amount is built from, whichever
+/// path the asserted value takes. An asserted amount that the puzzle knows without the solution
+/// ties what's built from a `#[curried]` value. A signature doesn't count: whoever signs can claim
+/// an amount that the coin doesn't hold.
 #[allow(clippy::too_many_arguments)]
 fn unchecked_recreates(
     db: &mut Database,
@@ -3282,22 +3333,61 @@ fn unchecked_recreates(
             })
         })
         .collect();
-
-    // What asserts the coin's own amount, and the values that are pinned to its own puzzle hash,
-    // in each region. An assertion that isn't about a value from the solution (`AssertMyAmount {
-    // amount: 1 }`) counts too, so it's a flow of its own: the entrypoint with a path that no
-    // parameter has.
-    let asserts_amount: Flow = (entrypoint, vec!["(own amount)".to_string()], Vec::new());
-    let flows_of = |part: &Part| -> Vec<Flow> {
-        part.taint
-            .iter()
-            .map(|entry| (entry.parameter, entry.path.clone(), entry.loop_root.clone()))
-            .collect()
+    // The record of what's laid out where the opcode reads an argument: the field in exactly the
+    // slot, or the part of a spread field that's there
+    let is_argument = |classified: &Classified, record: &Asserted, index: usize| {
+        let slot: &[TypePath] = if index == 0 {
+            &FIRST_ARGUMENT
+        } else {
+            &SECOND_ARGUMENT
+        };
+        match classified.field_at(slot) {
+            Some(name) => record.field == name,
+            None => record.field == ARGUMENT_INSIDE[index],
+        }
     };
+
+    // An assertion that isn't about a value from the solution (`AssertMyAmount { amount: 1 }`)
+    // counts too, so it's a flow of its own: the entrypoint with a path that no parameter has.
+    let asserts_amount: Flow = (entrypoint, vec!["(own amount)".to_string()], Vec::new());
+    let flow_of =
+        |entry: &Entry| -> Flow { (entry.parameter, entry.path.clone(), entry.loop_root.clone()) };
+    // What an asserted amount holds whichever path it takes: a value that only one branch of an
+    // `if` asserts isn't checked on the other. A path with no solution data is an amount that the
+    // puzzle knows there, and one that's all what a call that can't be seen into returned asserts
+    // nothing that's recognized. A part of what another path holds is on both.
+    let common = |paths: &[Alternative]| -> Vec<Flow> {
+        let held: Vec<Vec<Flow>> = paths
+            .iter()
+            .map(|path| {
+                if path.chosen_elsewhere() {
+                    Vec::new()
+                } else if path.taint.is_empty() {
+                    vec![asserts_amount.clone()]
+                } else {
+                    path.taint.iter().map(flow_of).collect()
+                }
+            })
+            .collect();
+        let mut common: Vec<Flow> = Vec::new();
+        for flow in held.iter().flatten() {
+            let on_every_path = held.iter().all(|flows| {
+                flows.iter().any(|(parameter, path, root)| {
+                    *parameter == flow.0 && *root == flow.2 && is_prefix(path, &flow.1)
+                })
+            });
+            if on_every_path && !common.contains(flow) {
+                common.push(flow.clone());
+            }
+        }
+        common
+    };
+
+    // What asserts the coin's own amount in each region, and the values that are pinned to its
+    // own puzzle hash, with the region that pins them.
     let mut amount_entries: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
     let mut amount_noarg: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
-    let mut puzzle_entries: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
-    let mut puzzle_noarg: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    let mut pins: Vec<(usize, Flow)> = Vec::new();
     for (index, record) in asserted.iter().enumerate() {
         let Some(classified) = &classified_of[&record.hir] else {
             continue;
@@ -3306,10 +3396,9 @@ fn unchecked_recreates(
             continue;
         };
         // Only in true output position, as for the pins of the malleable findings (see
-        // `binding_allowed`), and only the field that's laid out where the opcode reads what's
-        // asserted
+        // `binding_allowed`), and only what's laid out where the opcode reads what's asserted
         if !classified.is_condition
-            || classified.field_at(&FIRST_ARGUMENT) != Some(record.field.as_str())
+            || !is_argument(classified, record, 0)
             || !record.structure
             || record.from_cut
             || data[index]
@@ -3319,59 +3408,65 @@ fn unchecked_recreates(
         }
         // An amount that comes from somewhere the analysis can't see, with no solution data that
         // it could be told by, says nothing: it isn't one that the puzzle knows by itself
-        let (amount, puzzle) = match opcode {
+        let (amount, puzzle): (Option<Vec<Flow>>, Vec<Flow>) = match opcode {
             ASSERT_MY_AMOUNT if record.unknown && record.whole.taint.is_empty() => continue,
-            ASSERT_MY_AMOUNT => (Some(flows_of(&record.whole)), Vec::new()),
-            ASSERT_MY_PUZZLE_HASH if record.pure && record.whole.taint.len() == 1 => {
-                (None, flows_of(&record.whole))
-            }
+            ASSERT_MY_AMOUNT => (Some(common(&record.paths)), Vec::new()),
+            ASSERT_MY_PUZZLE_HASH => (
+                None,
+                record
+                    .paths
+                    .iter()
+                    .filter(|path| path.pure && path.taint.len() == 1)
+                    .flat_map(|path| path.taint.iter().map(flow_of))
+                    .collect(),
+            ),
             ASSERT_MY_COIN_ID => match &record.coin {
-                Some(([_, puzzle, amount], unknown)) => (
-                    (!(*unknown && amount.taint.is_empty())).then(|| flows_of(amount)),
-                    flows_of(puzzle),
+                Some(coin) => (
+                    (!(coin.unknown_amount
+                        && coin.amount.iter().all(|path| path.taint.is_empty())))
+                    .then(|| common(&coin.amount)),
+                    coin.puzzle
+                        .iter()
+                        .flat_map(|path| path.taint.iter().map(flow_of))
+                        .collect(),
                 ),
                 None => continue,
             },
             _ => continue,
         };
-        if let Some(mut amount) = amount {
-            // An amount with no solution data in it is one that the puzzle knows by itself
-            if amount.is_empty() {
-                amount.push(asserts_amount.clone());
-            }
+        if let Some(amount) = amount {
             if !record.via_arg {
                 amount_noarg[record.region].extend(amount.iter().cloned());
             }
             amount_entries[record.region].extend(amount);
         }
-        if !record.via_arg {
-            puzzle_noarg[record.region].extend(puzzle.iter().cloned());
-        }
-        puzzle_entries[record.region].extend(puzzle);
+        pins.extend(puzzle.into_iter().map(|flow| (record.region, flow)));
     }
-    let must_for = |entries: &[Vec<Flow>], noarg: &[Vec<Flow>]| -> Vec<Option<Flows>> {
-        let mut must_noarg: Vec<Option<Flows>> = vec![None; regions.len()];
-        for region in 0..regions.len() {
-            must_of(region, regions, children, noarg, &mut must_noarg, None);
-        }
-        let mut must: Vec<Option<Flows>> = vec![None; regions.len()];
-        for region in 0..regions.len() {
-            must_of(
-                region,
-                regions,
-                children,
-                entries,
-                &mut must,
-                Some(&must_noarg),
-            );
-        }
-        must
-    };
-    let must_amount = must_for(&amount_entries, &amount_noarg);
-    let must_puzzle = must_for(&puzzle_entries, &puzzle_noarg);
+    let mut must_noarg: Vec<Option<Flows>> = vec![None; regions.len()];
+    for region in 0..regions.len() {
+        must_of(
+            region,
+            regions,
+            children,
+            &amount_noarg,
+            &mut must_noarg,
+            None,
+        );
+    }
+    let mut must_amount: Vec<Option<Flows>> = vec![None; regions.len()];
+    for region in 0..regions.len() {
+        must_of(
+            region,
+            regions,
+            children,
+            &amount_entries,
+            &mut must_amount,
+            Some(&must_noarg),
+        );
+    }
     // Whether exactly the flow is in the must-set of the region or of one around it
-    let holds = |must: &[Option<Flows>], mut region: usize, flow: &Flow| loop {
-        if must[region]
+    let holds = |mut region: usize, flow: &Flow| loop {
+        if must_amount[region]
             .as_ref()
             .is_some_and(|flows| flows.contains(flow))
         {
@@ -3380,6 +3475,32 @@ fn unchecked_recreates(
         match regions[region].parent {
             Some(parent) => region = parent,
             None => return false,
+        }
+    };
+    // Whether two regions are different branches of one `if`, or inside of them, so nothing
+    // that's built in one is output along with what's built in the other
+    let exclusive = |a: usize, b: usize| {
+        let mut chain = vec![a];
+        while let Some(parent) = regions[chain[chain.len() - 1]].parent {
+            chain.push(parent);
+        }
+        let mut below = None;
+        let mut region = b;
+        loop {
+            if let Some(position) = chain.iter().position(|&ancestor| ancestor == region) {
+                return match (position.checked_sub(1).map(|index| chain[index]), below) {
+                    (Some(a), Some(b)) => {
+                        let (a, b): (&Region, &Region) = (&regions[a], &regions[b]);
+                        a.group.is_some() && a.group == b.group
+                    }
+                    _ => false,
+                };
+            }
+            below = Some(region);
+            match regions[region].parent {
+                Some(parent) => region = parent,
+                None => return false,
+            }
         }
     };
     let no_cut_bindings: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
@@ -3414,74 +3535,76 @@ fn unchecked_recreates(
         {
             continue;
         }
-        let field = |slot: &[TypePath]| {
-            let name = classified.field_at(slot)?;
+        let argument = |index: usize| {
             indices
                 .iter()
-                .map(|&index| &asserted[index])
-                .find(|record| record.field == name)
+                .map(|&record| &asserted[record])
+                .find(|record| is_argument(classified, record, index))
         };
         let spread = indices
             .iter()
             .map(|&index| &asserted[index])
             .find(|record| record.field == "(spread)");
-        let Some(puzzle) = field(&FIRST_ARGUMENT) else {
+        let Some(puzzle) = argument(0) else {
             continue;
         };
-        // An amount that isn't written is in what the struct is updated from
-        let Some(amount) = field(&SECOND_ARGUMENT).or(spread) else {
+        // An amount that isn't written, and isn't a field of what the struct is updated from, is
+        // somewhere in that
+        let Some(amount) = argument(1).or(spread) else {
             continue;
         };
-        let own = puzzle.pure
-            && puzzle.whole.taint.len() == 1
-            && puzzle.whole.taint.iter().all(|entry| {
-                holds(
-                    &must_puzzle,
-                    first.region,
-                    &(entry.parameter, entry.path.clone(), entry.loop_root.clone()),
-                )
-            });
         // A curried puzzle hash as it is, or what a curried function returns for one, is a
-        // destination; what's computed from a curried value is the puzzle's own hash
-        let kind = if own {
-            RecreateKind::Pinned
-        } else if puzzle.whole.curried && !puzzle.bare && !puzzle.vouched {
-            RecreateKind::Computed
-        } else {
+        // destination; what's computed from a curried value is the puzzle's own hash. One path
+        // that's the coin's own is enough: `if close { destination } else { own }` recreates it.
+        let mut kind = None;
+        for path in &puzzle.paths {
+            let own = path.pure
+                && path.taint.len() == 1
+                && path.taint.iter().all(|entry| {
+                    let flow = flow_of(entry);
+                    pins.iter()
+                        .any(|(region, pin)| *pin == flow && !exclusive(*region, first.region))
+                });
+            if own {
+                kind = Some(RecreateKind::Pinned);
+                break;
+            }
+            if (path.curried || path.reads_curried) && !path.bare && !path.vouched {
+                kind = Some(RecreateKind::Computed);
+            }
+        }
+        let Some(kind) = kind else {
             continue;
         };
         let fixed = amount.whole.taint.is_empty();
-        let known = holds(&must_amount, first.region, &asserts_amount);
+        let known = holds(first.region, &asserts_amount);
         // Path-separated alternatives, as for the assertions about other spends: an amount that's
         // built from the asserted one on one path doesn't cover what it's built from on another.
-        // A path with no solution data is an amount that the puzzle fixes there.
-        let single;
-        let alternatives: &[Alternative] = if amount.whole.alternatives.is_empty() {
-            single = Alternative {
-                taint: amount.whole.taint.clone(),
-                curried: amount.whole.curried,
-            };
-            std::slice::from_ref(&single)
-        } else {
-            &amount.whole.alternatives
-        };
+        // A path with no solution data is an amount that the puzzle fixes there. One that's all
+        // what a call that can't be seen into returned, such as the amount of a coin that an
+        // inner puzzle creates, is the callee's to choose: a layer that wraps the coins of its
+        // inner puzzle has no say in it. And when the puzzle knows what the coin holds without
+        // the solution, what it builds from a curried value is tied to that.
         let mut untied: Taint = Taint::new();
-        for alternative in alternatives {
-            let tied = alternative.taint.iter().any(|entry| {
-                bound_at(
-                    first.region,
-                    entry.parameter,
-                    &entry.path,
-                    &entry.loop_root,
-                    &amount_coverage,
-                    false,
-                )
-            });
+        for path in &amount.paths {
+            if path.chosen_elsewhere() {
+                continue;
+            }
+            let tied = (known && path.curried)
+                || path.taint.iter().any(|entry| {
+                    bound_at(
+                        first.region,
+                        entry.parameter,
+                        &entry.path,
+                        &entry.loop_root,
+                        &amount_coverage,
+                        false,
+                    )
+                });
             if !tied {
-                untied.extend(alternative.taint.iter().cloned());
+                untied.extend(path.taint.iter().cloned());
             }
         }
-        let depends = untied.is_empty();
         let mut flows: Vec<(SymbolId, Vec<String>)> = untied
             .iter()
             .map(|entry| {
@@ -3507,10 +3630,7 @@ fn unchecked_recreates(
         let Some(srcloc) = srcloc else {
             continue;
         };
-        // An amount that comes out of a call that can't be seen into, such as the amount of a
-        // coin that an inner puzzle creates, is the callee's to choose: a layer that wraps the
-        // coins of its inner puzzle has no say in it
-        if fixed || amount.opaque || known || depends {
+        if fixed || untied.is_empty() {
             continue;
         }
         if !seen.insert((
@@ -4444,7 +4564,7 @@ struct Unexamined {
 
 /// What a memoized value depends on (see `Walker::memo`).
 type MemoKey = (HirId, usize, u64, Option<Vec<SymbolId>>, usize);
-type FrameKey = (HirId, usize, u64, Option<Vec<SymbolId>>);
+type FrameKey = (HirId, usize, u64, Option<Vec<SymbolId>>, SymbolId);
 
 /// The field read from a node that's the base of a field access.
 struct CutField {
@@ -4534,9 +4654,33 @@ struct LoopRead {
 /// A value carries one alternative per path, so a bound value on one path doesn't silence an
 /// unbound one on another (see the module docs, "Assertions about other spends").
 #[derive(Clone, Default, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // each flag is a distinct path property
 struct Alternative {
     taint: Taint,
     curried: bool,
+    /// What the value is on this path, for `unchecked_recreate`: see the fields of `Value` with
+    /// the same names. The merged flags of a value say what holds on every path (`bare`, `vouched`,
+    /// `pure`) or on some path (`opaque`, `direct`), which isn't enough to judge one path.
+    bare: bool,
+    vouched: bool,
+    pure: bool,
+    opaque: bool,
+    direct: bool,
+    /// Whether, on this path, the value is read from one that's built from a `#[curried]` value
+    /// along with solution data, where the parts can't be told apart: it may be the part that's
+    /// computed from the curried value. `curried` is unset for such a read, since a curried
+    /// sibling vouches for nothing, which is the safe side for an anchor. For recognizing the
+    /// coin's own puzzle hash the safe side is the other one, so this is kept next to it. Only
+    /// alternatives have it.
+    reads_curried: bool,
+}
+
+impl Alternative {
+    /// Whether everything that the value holds from the solution on this path came out of a call
+    /// that can't be seen into, so it's the callee's to choose.
+    fn chosen_elsewhere(&self) -> bool {
+        self.opaque && !self.direct
+    }
 }
 
 /// What a part of an assertion's first argument is built from.
@@ -4573,6 +4717,7 @@ impl Part {
             self.alternatives.push(Alternative {
                 taint: taint.clone(),
                 curried,
+                ..Alternative::default()
             });
         } else {
             self.alternatives.extend(alternatives);
@@ -4614,6 +4759,19 @@ fn returned_values(db: &Database, hir: HirId, values: &mut Vec<HirId>) {
     }
 }
 
+/// The puzzle hash and the amount of a coin id that's written as a `coinid` on every path: what
+/// each is on each path of each `coinid`, and whether the amount comes from somewhere the analysis
+/// can't see.
+struct Coin {
+    puzzle: Vec<Alternative>,
+    amount: Vec<Alternative>,
+    unknown_amount: bool,
+}
+
+/// The names of the records for the parts of a spread field that are laid out where a condition's
+/// first and second arguments are read.
+const ARGUMENT_INSIDE: [&str; 2] = ["(argument 1)", "(argument 2)"];
+
 /// A field of a struct initializer in output position, whatever its value: if the struct turns
 /// out to be an assertion about another spend, this is what it asserts. Classified once the walk
 /// is done, like the candidates.
@@ -4631,21 +4789,17 @@ struct Asserted {
     /// of a struct share it, and another walk of the same struct, such as through a helper that's
     /// called twice, has another.
     instance: usize,
-    /// Whether the value is exactly a parameter of the entrypoint or a part of one (see
-    /// `Value::pure`).
-    pure: bool,
+    /// What the value is on each path, for `unchecked_recreate` (see `Value::paths`): never empty.
+    paths: Vec<Alternative>,
     /// Whether the value comes from somewhere the analysis can't see (see `Value::unknown`).
     unknown: bool,
-    /// Whether the value comes out of a call that can't be seen into (see `Value::opaque`).
-    opaque: bool,
-    /// Whether the value is exactly a `#[curried]` parameter or a part of one (see `Value::bare`),
-    /// and whether it's what a curried function returns (see `Value::vouched`).
-    bare: bool,
-    vouched: bool,
-    /// The parent, the puzzle hash and the amount, if the value is written as a `coinid` of the
-    /// three on every path, and whether the amount comes from somewhere the analysis can't see
-    /// (see `Walker::coin_parts`).
-    coin: Option<([Part; 3], bool)>,
+    /// The puzzle hash and the amount, if the value is written as a `coinid` on every path (see
+    /// `Walker::coin_parts`).
+    coin: Option<Coin>,
+    /// Whether the record isn't a field that's written in the initializer: a field that a struct
+    /// update takes from the value that it updates, or the part of a spread field that's laid out
+    /// where an argument is read (`ARGUMENT_INSIDE`). Only `unchecked_recreate` reads these.
+    synthetic: bool,
     /// See `Candidate::structure`, `Candidate::from_cut` and `Candidate::via_arg`.
     structure: bool,
     from_cut: bool,
@@ -4955,32 +5109,35 @@ impl Walker<'_> {
         Some(parts)
     }
 
-    /// The parent, the puzzle hash and the amount of a coin id that's written as a `coinid` of
-    /// the three on every path, for `unchecked_recreate`. Looked for through what `paths_of` looks
-    /// through. `None` if a path isn't one, such as an id that's read from the solution or out of
-    /// a struct: the id then says nothing that the puzzle can use about the coin. Also whether the
-    /// amount comes from somewhere the analysis can't see.
-    fn coin_parts(&mut self, hir: HirId, env: &Env) -> Option<([Part; 3], bool)> {
+    /// The puzzle hash and the amount of a coin id that's written as a `coinid` on every path, for
+    /// `unchecked_recreate`. Looked for through what `paths_of` looks through. `None` if a path
+    /// isn't one, such as an id that's read from the solution or out of a struct: the id then says
+    /// nothing that the puzzle can use about the coin. The paths of each `coinid` are kept apart,
+    /// and so are the paths of what it's given: an id that's `coinid(.., amount)` on one path and
+    /// `coinid(.., other)` on another asserts neither amount on every path.
+    fn coin_parts(&mut self, hir: HirId, env: &Env) -> Option<Coin> {
         const COIN_DEPTH: usize = 32;
         let mut steps = PREIMAGE_STEPS;
         let ids = self.paths_of(hir, env, COIN_DEPTH, Find::CoinId, &mut steps)?;
         if ids.is_empty() {
             return None;
         }
-        let mut coin = [Part::default(), Part::default(), Part::default()];
-        let mut unknown_amount = false;
+        let mut coin = Coin {
+            puzzle: Vec::new(),
+            amount: Vec::new(),
+            unknown_amount: false,
+        };
         for (id, id_env, _) in &ids {
-            let Hir::CoinId(parent, puzzle, amount) = self.db.hir(*id).clone() else {
+            let Hir::CoinId(_, puzzle, amount) = self.db.hir(*id).clone() else {
                 return None;
             };
-            for (index, (part, child)) in coin.iter_mut().zip([parent, puzzle, amount]).enumerate()
-            {
-                let value = self.value_of(child, id_env, FIELDS_DEPTH);
-                unknown_amount |= index == 2 && value.unknown;
-                part.add_path(value.taint, value.curried, value.alternatives);
-            }
+            let puzzle = self.value_of(puzzle, id_env, FIELDS_DEPTH);
+            let amount = self.value_of(amount, id_env, FIELDS_DEPTH);
+            coin.unknown_amount |= amount.unknown;
+            coin.puzzle.extend(puzzle.paths());
+            coin.amount.extend(amount.paths());
         }
-        Some((coin, unknown_amount))
+        Some(coin)
     }
 
     /// The nodes that a node has the value of one of, depending on the path, and the environments
@@ -5289,8 +5446,10 @@ impl Walker<'_> {
         env: &Env,
     ) -> Rc<Frame> {
         let (frame, visiting, unrolling) = self.memo_context(env);
-        let independent = (hir, frame, visiting, None);
-        let key = (hir, frame, visiting, Some(unrolling));
+        // The callee is a part of the key: a call whose callee is one of several functions has a
+        // frame for each
+        let independent = (hir, frame, visiting, None, callee);
+        let key = (hir, frame, visiting, Some(unrolling), callee);
         if let Some((cached, cut)) = self
             .frames
             .get(&independent)
@@ -5324,24 +5483,26 @@ impl Walker<'_> {
             .collect();
         let precise = base.pure && distinct.len() <= 1;
         let name = viewed_name(name, base.view, false);
-        for entry in &base.taint {
-            // Extending the path is only sound when the base is a single precise projection
-            // chain: projecting an impure value (a constructed container, a merged aggregate)
-            // would invent a path segment that a binding elsewhere could then appear to cover.
-            // Keeping the base path is conservative — it can only over-report.
+        // Extending the path is only sound when the base is a single precise projection
+        // chain: projecting an impure value (a constructed container, a merged aggregate)
+        // would invent a path segment that a binding elsewhere could then appear to cover.
+        // Keeping the base path is conservative — it can only over-report.
+        let read = |entry: &Entry| {
             let mut path = entry.path.clone();
             if precise {
                 path.push(name.clone());
             }
-            value.taint.insert(Entry {
+            Entry {
                 parameter: entry.parameter,
                 path,
                 structural: entry.structural && precise,
                 loop_root: entry.loop_root.clone(),
-            });
-        }
+            }
+        };
+        value.taint = base.taint.iter().map(&read).collect();
         value.unknown = base.unknown;
         value.opaque = base.opaque;
+        value.direct = base.direct;
         // A field only inherits the base's curried flag when the base carries no solution data
         // at all: a curried sibling must not vouch for an unrelated solution-chosen field.
         // A curried callee does vouch for its result (a curried function vouches for its result), through `vouched`.
@@ -5350,7 +5511,7 @@ impl Walker<'_> {
         value.pure = precise;
         value.bare = base.bare;
         value.view = base.view;
-        value.split_projection();
+        value.split_projection(read_paths(&base.alternatives, read, true));
     }
 
     /// Reads a value as the type that `unchecked_cast` gives it. It's the same value, but its fields
@@ -5358,7 +5519,7 @@ impl Walker<'_> {
     fn view_as(&self, value: &mut Value, cast: HirId, inner: HirId) {
         let (Some(ty), Some(_)) = (self.db.hir_type(cast), self.db.hir_type(inner)) else {
             value.fields.clear();
-            value.pure = false;
+            value.clear_pure();
             return;
         };
         if !cast_reinterprets(self.db, cast, inner) {
@@ -5370,7 +5531,9 @@ impl Walker<'_> {
             key.hash(&mut hasher);
             hasher.finish()
         });
-        value.pure &= value.view.is_some();
+        if value.view.is_none() {
+            value.clear_pure();
+        }
     }
 
     fn value_of_inner(&mut self, hir: HirId, env: &Env, depth: usize) -> Value {
@@ -5388,6 +5551,7 @@ impl Walker<'_> {
                             loop_root: Vec::new(),
                         });
                         value.pure = true;
+                        value.direct = true;
                     } else if self.curried.contains(symbol) {
                         value.curried = true;
                         value.bare = true;
@@ -5399,64 +5563,15 @@ impl Walker<'_> {
             },
             Hir::FieldAccess(access) => {
                 let base = self.value_of(access.value, env, depth.saturating_sub(1));
-                let name = match &access.kind {
-                    FieldKind::Path(_) => access.name.as_str(),
-                    FieldKind::Length => "length",
+                let (name, structural) = match &access.kind {
+                    FieldKind::Path(_) => (access.name.as_str(), true),
+                    FieldKind::Length => ("length", false),
                 };
-                // A field resolved through the base's constructor is followed to what it holds;
-                // anything else extends every path the base may hold.
-                if let FieldKind::Path(_) = &access.kind
-                    && let Some(field) = base.fields.get(name)
-                {
-                    value = field.clone();
-                } else {
-                    let structural = matches!(&access.kind, FieldKind::Path(_));
-                    // A projection extends the path precisely only when the base is a single
-                    // parameter path (possibly through constructors whose fields resolved).
-                    // Anything else — a merged aggregate, a call result, a constructed list —
-                    // may hold several different values, so the projection can't be attributed
-                    // to a single path: non-structural.
-                    let distinct: HashSet<(SymbolId, Vec<String>)> = base
-                        .taint
-                        .iter()
-                        .map(|entry| (entry.parameter, entry.path.clone()))
-                        .collect();
-                    let precise = base.pure && distinct.len() <= 1;
-                    let is_struct = self
-                        .db
-                        .hir_type(access.value)
-                        .is_none_or(|ty| may_be_struct(self.db, ty));
-                    let name = viewed_name(name, base.view, is_struct);
-                    // What's inside of a pair is still read by the layout
-                    if !is_struct {
-                        value.view = base.view;
-                    }
-                    for entry in &base.taint {
-                        // Extending the path is only sound for a single precise projection
-                        // chain (see `project`); anything else keeps the base path, which can
-                        // only over-report.
-                        let mut path = entry.path.clone();
-                        if precise {
-                            path.push(name.clone());
-                        }
-                        value.taint.insert(Entry {
-                            parameter: entry.parameter,
-                            path,
-                            structural: structural && entry.structural && precise,
-                            loop_root: entry.loop_root.clone(),
-                        });
-                    }
-                    value.unknown = base.unknown;
-                    value.opaque = base.opaque;
-                    // A field only inherits the base's curried flag when the base carries no
-                    // solution data at all, or the base is vouched for by a curried callee
-                    // (see `project`).
-                    value.curried = base.curried && (base.taint.is_empty() || base.vouched);
-                    value.vouched = base.vouched;
-                    value.pure = precise && structural;
-                    value.bare = base.bare && structural;
-                    value.split_projection();
-                }
+                let is_struct = self
+                    .db
+                    .hir_type(access.value)
+                    .is_none_or(|ty| may_be_struct(self.db, ty));
+                value = read_field(&base, name, is_struct, structural);
             }
             Hir::Struct(initializer) => {
                 for field in &initializer.fields {
@@ -5464,6 +5579,7 @@ impl Walker<'_> {
                     value.taint.extend(field_value.taint.iter().cloned());
                     value.unknown |= field_value.unknown;
                     value.opaque |= field_value.opaque;
+                    value.direct |= field_value.direct;
                     value.curried |= field_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
@@ -5478,11 +5594,22 @@ impl Walker<'_> {
                     value.taint.extend(tail_value.taint.iter().cloned());
                     value.unknown |= tail_value.unknown;
                     value.opaque |= tail_value.opaque;
+                    value.direct |= tail_value.direct;
                     value.curried |= tail_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
                         tail_value.alternatives.clone(),
                     );
+                    // The fields that aren't written are those of the value that's updated: read
+                    // from the struct, each is what it is there, not one of everything that the
+                    // struct holds
+                    if depth > 0 {
+                        for (name, field_value) in
+                            self.tail_fields(initializer, env, depth.saturating_sub(1))
+                        {
+                            value.fields.insert(name, field_value);
+                        }
+                    }
                 }
             }
             Hir::Pair(first, rest) => {
@@ -5492,6 +5619,7 @@ impl Walker<'_> {
                 value.taint.extend(rest_value.taint.iter().cloned());
                 value.unknown |= first_value.unknown || rest_value.unknown;
                 value.opaque |= first_value.opaque || rest_value.opaque;
+                value.direct |= first_value.direct || rest_value.direct;
                 value.curried |= first_value.curried || rest_value.curried;
                 value.alternatives = combine(
                     first_value.alternatives.clone(),
@@ -5519,6 +5647,7 @@ impl Walker<'_> {
                     value.taint = first.taint.union(&rest.taint).cloned().collect();
                     value.unknown = first.unknown || rest.unknown;
                     value.opaque = first.opaque || rest.opaque;
+                    value.direct = first.direct || rest.direct;
                     value.curried = first.curried || rest.curried;
                     value.alternatives =
                         combine(first.alternatives.clone(), rest.alternatives.clone());
@@ -5544,83 +5673,28 @@ impl Walker<'_> {
                 value = self.block_value(block, env, depth);
             }
             Hir::FunctionCall(call) => {
-                if let Some((symbol, function, mut callee_env)) =
-                    self.visible_callee(call.function, env, CALLEE_DEPTH)
-                {
-                    // The standard library's `tree_hash` is a structural hash: it binds the
-                    // whole value, so the flows keep their structural flag instead of being
-                    // walked through its body. A user function that shadows the name isn't one.
-                    let structural_hash = function
-                        .name
-                        .as_ref()
-                        .is_some_and(|name| name.text() == "tree_hash")
-                        && self
-                            .db
-                            .hir_srcloc(function.body)
-                            .is_some_and(|srcloc| matches!(srcloc.source.kind, SourceKind::Std(_)));
-                    // The arguments are evaluated before the callee is marked as being walked,
-                    // so a nested call to the same function in an argument isn't cut as
-                    // recursive; only a call from inside the body is.
-                    let frame = self.value_frame(hir, symbol, &function, &call.args, env);
-                    if is_unchecked_cast(self.db, &function) {
-                        for &arg in &call.args {
-                            value = self.value_of(arg, env, depth);
-                            self.view_as(&mut value, hir, arg);
-                        }
-                    } else if structural_hash {
-                        for &arg in &call.args {
-                            let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
-                            value.taint.extend(arg_value.taint.iter().cloned());
-                            value.unknown |= arg_value.unknown;
-                            value.opaque |= arg_value.opaque;
-                            value.curried |= arg_value.curried;
-                            value.alternatives = combine(
-                                std::mem::take(&mut value.alternatives),
-                                arg_value.alternatives,
-                            );
-                        }
-                    } else if self.visiting.insert(symbol) {
-                        // The callee's body runs in the environment its expression was written
-                        // in (a lambda passed as an argument captures its definition site),
-                        // plus the frame mapping its parameters to the arguments.
-                        callee_env.push(frame);
-                        let body = self.value_of(function.body, &callee_env, depth);
-                        value.taint = body.taint;
-                        value.unknown = body.unknown;
-                        value.opaque = body.opaque;
-                        value.curried = body.curried;
-                        value.vouched = body.vouched;
-                        value.bare = body.bare;
-                        value.alternatives = body.alternatives;
-                        // The result is exactly what the body constructs, so its resolved
-                        // fields and its purity carry over: a call that returns a parameter
-                        // unchanged keeps the parameter's path.
-                        value.pure = body.pure;
-                        value.view = body.view;
-                        if depth > 0 {
-                            value.fields = body.fields;
-                        }
-                        self.visiting.remove(&symbol);
-                        self.cut_loops.remove(&symbol);
-                    } else {
-                        // A recursive call, cut where the function is already being walked. Fail
-                        // closed: the result derives from the arguments, non-structurally, and is
-                        // unknown — deeper iterations aren't examined (see the module docs).
-                        for &arg in &call.args {
-                            let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
-                            value.curried |= arg_value.curried;
-                            value.taint.extend(derived(arg_value.taint));
-                            value.unknown = true;
-                            value.opaque |= arg_value.opaque;
-                        }
-                        if function.kind == FunctionKind::Loop {
-                            value.repeats = true;
-                            self.cut_loops.insert(symbol);
-                            value
-                                .taint
-                                .extend(self.captured_by_loop(symbol, &function, env));
-                        }
+                // The callee, or the functions that it's one of when it's chosen where the
+                // analysis can see it: the call then returns what one of them does
+                let callees = match self.visible_callee(call.function, env, CALLEE_DEPTH) {
+                    Some(callee) => vec![callee],
+                    None => self.visible_callees(call.function, env),
+                };
+                if !callees.is_empty() {
+                    let mut results = Vec::new();
+                    for (symbol, function, callee_env) in callees {
+                        results.push(self.call_value(
+                            hir,
+                            &call.args,
+                            (symbol, &function, callee_env),
+                            env,
+                            depth,
+                        ));
                     }
+                    value = if results.len() == 1 {
+                        results.remove(0)
+                    } else {
+                        Value::join(results)
+                    };
                 } else if let Hir::Reference(symbol) = self.db.hir(call.function)
                     && let Symbol::Function(function) = self.db.symbol(*symbol)
                     && function.kind == FunctionKind::External
@@ -5633,6 +5707,7 @@ impl Walker<'_> {
                         value.taint.extend(derived(arg_value.taint));
                         value.unknown |= arg_value.unknown;
                         value.opaque |= arg_value.opaque;
+                        value.direct |= arg_value.direct;
                         value.curried |= arg_value.curried;
                         value.alternatives = combine(
                             std::mem::take(&mut value.alternatives),
@@ -5680,7 +5755,7 @@ impl Walker<'_> {
                     value.curried = body.curried;
                     value.taint = derived(body.taint);
                     value.unknown = true;
-                    value.alternatives = body.alternatives;
+                    value.alternatives = built(body.alternatives);
                 }
             }
             // A guard's value is a Bool that doesn't carry the checked value's data.
@@ -5712,7 +5787,7 @@ impl Walker<'_> {
                         })
                         .collect();
                     value.fields.clear();
-                    value.pure = false;
+                    value.clear_pure();
                     value.view = None;
                 }
             }
@@ -5725,6 +5800,7 @@ impl Walker<'_> {
                     value.taint.extend(child_value.taint.iter().cloned());
                     value.unknown |= child_value.unknown;
                     value.opaque |= child_value.opaque;
+                    value.direct |= child_value.direct;
                     value.curried |= child_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
@@ -5750,12 +5826,104 @@ impl Walker<'_> {
                     value.taint.extend(derived(child_value.taint));
                     value.unknown |= child_value.unknown;
                     value.opaque |= child_value.opaque;
+                    value.direct |= child_value.direct;
                     value.curried |= child_value.curried;
                     value.alternatives = combine(
                         std::mem::take(&mut value.alternatives),
                         child_value.alternatives,
                     );
                 }
+            }
+        }
+        value
+    }
+
+    /// The value of a call to a function whose body is visible: what the body returns with the
+    /// parameters holding the arguments, or what the arguments give if the call is recursive.
+    fn call_value(
+        &mut self,
+        hir: HirId,
+        args: &[HirId],
+        (symbol, function, mut callee_env): (SymbolId, &FunctionSymbol, Vec<Rc<Frame>>),
+        env: &Env,
+        depth: usize,
+    ) -> Value {
+        let mut value = Value::default();
+        // The standard library's `tree_hash` is a structural hash: it binds the
+        // whole value, so the flows keep their structural flag instead of being
+        // walked through its body. A user function that shadows the name isn't one.
+        let structural_hash = function
+            .name
+            .as_ref()
+            .is_some_and(|name| name.text() == "tree_hash")
+            && self
+                .db
+                .hir_srcloc(function.body)
+                .is_some_and(|srcloc| matches!(srcloc.source.kind, SourceKind::Std(_)));
+        // The arguments are evaluated before the callee is marked as being walked,
+        // so a nested call to the same function in an argument isn't cut as
+        // recursive; only a call from inside the body is.
+        let frame = self.value_frame(hir, symbol, function, args, env);
+        if is_unchecked_cast(self.db, function) {
+            for &arg in args {
+                value = self.value_of(arg, env, depth);
+                self.view_as(&mut value, hir, arg);
+            }
+        } else if structural_hash {
+            for &arg in args {
+                let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                value.taint.extend(arg_value.taint.iter().cloned());
+                value.unknown |= arg_value.unknown;
+                value.opaque |= arg_value.opaque;
+                value.direct |= arg_value.direct;
+                value.curried |= arg_value.curried;
+                value.alternatives = combine(
+                    std::mem::take(&mut value.alternatives),
+                    arg_value.alternatives,
+                );
+            }
+        } else if self.visiting.insert(symbol) {
+            // The callee's body runs in the environment its expression was written
+            // in (a lambda passed as an argument captures its definition site),
+            // plus the frame mapping its parameters to the arguments.
+            callee_env.push(frame);
+            let body = self.value_of(function.body, &callee_env, depth);
+            value.taint = body.taint;
+            value.unknown = body.unknown;
+            value.opaque = body.opaque;
+            value.direct = body.direct;
+            value.curried = body.curried;
+            value.vouched = body.vouched;
+            value.bare = body.bare;
+            value.alternatives = body.alternatives;
+            // The result is exactly what the body constructs, so its resolved
+            // fields and its purity carry over: a call that returns a parameter
+            // unchanged keeps the parameter's path.
+            value.pure = body.pure;
+            value.view = body.view;
+            if depth > 0 {
+                value.fields = body.fields;
+            }
+            self.visiting.remove(&symbol);
+            self.cut_loops.remove(&symbol);
+        } else {
+            // A recursive call, cut where the function is already being walked. Fail
+            // closed: the result derives from the arguments, non-structurally, and is
+            // unknown — deeper iterations aren't examined (see the module docs).
+            for &arg in args {
+                let arg_value = self.value_of(arg, env, FIELDS_DEPTH);
+                value.curried |= arg_value.curried;
+                value.taint.extend(derived(arg_value.taint));
+                value.unknown = true;
+                value.opaque |= arg_value.opaque;
+                value.direct |= arg_value.direct;
+            }
+            if function.kind == FunctionKind::Loop {
+                value.repeats = true;
+                self.cut_loops.insert(symbol);
+                value
+                    .taint
+                    .extend(self.captured_by_loop(symbol, function, env));
             }
         }
         value
@@ -5781,6 +5949,69 @@ impl Walker<'_> {
             .into_iter()
             .filter(|entry| entry.loop_root.iter().all(|(callee, _)| *callee != symbol))
             .collect()
+    }
+
+    /// The fields that a struct update takes from the value that it updates (`...base`), which
+    /// are laid out in the initializer's tail, with what each is: the field of that name of the
+    /// value, as a field access on it would read it. Sorted by name.
+    fn tail_fields(
+        &mut self,
+        initializer: &StructInitializer,
+        env: &Env,
+        depth: usize,
+    ) -> Vec<(String, Value)> {
+        let Some(tail) = &initializer.tail else {
+            return Vec::new();
+        };
+        // The tail is what's left of the value after the fields that are written, or all of it
+        let base = match self.db.hir(tail.value) {
+            Hir::FieldAccess(access) if is_rest_step(&access.name) => access.value,
+            _ => tail.value,
+        };
+        let base_value = self.value_of(base, env, depth);
+        let is_struct = self
+            .db
+            .hir_type(base)
+            .is_none_or(|ty| may_be_struct(self.db, ty));
+        let mut names: Vec<String> = field_paths(self.db, initializer.ty)
+            .into_keys()
+            .filter(|name| initializer.fields.iter().all(|field| field.name != *name))
+            .collect();
+        names.sort();
+        names
+            .into_iter()
+            .map(|name| {
+                let field_value = read_field(&base_value, &name, is_struct, true);
+                (name, field_value)
+            })
+            .collect()
+    }
+
+    /// What a value has where the path leads in the layout of its type: a struct's fields are
+    /// read by name and a pair's parts by position, each as an access would read it (see
+    /// `read_field`), so what isn't resolved is one of everything that the value holds.
+    fn value_at(&self, mut value: Value, mut ty: Option<TypeId>, mut path: &[TypePath]) -> Value {
+        while let Some(&step) = path.first() {
+            if let Some((name, length, field_type)) =
+                ty.and_then(|ty| struct_field_at(self.db, ty, path))
+            {
+                value = read_field(&value, &name, true, true);
+                ty = field_type;
+                path = &path[length..];
+                continue;
+            }
+            let name = match step {
+                TypePath::First => "first",
+                TypePath::Rest => "rest",
+            };
+            value = read_field(&value, name, false, true);
+            ty = ty.and_then(|ty| match types_at(self.db, ty, &[step], &[]).0[..] {
+                [part] => Some(part),
+                _ => None,
+            });
+            path = &path[1..];
+        }
+        value
     }
 
     /// The value of a block: the union of its exit values — the values of its `return`
@@ -5846,6 +6077,40 @@ impl Walker<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Records what a struct in output position holds that isn't a field written in its
+    /// initializer (see `Asserted::synthetic`).
+    fn push_synthetic(
+        &mut self,
+        hir: HirId,
+        field: &str,
+        value: &Value,
+        instance: usize,
+        region: usize,
+        structure: bool,
+    ) {
+        self.asserted.push(Asserted {
+            hir,
+            field: field.to_string(),
+            whole: Part {
+                taint: value.taint.clone(),
+                curried: value.curried,
+                alternatives: value.alternatives.clone(),
+            },
+            parts: None,
+            instance,
+            paths: value.paths(),
+            unknown: value.unknown,
+            coin: None,
+            synthetic: true,
+            structure,
+            from_cut: self.in_cut_args,
+            via_arg: self.in_arg_walk,
+            region,
+            enclosing: self.enclosing.clone(),
+            fallback_srcloc: self.fallback_srcloc(hir),
+        });
     }
 
     /// Walks the structure of the output conditions, recording the taint of every struct field
@@ -6238,6 +6503,45 @@ impl Walker<'_> {
                     self.note_reshaped(hir, env, region, structure, &read_as);
                 }
                 let instance = self.asserted.len();
+                // An argument that's a part of a spread field (`Make = 51 { ...args: Payment }`)
+                // is read out of the field, since the chain sees the same condition either way
+                for (index, slot) in [&FIRST_ARGUMENT[..], &SECOND_ARGUMENT[..]]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let around = paths
+                        .iter()
+                        .filter(|(_, path)| path.len() < slot.len() && slot.starts_with(path))
+                        .max_by_key(|(_, path)| path.len());
+                    let Some((name, path)) = around else {
+                        continue;
+                    };
+                    let written = initializer.fields.iter().find(|field| field.name == *name);
+                    let (field_value, ty) = if let Some(field) = written {
+                        (
+                            self.value_of(field.value, env, FIELDS_DEPTH),
+                            value_type(self.db, field.value),
+                        )
+                    } else {
+                        let taken = self
+                            .tail_fields(initializer, env, FIELDS_DEPTH)
+                            .into_iter()
+                            .find(|(taken, _)| taken == name);
+                        let Some((_, field_value)) = taken else {
+                            continue;
+                        };
+                        (field_value, None)
+                    };
+                    let part = self.value_at(field_value, ty, &slot[path.len()..]);
+                    self.push_synthetic(
+                        hir,
+                        ARGUMENT_INSIDE[index],
+                        &part,
+                        instance,
+                        region,
+                        structure,
+                    );
+                }
                 for field in &initializer.fields {
                     let field_value = self.value_of(field.value, env, FIELDS_DEPTH);
                     let parts = self.preimage_parts(field.value, env);
@@ -6252,12 +6556,10 @@ impl Walker<'_> {
                         },
                         parts,
                         instance,
-                        pure: field_value.pure,
+                        paths: field_value.paths(),
                         unknown: field_value.unknown,
-                        opaque: field_value.opaque,
-                        bare: field_value.bare,
-                        vouched: field_value.vouched,
                         coin,
+                        synthetic: false,
                         structure,
                         from_cut: self.in_cut_args,
                         via_arg: self.in_arg_walk,
@@ -6342,12 +6644,15 @@ impl Walker<'_> {
                         },
                         parts: None,
                         instance,
-                        pure: false,
+                        // What's left of a struct isn't a field of it
+                        paths: {
+                            let mut tail_value = tail_value.clone();
+                            tail_value.clear_pure();
+                            tail_value.paths()
+                        },
                         unknown: tail_value.unknown,
-                        opaque: tail_value.opaque,
-                        bare: tail_value.bare,
-                        vouched: tail_value.vouched,
                         coin: None,
+                        synthetic: false,
                         structure,
                         from_cut: self.in_cut_args,
                         via_arg: self.in_arg_walk,
@@ -6355,6 +6660,11 @@ impl Walker<'_> {
                         enclosing: self.enclosing.clone(),
                         fallback_srcloc: self.fallback_srcloc(hir),
                     });
+                    // Each field that the struct takes from the value it updates, by name: the
+                    // amount of `CreateCoin { ...template, puzzle_hash }` is `template.amount`
+                    for (name, field_value) in self.tail_fields(initializer, env, FIELDS_DEPTH) {
+                        self.push_synthetic(hir, &name, &field_value, instance, region, structure);
+                    }
                     if !tail_value.taint.is_empty() || tail_value.unknown {
                         self.candidates.push(Candidate {
                             hir,
@@ -8260,6 +8570,138 @@ impl Walker<'_> {
         }
     }
 
+    /// The functions that a call's callee is one of, when `visible_callee` finds none but the
+    /// body of each is visible: a function that's chosen by an `if` or an early `return`, read
+    /// out of a struct that's written here, or returned by a visible function, with the
+    /// environment that each is written in. Empty if any path leads to something else, or there
+    /// are too many, so the call is one that can't be seen into, as before. Only the value of a
+    /// call is found this way: the output walk still reports such a call as unexamined.
+    fn visible_callees(
+        &mut self,
+        hir: HirId,
+        env: &Env,
+    ) -> Vec<(SymbolId, FunctionSymbol, Vec<Rc<Frame>>)> {
+        const CALLEES_CAP: usize = 8;
+        let mut callees: Vec<(SymbolId, FunctionSymbol, Vec<Rc<Frame>>)> = Vec::new();
+        let mut steps = PREIMAGE_STEPS;
+        let mut stack = vec![(hir, env.to_vec(), CALLEE_DEPTH)];
+        while let Some((hir, env, depth)) = stack.pop() {
+            let Some(left) = steps.checked_sub(1) else {
+                return Vec::new();
+            };
+            steps = left;
+            if depth == 0 {
+                return Vec::new();
+            }
+            let depth = depth - 1;
+            match self.db.hir(hir).clone() {
+                Hir::Reference(symbol) => match self.db.symbol(symbol) {
+                    Symbol::Function(function) if function.kind != FunctionKind::External => {
+                        callees.push((symbol, function.clone(), env));
+                    }
+                    Symbol::Binding(binding) => stack.push((binding.value.hir, env, depth)),
+                    Symbol::Constant(constant) => stack.push((constant.value.hir, env, depth)),
+                    Symbol::Parameter(_) => match lookup_arg(&env, symbol) {
+                        Some((args, frame)) if args.len() == 1 && !frame.is_loop => {
+                            stack.push((args[0], frame.caller.to_vec(), depth));
+                        }
+                        _ => return Vec::new(),
+                    },
+                    _ => return Vec::new(),
+                },
+                Hir::Lambda(symbol) => match self.db.symbol(symbol) {
+                    Symbol::Function(function) if function.kind != FunctionKind::External => {
+                        callees.push((symbol, function.clone(), env));
+                    }
+                    _ => return Vec::new(),
+                },
+                // As in `visible_callee`: a cast to another layout would read the arguments by
+                // the wrong names
+                Hir::Cast(inner) if !cast_reinterprets(self.db, hir, inner) => {
+                    self.casts_lost |= see_cast(self.db, &mut self.casts, hir, inner);
+                    stack.push((inner, env, depth));
+                }
+                Hir::Const(expression) => {
+                    stack.push((expression.result.unwrap_or(expression.value), env, depth));
+                }
+                // A branch that raises has no value
+                Hir::If(_, then, else_, _) => {
+                    for branch in [else_, then] {
+                        if !always_raises(self.db, branch, EXIT_DEPTH) {
+                            stack.push((branch, env.clone(), depth));
+                        }
+                    }
+                }
+                Hir::Block(block) => {
+                    let mut exits = Vec::new();
+                    returned_values(self.db, hir, &mut exits);
+                    exits.extend(block.reachable_body());
+                    if exits.is_empty() {
+                        return Vec::new();
+                    }
+                    for exit in exits.into_iter().rev() {
+                        stack.push((exit, env.clone(), depth));
+                    }
+                }
+                Hir::FieldAccess(access) if matches!(access.kind, FieldKind::Path(_)) => {
+                    match self.written_field(access.value, &env, &access.name) {
+                        Some((field, field_env)) => stack.push((field, field_env, depth)),
+                        None => return Vec::new(),
+                    }
+                }
+                // What a visible function returns, with its parameters holding the arguments
+                Hir::FunctionCall(call) => {
+                    match self.visible_callee(call.function, &env, CALLEE_DEPTH) {
+                        Some((symbol, function, mut callee_env))
+                            if !self.visiting.contains(&symbol)
+                                && !is_unchecked_cast(self.db, &function) =>
+                        {
+                            callee_env
+                                .push(self.value_frame(hir, symbol, &function, &call.args, &env));
+                            stack.push((function.body, callee_env, depth));
+                        }
+                        _ => return Vec::new(),
+                    }
+                }
+                _ => return Vec::new(),
+            }
+            if callees.len() > CALLEES_CAP {
+                return Vec::new();
+            }
+        }
+        callees
+    }
+
+    /// The field of a struct that's written where the analysis can see it, with the environment
+    /// that it's written in: the base is the initializer, or has its value through bindings,
+    /// constants, a helper's parameters, casts that keep the layout and blocks. `None` for
+    /// anything else, such as a struct that a call returns or that's updated from another.
+    fn written_field(
+        &mut self,
+        base: HirId,
+        env: &Env,
+        name: &str,
+    ) -> Option<(HirId, Vec<Rc<Frame>>)> {
+        let (mut hir, mut env) = (base, env.to_vec());
+        for _ in 0..=CALLEE_DEPTH {
+            match self.db.hir(hir) {
+                Hir::Struct(initializer) => {
+                    let field = initializer.fields.iter().find(|field| field.name == name)?;
+                    return Some((field.value, env));
+                }
+                Hir::Cast(inner) => {
+                    if cast_reinterprets(self.db, hir, *inner) {
+                        return None;
+                    }
+                    self.casts_lost |= see_cast(self.db, &mut self.casts, hir, *inner);
+                }
+                _ => {}
+            }
+            (hir, env) = self.same_value(hir, &env)?;
+        }
+        None
+    }
+
     /// The frame a call runs the callee's body in: each parameter mapped to the value of the
     /// argument it's called with, and to the argument itself (with the environment depth it's
     /// written in) so output-position references to the parameter can walk it in the caller's
@@ -8326,6 +8768,7 @@ impl Walker<'_> {
                 value.taint.extend(arg_value.taint.iter().cloned());
                 value.unknown |= arg_value.unknown;
                 value.opaque |= arg_value.opaque;
+                value.direct |= arg_value.direct;
                 value.curried |= arg_value.curried;
                 rest_args.push(arg);
             }
@@ -8636,6 +9079,95 @@ impl Walker<'_> {
     }
 }
 
+/// The value of a field that's read from a value: what the field resolves to through the value's
+/// constructor, and anything else extends every path that the value may hold. A length isn't a
+/// part of the value (`structural` is unset).
+fn read_field(base: &Value, name: &str, is_struct: bool, structural: bool) -> Value {
+    if structural && let Some(field) = base.fields.get(name) {
+        return field.clone();
+    }
+    let mut value = Value::default();
+    // A projection extends the path precisely only when the base is a single parameter path
+    // (possibly through constructors whose fields resolved). Anything else — a merged aggregate,
+    // a call result, a constructed list — may hold several different values, so the projection
+    // can't be attributed to a single path: non-structural.
+    let distinct: HashSet<(SymbolId, Vec<String>)> = base
+        .taint
+        .iter()
+        .map(|entry| (entry.parameter, entry.path.clone()))
+        .collect();
+    let precise = base.pure && distinct.len() <= 1;
+    let name = viewed_name(name, base.view, is_struct);
+    // What's inside of a pair is still read by the layout
+    if !is_struct {
+        value.view = base.view;
+    }
+    // Extending the path is only sound for a single precise projection chain (see
+    // `Walker::project`); anything else keeps the base path, which can only over-report.
+    let read = |entry: &Entry| {
+        let mut path = entry.path.clone();
+        if precise {
+            path.push(name.clone());
+        }
+        Entry {
+            parameter: entry.parameter,
+            path,
+            structural: structural && entry.structural && precise,
+            loop_root: entry.loop_root.clone(),
+        }
+    };
+    value.taint = base.taint.iter().map(&read).collect();
+    value.unknown = base.unknown;
+    value.opaque = base.opaque;
+    value.direct = base.direct;
+    // A field only inherits the base's curried flag when the base carries no solution data at
+    // all, or the base is vouched for by a curried callee (see `Walker::project`).
+    value.curried = base.curried && (base.taint.is_empty() || base.vouched);
+    value.vouched = base.vouched;
+    value.pure = precise && structural;
+    value.bare = base.bare && structural;
+    value.split_projection(read_paths(&base.alternatives, read, structural));
+    value
+}
+
+/// The field of a struct type that's laid out at the start of the path, with how much of the path
+/// leads to it and its type, if that's a single one. `None` if the type isn't a struct, or the
+/// path stops short of a field.
+fn struct_field_at(
+    db: &Database,
+    ty: TypeId,
+    path: &[TypePath],
+) -> Option<(String, usize, Option<TypeId>)> {
+    let mut current = ty;
+    for _ in 0..FIELDS_DEPTH {
+        match db.ty(current) {
+            Type::Ref(inner) => current = *inner,
+            Type::Alias(alias) => current = alias.inner,
+            Type::Apply(apply) => current = apply.inner,
+            Type::Struct(struct_) => {
+                let shape = struct_.shape();
+                let (name, field_path) =
+                    struct_
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .find_map(|(index, name)| {
+                            let field_path = shape.path(index)?;
+                            (!field_path.is_empty() && path.starts_with(&field_path))
+                                .then(|| (name.clone(), field_path))
+                        })?;
+                let field_type = match types_at(db, struct_.inner, &field_path, &[]).0[..] {
+                    [field_type] => Some(field_type),
+                    _ => None,
+                };
+                return Some((name, field_path.len(), field_type));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// The values of the named field of the struct literal a body returns, for every path the body
 /// can return from — the final body and each early `return`. Looks through blocks,
 /// if-expressions, casts that don't reinterpret the layout, and pairs (positional fields). Only
@@ -8733,6 +9265,11 @@ struct Value {
     /// puzzle: what it holds was chosen there. Unlike `unknown`, the result of a recursive call
     /// that's cut isn't. Carried wherever `unknown` is.
     opaque: bool,
+    /// Whether the value holds solution data that didn't come out of such a call: a parameter of
+    /// the entrypoint, or something that's built from one where the analysis can see it. An amount
+    /// that's `opaque` without being `direct` is the callee's to choose; one that's both is
+    /// computed by the puzzle with what the callee returned. Carried wherever `unknown` is.
+    direct: bool,
     /// Whether the value is exactly a `#[curried]` parameter of the entrypoint or a part of one,
     /// rather than something that's computed from one: a curried puzzle hash is a destination
     /// that's fixed when the coin is created, while one that's hashed from curried values is the
@@ -8786,7 +9323,30 @@ impl Value {
         vec![Alternative {
             taint: self.taint.clone(),
             curried: self.curried,
+            bare: self.bare,
+            vouched: self.vouched,
+            pure: self.pure,
+            opaque: self.opaque,
+            direct: self.direct,
+            reads_curried: false,
         }]
+    }
+
+    /// What the value is on each path: its alternatives, or itself if it isn't one of several.
+    fn paths(&self) -> Vec<Alternative> {
+        if self.alternatives.is_empty() {
+            self.single_alternative()
+        } else {
+            self.alternatives.clone()
+        }
+    }
+
+    /// The value isn't a path of projections on a parameter any more, on any path.
+    fn clear_pure(&mut self) {
+        self.pure = false;
+        for alternative in &mut self.alternatives {
+            alternative.pure = false;
+        }
     }
 
     /// Set the alternatives from the merged taint and curried flag, for values that aren't
@@ -8797,9 +9357,45 @@ impl Value {
 
     /// What's read from a value whose parts aren't told apart is any one of them, so what binds
     /// one of them doesn't bind the others: one alternative per entry.
-    fn split_projection(&mut self) {
-        if !self.curried {
-            self.alternatives = split_entries(self.single_alternative());
+    ///
+    /// `base` holds what the value is read from on each path, with its taint already projected.
+    /// The paths on which that's a `#[curried]` value with no solution data, or what a curried
+    /// function returned, still are one: without them, a field of `if close { new_state } else {
+    /// state }` would read as solution data alone, and the puzzle hash that's computed from it
+    /// wouldn't be recognized as the coin's own. `unbound_announcement` skips curried paths, so
+    /// this adds nothing for it; the last step keeps "every path is curried" as it was.
+    fn split_projection(&mut self, base: Vec<Alternative>) {
+        if self.curried {
+            return;
+        }
+        let pure = self.pure;
+        self.alternatives = split_entries(self.single_alternative());
+        for alternative in &mut self.alternatives {
+            alternative.pure = pure;
+        }
+        let split_only = self.alternatives.is_empty();
+        for alternative in base {
+            let kept =
+                if alternative.curried && (alternative.taint.is_empty() || alternative.vouched) {
+                    Alternative {
+                        pure: false,
+                        ..alternative
+                    }
+                } else if alternative.curried || alternative.reads_curried {
+                    // No solution data of its own: the entries are above, one each
+                    Alternative {
+                        reads_curried: true,
+                        ..Alternative::default()
+                    }
+                } else {
+                    continue;
+                };
+            if !self.alternatives.contains(&kept) {
+                self.alternatives.push(kept);
+            }
+        }
+        if split_only && !self.alternatives.is_empty() {
+            self.alternatives.push(Alternative::default());
         }
     }
 
@@ -8844,8 +9440,15 @@ impl Value {
             return Value::default();
         };
         joined_value.taint = derived(joined_value.taint);
+        // Each path keeps what it is by itself in its alternatives
+        if joined_value.alternatives.is_empty() {
+            joined_value.set_single_alternative();
+        }
         joined_value.pure = false;
         for mut value in values {
+            if value.alternatives.is_empty() {
+                value.set_single_alternative();
+            }
             let (clean, other_clean) = (joined_value.clean_field(), value.clean_field());
             joined_value.curried = joined(&joined_value, &value);
             joined_value.vouched &= value.vouched;
@@ -8855,6 +9458,7 @@ impl Value {
                 && (value.repeats || other_clean.is_some());
             joined_value.unknown |= value.unknown;
             joined_value.opaque |= value.opaque;
+            joined_value.direct |= value.direct;
             joined_value.taint.extend(derived(value.taint));
             joined_value.alternatives.extend(value.alternatives);
             joined_value.cap_alternatives();
@@ -8895,6 +9499,7 @@ impl Value {
                 taint: list.taint.clone(),
                 unknown: list.unknown,
                 opaque: list.opaque,
+                direct: list.direct,
                 ..Value::default()
             };
             // What a loop builds from the later items is bound by what it builds each from
@@ -8909,21 +9514,62 @@ impl Value {
     }
 }
 
-/// One alternative per entry of each alternative that isn't curried.
+/// One alternative per entry of each alternative: no entry can then anchor another. An entry
+/// keeps what its path was (curried, vouched, out of a call that can't be seen into), but it isn't
+/// a parameter's path any more. A path with no solution data is kept as it is, so a value that's
+/// curried, or fixed, on some path still is after the split.
 fn split_entries(alternatives: Vec<Alternative>) -> Vec<Alternative> {
-    let mut entries = Taint::new();
+    let mut seen: HashSet<(Entry, [bool; 5])> = HashSet::new();
+    let mut split: Vec<Alternative> = Vec::new();
     for alternative in alternatives {
-        if !alternative.curried {
-            entries.extend(alternative.taint);
+        if alternative.taint.is_empty() {
+            let kept = Alternative {
+                pure: false,
+                ..alternative
+            };
+            if !split.contains(&kept) {
+                split.push(kept);
+            }
+            continue;
+        }
+        let flags = [
+            alternative.curried,
+            alternative.vouched,
+            alternative.opaque,
+            alternative.direct,
+            alternative.reads_curried,
+        ];
+        for entry in alternative.taint {
+            if seen.insert((entry.clone(), flags)) {
+                split.push(Alternative {
+                    taint: std::iter::once(entry).collect(),
+                    curried: alternative.curried,
+                    bare: false,
+                    vouched: alternative.vouched,
+                    pure: false,
+                    opaque: alternative.opaque,
+                    direct: alternative.direct,
+                    reads_curried: alternative.reads_curried,
+                });
+            }
         }
     }
-    entries
-        .into_iter()
-        .map(|entry| Alternative {
-            taint: std::iter::once(entry).collect(),
-            curried: false,
-        })
-        .collect()
+    split
+}
+
+/// How many alternatives differ in what `unbound_announcement` reads, which is what the cap is
+/// about: the flags for `unchecked_recreate` don't bring a value to its cap any sooner.
+fn distinct_alternatives(alternatives: &[Alternative]) -> usize {
+    let mut distinct: Vec<&Alternative> = Vec::new();
+    for alternative in alternatives {
+        if !distinct
+            .iter()
+            .any(|kept| kept.curried == alternative.curried && kept.taint == alternative.taint)
+        {
+            distinct.push(alternative);
+        }
+    }
+    distinct.len()
 }
 
 fn cap_alternatives(alternatives: &mut Vec<Alternative>) {
@@ -8933,25 +9579,54 @@ fn cap_alternatives(alternatives: &mut Vec<Alternative>) {
             kept.push(alternative);
         }
     }
-    *alternatives = if kept.len() > ALTERNATIVES_CAP {
-        split_entries(kept)
-    } else {
-        kept
-    };
+    *alternatives =
+        if distinct_alternatives(&kept) > ALTERNATIVES_CAP || kept.len() > ALTERNATIVES_CAP * 4 {
+            split_entries(kept)
+        } else {
+            kept
+        };
+}
+
+/// The paths of a value that a part is read from, as the paths of the part: the same solution
+/// data, read the way `read` reads an entry. A length isn't a part (`structural` is unset), so it
+/// isn't the curried value that it's the length of.
+fn read_paths(
+    alternatives: &[Alternative],
+    read: impl Fn(&Entry) -> Entry,
+    structural: bool,
+) -> Vec<Alternative> {
+    alternatives
+        .iter()
+        .map(|alternative| Alternative {
+            taint: alternative.taint.iter().map(&read).collect(),
+            bare: alternative.bare && structural,
+            ..alternative.clone()
+        })
+        .collect()
+}
+
+/// What a path is once something is built from it: not a parameter or a part of one any more.
+fn built(mut alternatives: Vec<Alternative>) -> Vec<Alternative> {
+    for alternative in &mut alternatives {
+        alternative.bare = false;
+        alternative.vouched = false;
+        alternative.pure = false;
+    }
+    alternatives
 }
 
 /// The alternatives of something that's built from both values: every combination of paths.
 fn combine(a: Vec<Alternative>, b: Vec<Alternative>) -> Vec<Alternative> {
     if a.is_empty() {
-        return b;
+        return built(b);
     }
     if b.is_empty() {
-        return a;
+        return built(a);
     }
     if a.len() * b.len() > ALTERNATIVES_CAP * 4 {
         let mut all = a;
         all.extend(b);
-        return split_entries(all);
+        return built(split_entries(all));
     }
     let mut combined = Vec::new();
     for x in &a {
@@ -8959,6 +9634,12 @@ fn combine(a: Vec<Alternative>, b: Vec<Alternative>) -> Vec<Alternative> {
             combined.push(Alternative {
                 taint: x.taint.iter().chain(&y.taint).cloned().collect(),
                 curried: x.curried || y.curried,
+                bare: false,
+                vouched: false,
+                pure: false,
+                opaque: x.opaque || y.opaque,
+                direct: x.direct || y.direct,
+                reads_curried: x.reads_curried || y.reads_curried,
             });
         }
     }

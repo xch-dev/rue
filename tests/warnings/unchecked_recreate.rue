@@ -458,3 +458,355 @@ test fn test_case() -> List<Condition> {
         sha256("destination"),
     )
 }
+
+// The cases below are the ones that the first review of the lint found. Each value is judged
+// path by path: what one branch of an `if` gives it says nothing about the other.
+
+struct State {
+    balance: Int,
+    mod_hash: Bytes32,
+    owner: PublicKey,
+}
+
+struct Config {
+    owner: PublicKey,
+    treasury: Bytes32,
+}
+
+struct Fees {
+    fee: fn(amount: Int) -> Int,
+}
+
+enum Spread {
+    Sign = 50 { public_key: PublicKey, message: Bytes },
+    Make = 51 { ...payment: Payment },
+    AssertMyAmount = 73 { ...amount: (Int, nil) },
+}
+
+fn state_puzzle_hash(state: State) -> Bytes32 {
+    curry_tree_hash(state.mod_hash, [tree_hash(state.owner), tree_hash(state.balance)])
+}
+
+fn whole_puzzle_hash(vault: Vault) -> Bytes32 {
+    curry_tree_hash(vault.mod_hash, [tree_hash(vault)])
+}
+
+fn owner_puzzle_hash(vault: Vault) -> Bytes32 {
+    curry_tree_hash(vault.mod_hash, [tree_hash(vault.owner)])
+}
+
+fn treasury_of(config: Config) -> Bytes32 {
+    config.treasury
+}
+
+fn one_of(first: Bool, a: Bytes32, b: Bytes32) -> Bytes32 {
+    if first {
+        a
+    } else {
+        b
+    }
+}
+
+fn percent(amount: Int) -> Int {
+    amount / 100
+}
+
+fn less(withdrawal: Int) -> fn(amount: Int) -> Int {
+    fn(amount: Int) => amount - withdrawal
+}
+
+// Reported (computed): the vault is closed or continued, and the puzzle hash is the vault's own
+// on the path that continues it.
+export fn close_or_continue(
+    #[curried] vault: Vault,
+    close: Bool,
+    destination: Bytes32,
+    my_amount: Int,
+    withdrawal: Int,
+) -> List<Condition> {
+    let next = if close {
+        destination
+    } else {
+        vault_puzzle_hash(vault)
+    };
+    [
+        AggSigMe {
+            public_key: vault.owner,
+            message: tree_hash([close as Any, destination, my_amount, withdrawal]),
+        },
+        CreateCoin { puzzle_hash: next, amount: my_amount - withdrawal },
+    ]
+}
+
+// Reported (pinned): the same with a puzzle hash from the solution that's pinned, chosen by a
+// helper.
+export fn pinned_or_destination(
+    #[curried] owner: PublicKey,
+    my_puzzle_hash: Bytes32,
+    close: Bool,
+    destination: Bytes32,
+    my_amount: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash([close as Any, destination, my_amount]) },
+        AssertMyPuzzleHash { puzzle_hash: my_puzzle_hash },
+        CreateCoin { puzzle_hash: one_of(close, destination, my_puzzle_hash), amount: my_amount },
+    ]
+}
+
+// Not reported: every path is a destination, whether a helper returns it or chooses it.
+export fn destinations(
+    #[curried] config: Config,
+    #[curried] other: Bytes32,
+    first: Bool,
+    amount: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: config.owner, message: tree_hash([first as Any, amount]) },
+        CreateCoin { puzzle_hash: treasury_of(config), amount },
+        CreateCoin { puzzle_hash: one_of(first, config.treasury, other), amount },
+    ]
+}
+
+// Reported (pinned): the pin is only output on one path, and on that path the coin is recreated.
+export fn pinned_on_one_path(
+    #[curried] owner: PublicKey,
+    my_puzzle_hash: Bytes32,
+    my_amount: Int,
+    pin: Bool,
+) -> List<Condition> {
+    let pins: List<Condition> = if pin {
+        [AssertMyPuzzleHash { puzzle_hash: my_puzzle_hash }]
+    } else {
+        nil
+    };
+    [
+        AggSigMe { public_key: owner, message: tree_hash([my_puzzle_hash, my_amount]) },
+        CreateCoin { puzzle_hash: my_puzzle_hash, amount: my_amount },
+        ...pins,
+    ]
+}
+
+// Not reported: the pin and the coin are in different branches, so they're never output together
+// and the coin is a payment.
+export fn pinned_in_the_other_branch(
+    #[curried] owner: PublicKey,
+    puzzle_hash: Bytes32,
+    amount: Int,
+    pin: Bool,
+) -> List<Condition> {
+    if pin {
+        [AssertMyPuzzleHash { puzzle_hash }]
+    } else {
+        [
+            AggSigMe { public_key: owner, message: tree_hash([puzzle_hash, amount]) },
+            CreateCoin { puzzle_hash, amount },
+        ]
+    }
+}
+
+// Reported (computed): the fields that a struct update takes from a curried value are still
+// curried, wherever they are in the struct.
+export fn updated_state(
+    #[curried] state: State,
+    my_amount: Int,
+    withdrawal: Int,
+) -> List<Condition> {
+    let next = State { ...state, balance: my_amount - withdrawal };
+    [
+        AggSigMe { public_key: state.owner, message: tree_hash([my_amount, withdrawal]) },
+        CreateCoin { puzzle_hash: state_puzzle_hash(next), amount: my_amount - withdrawal },
+    ]
+}
+
+// Not reported: the amount of the condition that the new one is updated from is asserted.
+export fn updated_and_asserted(#[curried] vault: Vault, template: CreateCoin) -> List<Condition> {
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash(template) },
+        AssertMyAmount { amount: template.amount },
+        CreateCoin { ...template, puzzle_hash: vault_puzzle_hash(vault) },
+    ]
+}
+
+// Reported (computed): the fee is computed by a function of the puzzle's own that's held in a
+// struct, so the amount is the puzzle's to compute, not a callee's to choose.
+export fn fee_in_a_struct(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    withdrawal: Int,
+) -> List<Condition> {
+    let fees = Fees { fee: percent };
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([my_amount, withdrawal]) },
+        CreateCoin {
+            puzzle_hash: vault_puzzle_hash(vault),
+            amount: my_amount - fees.fee(withdrawal),
+        },
+    ]
+}
+
+// Reported (computed): the amount is computed by a function that another one returns.
+export fn returned_function(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    withdrawal: Int,
+) -> List<Condition> {
+    let take = less(withdrawal);
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([my_amount, withdrawal]) },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: take(my_amount) },
+    ]
+}
+
+// Reported (computed): the amount is the inner puzzle's on one path only. On the other it's what
+// the solution claims, which is the only value named.
+export fn inner_or_claimed(
+    #[curried] vault: Vault,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> Int,
+    inner_solution: Any,
+    my_amount: Int,
+    claim: Bool,
+) -> List<Condition> {
+    let next = if claim {
+        my_amount
+    } else {
+        inner_puzzle(...inner_solution)
+    };
+    [
+        AggSigMe {
+            public_key: vault.owner,
+            message: tree_hash([inner_solution, my_amount, claim as Any]),
+        },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: next },
+    ]
+}
+
+// Reported (computed): the puzzle hash is computed by one of two functions of the puzzle's own.
+export fn chosen_hash(#[curried] vault: Vault, my_amount: Int, whole: Bool) -> List<Condition> {
+    let hash: fn(vault: Vault) -> Bytes32 = if whole {
+        whole_puzzle_hash
+    } else {
+        owner_puzzle_hash
+    };
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([my_amount, whole as Any]) },
+        CreateCoin { puzzle_hash: hash(vault), amount: my_amount },
+    ]
+}
+
+// Reported (computed): the assertion is of `my_amount` on one path only, so on the other one the
+// new amount is computed from a value that nothing checks.
+export fn asserted_one_of_two(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    other: Int,
+    withdrawal: Int,
+    first: Bool,
+) -> List<Condition> {
+    let asserted = if first {
+        my_amount
+    } else {
+        other
+    };
+    [
+        AggSigMe {
+            public_key: vault.owner,
+            message: tree_hash([my_amount, other, withdrawal, first as Any]),
+        },
+        AssertMyAmount { amount: asserted },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: my_amount - withdrawal },
+    ]
+}
+
+// Reported (computed): the same with a coin id that's built from another amount on one path.
+export fn coin_id_one_of_two(
+    #[curried] vault: Vault,
+    proof: CoinProof,
+    other: Int,
+    withdrawal: Int,
+    first: Bool,
+) -> List<Condition> {
+    let id = if first {
+        coinid(proof.parent, proof.puzzle_hash, proof.amount)
+    } else {
+        coinid(proof.parent, proof.puzzle_hash, other)
+    };
+    [
+        AggSigMe {
+            public_key: vault.owner,
+            message: tree_hash([proof, other, withdrawal, first as Any]),
+        },
+        AssertMyCoinId { coin_id: id },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: proof.amount - withdrawal },
+    ]
+}
+
+// Reported (computed): the puzzle knows what the coin holds, but the new amount is computed from
+// a value that the solution claims, which the known balance has nothing to do with.
+export fn known_but_claimed(
+    #[curried] vault: Vault,
+    claimed: Int,
+    withdrawal: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([claimed, withdrawal]) },
+        AssertMyAmount { amount: vault.balance },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: claimed - withdrawal },
+    ]
+}
+
+// Reported (computed), as `Make`: the chain sees the same `(51 puzzle_hash amount)` when the
+// arguments are one field that's spread.
+export fn spread_arguments(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    withdrawal: Int,
+) -> List<Spread> {
+    [
+        Spread::Sign { public_key: vault.owner, message: tree_hash([my_amount, withdrawal]) },
+        Spread::Make {
+            payment: Payment {
+                puzzle_hash: vault_puzzle_hash(vault),
+                amount: my_amount - withdrawal,
+            },
+        },
+    ]
+}
+
+// Not reported: an assertion whose argument is spread asserts the same.
+export fn spread_and_asserted(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    withdrawal: Int,
+) -> List<Spread> {
+    [
+        Spread::Sign { public_key: vault.owner, message: tree_hash([my_amount, withdrawal]) },
+        Spread::AssertMyAmount { amount: (my_amount, nil) },
+        Spread::Make {
+            payment: Payment {
+                puzzle_hash: vault_puzzle_hash(vault),
+                amount: my_amount - withdrawal,
+            },
+        },
+    ]
+}
+
+// Reported (computed), though the amount is tied (a documented limit): the fields of a `fold`'s
+// state aren't told apart once the loop has run, so what's left is one of everything in it.
+// Keeping the sum in the state and subtracting it afterwards is silent.
+export fn folded_state(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    payments: List<Payment>,
+) -> List<Condition> {
+    let state = for payment in payments
+        fold state = (State { balance: my_amount, mod_hash: vault.mod_hash, owner: vault.owner })
+    {
+        State { ...state, balance: state.balance - payment.amount }
+    };
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash(payments) },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: vault_puzzle_hash(vault), amount: state.balance },
+    ]
+}
