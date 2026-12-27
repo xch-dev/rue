@@ -397,7 +397,24 @@
 //! only found where the types say how the field is laid out; entrypoints whose return type lists no
 //! condition element are skipped; a recursive function's deeper iterations aren't examined, so an
 //! amount that's tied in the first call and built from another argument in the ones inside of it
-//! (`go(xs.rest, xs.first)`) isn't reported; whether
+//! (`go(xs.rest, xs.first)`) isn't reported, and neither is a coin that only the calls inside of
+//! the first one leave without its assertion, because they're given another function than the
+//! first call is: a function parameter is taken to be the function that the first call names, in
+//! every call, since the recursive call is cut before what it passes on is looked at. So
+//! `...f(go(xs.rest, v, rest_of))`, first called with a function that returns what it's given, is
+//! read as keeping all of what every call returned, though each call after the first drops a
+//! condition of it, and `...f(xs.first)`, first called with a function that asserts the amount, as
+//! asserting it in every call, though the calls inside are given one that doesn't
+//! (`go(xs.rest, v, note)`); two function parameters that the recursive call swaps, and a function
+//! that a helper builds for its own next call (`pass(n - 1, below, fn() => rest_of(below))`), are
+//! read the same way; an asserted amount that's the right operand of `&&` or `||` counts as
+//! asserted on every path, though it's only the value where the left operand doesn't decide:
+//! `AssertMyAmount { amount: unchecked_cast::<Int>(ok && unchecked_cast::<Bool>(claim)) }` asserts
+//! `()` when `ok` is false, and still ties `claim`, since the value of such an expression is one
+//! path that holds what both operands do, not a path for each outcome as in the output walk (the
+//! same thing written as `if ok { claim } else { 0 }` asserts nothing; it takes two unchecked
+//! casts to write it with `&&`, and the malleable findings still report `claim` there, which such
+//! an assertion doesn't pin for them); whether
 //! the coin itself is one that the puzzle made (its lineage), and whether the state in a computed
 //! puzzle hash matches the new amount, aren't checked.
 //!
@@ -527,6 +544,18 @@
 //!   result unconditionally (a map loop's spread): a fold's accumulator reaches the output
 //!   only on the paths that reference it, so a fold's base-case bindings cover nothing
 //!   (conservative — a fold that keeps its accumulator on every path is reported).
+//! - What a function builds for a call of itself is that call's to output or to drop, so a read
+//!   of a fold's result so far in such a value is of nothing that's known to be kept
+//!   (`Walker::in_built_args`, which the assertions of a recreated coin's amount need). What a
+//!   fold's body binds depends on that read too: a fold that hands its result so far to a helper
+//!   which gathers it in an accumulator of its own, such as `...onto(notes, so_far)` with
+//!   `onto(cs.rest, [cs.first, ...so_far])` as the helper's call of itself, isn't known to keep
+//!   what the iterations before built, so a signature in its body binds nothing there. Each
+//!   payment that the body signs is reported as unsigned, and so are the signed message and the
+//!   loop's own recursive call, next to the helper's recursive call, which is reported either
+//!   way (false positives, on a program that already has a warning). With a helper that passes
+//!   the result on as it is (`[cs.first, ...onto(cs.rest, so_far)]`) only the helper's own call
+//!   is reported, and a signature over the whole list, outside of the fold, covers all of it.
 //! - In-program checks aren't recognized as binding: `assert tree_hash(x) == CURRIED_HASH`
 //!   does bind `x`, but the analysis doesn't see it, so such values are reported (false
 //!   positives, not false negatives).
@@ -5463,7 +5492,9 @@ struct Walker<'a> {
     /// Whether the walk is inside of what a recursive call of a function is given that's cut,
     /// where that's a value that the body builds, not the parameter itself passed on as it is:
     /// the next run of the body has another value in the parameter then, and outputs or drops
-    /// what this one put there (see `read_loop`).
+    /// what this one put there (see `read_loop`). A fold's own result so far that's read there
+    /// isn't known to be kept either, which also stops what the fold's body signs from binding
+    /// (see the general limits in the module docs).
     in_built_args: bool,
     /// The functions that each call in the other fields of a returned struct can run before it
     /// gets to one that's written out and being walked, for the fields that `read_other_fields`

@@ -76,6 +76,13 @@
 //!
 //! Known limits (see the analysis's module docs for the full list): one value in common is
 //! enough, so an amount that's built from the asserted one and from others isn't judged further;
+//! a recursive function's calls after the first aren't examined, so what only changes in them
+//! isn't seen: an amount that's built from another argument there, or a function parameter that's
+//! given another function than the first call's, one that drops a part of what the call inside
+//! returned or doesn't build the assertion (`...f(go(xs.rest, v, rest_of))`, first called with a
+//! function that returns what it's given); an asserted amount that's the right operand of `&&` or
+//! `||`, which takes unchecked casts to write, counts as asserted even where the left operand
+//! decides;
 //! a new amount that's only compared with the asserted one (`assert new_amount > my_amount`) is
 //! reported, since checks inside of the program aren't seen; the same expression that's written
 //! twice isn't known to be the same value, so a value that an `if` chooses has to be bound once

@@ -37,8 +37,12 @@
 //! inside a standard-library body is reported at the user code that reached it; the same finding
 //! arising once per entrypoint that shares a helper is reported once; a compiler-generated
 //! `for` loop's deeper iterations are covered by induction when the body binds what it uses,
-//! and reported as unexamined when they aren't; and the analysis stops after a step budget and
-//! says so, rather than returning partial results silently.
+//! and reported as unexamined when they aren't; a fold that hands its result so far to a helper
+//! function which gathers it in an accumulator of its own (`onto(cs.rest, [cs.first,
+//! ...so_far])`) isn't known to keep what the iterations before built, so what its body signs is
+//! reported as unsigned, next to the helper's recursive call (a helper that passes the result on
+//! as it is, or a signature over the whole list outside of the fold, isn't); and the analysis
+//! stops after a step budget and says so, rather than returning partial results silently.
 
 use std::collections::HashSet;
 
