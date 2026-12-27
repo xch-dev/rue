@@ -634,6 +634,19 @@ async fn test_closed_projects_are_forgotten() {
     }
     assert_eq!(answered, ["p0", "p1", "p3", "p4", "p5"]);
 
+    let response = client
+        .request("workspace/symbol", Some(json!({ "query": "p" })))
+        .await;
+    let symbols = response
+        .result()
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|symbol| symbol["name"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(symbols, ["p0", "p1", "p3", "p4", "p5"]);
+
     // Closing a file compiles its project again, so it's now the last of the closed ones
     client.close(&uris[1]).await;
     client.sync().await;
@@ -746,6 +759,14 @@ async fn test_open_file_compiled_only_by_an_outer_project() {
     assert_ne!(hover, Value::Null);
 
     fill_closed_projects(&mut client, &project).await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+
+    // Reopening the file must also bring back the compile if it was forgotten while closed.
+    client.close(&scratch).await;
+    fill_closed_projects(&mut client, &project).await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+    client.open(&scratch, OTHER).await;
+    client.sync().await;
     assert_eq!(client.hover(&scratch, 0, 4).await, hover);
 }
 

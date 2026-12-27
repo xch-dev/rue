@@ -175,7 +175,7 @@ impl State {
         // A file that a project stops including keeps the diagnostics and cache of whichever
         // project was compiled last, so the other projects that include it are compiled too, and
         // recorded last, to replace them
-        let dropped = compiled
+        let mut dropped = compiled
             .iter()
             .filter(|compiled| !compiled.cancelled)
             .flat_map(|compiled| {
@@ -187,6 +187,20 @@ impl State {
             })
             .cloned()
             .collect::<HashSet<_>>();
+
+        // A file that was reopened can have lost its compile while closed. If the nearest
+        // project doesn't include it, restore the compile of a project that reported it.
+        for path in edited {
+            if let Ok(kind) = normalize_path(path)
+                && self.shared.paths.is_open(&kind)
+                && !self.files.contains_key(&kind)
+                && !compiled
+                    .iter()
+                    .any(|project| project.diagnostics.contains_key(&kind))
+            {
+                dropped.insert(kind);
+            }
+        }
 
         let others = self
             .published
