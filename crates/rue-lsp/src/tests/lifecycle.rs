@@ -741,13 +741,10 @@ async fn fill_closed_projects(client: &mut Client, project: &TempProject, count:
     client.sync().await;
 }
 
-#[tokio::test]
-async fn test_open_file_compiled_only_by_an_outer_project() {
-    // The nearest manifest excludes scratch.rue, but the outer project answers queries for it.
-    let project = TempProject::with_manifest(
-        Some(&format!(
-            "{MANIFEST}\n[lints]\nunused_function = \"allow\"\n"
-        )),
+// The nearest manifest excludes scratch.rue, but the outer project compiles it.
+fn nested_project(root: Option<&str>) -> TempProject {
+    TempProject::with_manifest(
+        root,
         &[
             ("main.rue", SOURCE),
             ("outer/Rue.toml", MANIFEST),
@@ -759,7 +756,56 @@ async fn test_open_file_compiled_only_by_an_outer_project() {
             ("outer/inner/src/main.rue", SOURCE),
             ("outer/inner/scratch.rue", OTHER),
         ],
-    );
+    )
+}
+
+#[tokio::test]
+async fn test_recreated_file_compiled_only_by_an_outer_project() {
+    // Try both a single provider and two with different lint settings.
+    let root =
+        format!("{MANIFEST}\n[lints]\nunnecessary_plus = \"allow\"\nunused_function = \"allow\"\n");
+    for manifest in [None, Some(root.as_str())] {
+        let project = nested_project(manifest);
+        let path = "outer/inner/scratch.rue";
+        let scratch = project.uri(path);
+        let mut client = Client::initialized().await;
+        if manifest.is_some() {
+            client.open(&project.uri("main.rue"), SOURCE).await;
+            client.sync().await;
+        }
+        client.open(&project.uri("outer/main.rue"), SOURCE).await;
+        client.sync().await;
+        client.open(&scratch, OTHER).await;
+        client.sync().await;
+        let hover = client.hover(&scratch, 0, 4).await;
+        assert_ne!(hover, Value::Null);
+        client.close(&scratch).await;
+        client.sync().await;
+
+        project.remove(path);
+        client.watched(&[(&scratch, DELETED)]).await;
+        let deleted = project.published(&client.sync().await);
+        assert!(deleted.contains(&format!("{path}: []")), "{deleted:?}");
+        assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+        // The last publisher still wins for files the projects share.
+        assert!(
+            deleted.contains(&"outer/main.rue: [2]".to_string()),
+            "{deleted:?}"
+        );
+
+        project.write(path, OTHER);
+        client.watched(&[(&scratch, CREATED)]).await;
+        let created = project.published(&client.sync().await);
+        assert!(created.contains(&format!("{path}: [2, 1]")), "{created:?}");
+        assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+    }
+}
+
+#[tokio::test]
+async fn test_open_file_compiled_only_by_an_outer_project() {
+    let project = nested_project(Some(&format!(
+        "{MANIFEST}\n[lints]\nunused_function = \"allow\"\n"
+    )));
     let scratch = project.uri("outer/inner/scratch.rue");
     let outer = project.uri("outer/main.rue");
 
@@ -815,6 +861,18 @@ async fn test_open_file_compiled_only_by_an_outer_project() {
         "{published:?}"
     );
     assert_eq!(client.hover(&scratch, 0, 4).await, fresh);
+
+    // Both projects reported the file. Even with both compiles forgotten, its diagnostics
+    // must be cleared when it's deleted.
+    fill_closed_projects(&mut client, &project, CLOSED_PROJECTS).await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+    project.remove("outer/inner/scratch.rue");
+    client.watched(&[(&scratch, DELETED)]).await;
+    let deleted = project.published(&client.sync().await);
+    assert!(
+        deleted.contains(&"outer/inner/scratch.rue: []".to_string()),
+        "{deleted:?}"
+    );
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 //! Finding the projects that files belong to, compiling them, and keeping track of what each one
 //! reported, so that diagnostics and queries never come from a compile that's out of date.
 
+use std::cell::LazyCell;
 use std::collections::{HashMap, HashSet};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -126,12 +127,23 @@ impl State {
 
         let mut lookups = edited.to_vec();
         let mut removed = Vec::new();
+        let mut entrypoints = Vec::new();
 
         // A project may not exist anymore, or may have become part of another one (for example,
         // if a manifest was deleted, or created in a parent directory). Its files are cleared, and
         // those open in the editor are compiled with whichever project they're part of now.
         for (key, tracked) in &self.published {
-            if FoundProject::find(&tracked.path).is_some_and(|project| &project.key == key) {
+            if let Some(found) = FoundProject::find(&tracked.path)
+                && &found.key == key
+            {
+                if !changed.is_empty()
+                    && let Ok(project) = found.project
+                {
+                    // Resolve each entrypoint at most once per batch, and only if a file
+                    // without a previous publisher needs it.
+                    let entrypoint = LazyCell::new(move || project.entrypoint.canonicalize().ok());
+                    entrypoints.push((key, entrypoint));
+                }
                 continue;
             }
 
@@ -172,58 +184,84 @@ impl State {
             )
             .collect::<Vec<_>>();
 
-        // A file that a project stops including keeps the diagnostics and cache of whichever
-        // project was compiled last, so the other projects that include it are compiled too, and
-        // recorded last, to replace them
-        let dropped = compiled
-            .iter()
-            .filter(|compiled| !compiled.cancelled)
-            .flat_map(|compiled| {
-                self.published
-                    .get(&compiled.key)
-                    .into_iter()
-                    .flat_map(|tracked| &tracked.files)
-                    .filter(|kind| !compiled.diagnostics.contains_key(*kind))
-            })
-            .cloned()
-            .collect::<HashSet<_>>();
-
-        // A nested project may exclude a changed file. If so, refresh the last project that
-        // reported it, including when an edit is discarded on close or its compile was evicted.
+        // A nested project may exclude a changed file. Refresh the last project that reported
+        // it, even after eviction. A recreated file has no previous publisher, so look for it
+        // under the entrypoints of tracked projects, in the same order.
         let mut providers = HashSet::new();
-        for path in edited.iter().chain(changed) {
-            if let Some(path) = paths::canonical(path) {
-                let kind = SourceKind::File(path.to_string_lossy().into_owned());
-                if !compiled
-                    .iter()
-                    .any(|project| project.diagnostics.contains_key(&kind))
-                    && let Some((key, _)) = self
-                        .published
-                        .iter()
-                        .rev()
-                        .find(|(_, tracked)| tracked.files.contains(&kind))
-                {
-                    providers.insert(key);
-                }
+        let edits = edited.iter().map(|path| (path, false));
+        let watched = changed.iter().map(|path| (path, true));
+        for (path, on_disk) in edits.chain(watched) {
+            let Some(path) = paths::canonical(path) else {
+                continue;
+            };
+            let kind = SourceKind::File(path.to_string_lossy().into_owned());
+            if compiled
+                .iter()
+                .any(|project| project.diagnostics.contains_key(&kind))
+            {
+                continue;
+            }
+
+            if let Some((key, _)) = self
+                .published
+                .iter()
+                .rev()
+                .find(|(_, tracked)| tracked.files.contains(&kind))
+            {
+                providers.insert(key);
+            } else if on_disk
+                && path.extension().is_some_and(|ext| ext == "rue")
+                && path.is_file()
+                && let Some((key, _)) = entrypoints.iter().rev().find(|(key, entrypoint)| {
+                    !projects.contains_key(*key)
+                        && entrypoint
+                            .as_ref()
+                            .is_some_and(|root| path.starts_with(root))
+                })
+            {
+                providers.insert(*key);
             }
         }
 
-        let others = self
-            .published
-            .iter()
-            .filter(|(key, tracked)| {
-                !compiled.iter().any(|compiled| &compiled.key == *key)
+        // If a project drops a file, refresh the others that reported it. Those compiles
+        // can drop files too, including a deleted file found through a provider above.
+        let initial = compiled.len();
+        let mut start = 0;
+        loop {
+            let dropped = compiled[start..]
+                .iter()
+                .filter(|compiled| !compiled.cancelled)
+                .flat_map(|compiled| {
+                    self.published
+                        .get(&compiled.key)
+                        .into_iter()
+                        .flat_map(|tracked| &tracked.files)
+                        .filter(|kind| !compiled.diagnostics.contains_key(*kind))
+                })
+                .collect::<HashSet<_>>();
+
+            if providers.is_empty() && dropped.is_empty() {
+                break;
+            }
+
+            start = compiled.len();
+            for (key, tracked) in &self.published {
+                if !projects.contains_key(key)
                     && (providers.contains(key)
                         || tracked.files.iter().any(|kind| dropped.contains(kind)))
-            })
-            .filter_map(|(_, tracked)| FoundProject::find(&tracked.path))
-            .collect::<Vec<_>>();
+                    && let Some(project) = FoundProject::find(&tracked.path)
+                    && &project.key == key
+                {
+                    compiled.push(self.compile(&project, &snapshot, cancellable));
+                    projects.insert(key.clone(), project);
+                }
+            }
+            providers.clear();
+        }
 
-        compiled.extend(
-            others
-                .iter()
-                .map(|project| self.compile(project, &snapshot, cancellable)),
-        );
+        // Record the additional projects in publication order, regardless of which one
+        // dropped a file first, so the same project still answers for their shared files.
+        compiled[initial..].sort_by_key(|project| self.published.get_index_of(&project.key));
 
         // Everything is compiled before any state is updated, so that a panic leaves the results
         // of the last compile in place
@@ -247,7 +285,7 @@ impl State {
         }
 
         self.forget_closed_projects();
-        self.forget_compilers(projects.values().chain(&others));
+        self.forget_compilers(projects.values());
 
         diagnostics
     }
