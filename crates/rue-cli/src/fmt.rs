@@ -5,7 +5,7 @@ use std::{
     process,
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Error, Result, bail};
 use clap::Parser;
 use colored::Colorize;
 use glob::glob;
@@ -22,20 +22,45 @@ pub struct FmtArgs {
 }
 
 pub fn format(args: &FmtArgs) -> Result<()> {
+    if !format_files(args, format_source)? {
+        process::exit(1);
+    }
+
+    Ok(())
+}
+
+/// Formats or checks the files with the given function, and returns whether it succeeded for all of
+/// them.
+fn format_files(
+    args: &FmtArgs,
+    format_source: impl Fn(&str, &FormatOptions) -> Result<String, FormatError>,
+) -> Result<bool> {
     let current_dir = env::current_dir()?.canonicalize()?;
     let targets = resolve_targets(&args.paths, &current_dir)?;
     let mut pending = Vec::new();
 
+    // A file that can't be read, formatted or written shouldn't prevent formatting the rest of the
+    // files, but it's still a failure
+    let mut failed = false;
+    let mut fail = |error: Error| {
+        eprintln!("Error: {error:?}");
+        failed = true;
+    };
+
     for path in targets {
-        let source = fs::read_to_string(&path)
-            .with_context(|| format!("Failed to read {}", path.display()))?;
+        let source = match fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) => {
+                fail(Error::new(error).context(format!("Failed to read {}", path.display())));
+                continue;
+            }
+        };
         let options = find_project(&path, false)
             .with_context(|| format!("Failed to resolve project for {}", path.display()))?
             .map_or_else(FormatOptions::default, |project| project.format_options);
         let formatted = match format_source(&source, &options) {
             Ok(formatted) => formatted,
-            // Files with syntax errors can't be formatted, but that shouldn't prevent formatting
-            // the rest of the files
+            // Files with syntax errors can't be formatted either, but the compiler reports those
             Err(FormatError::Parse { .. }) => {
                 eprintln!(
                     "{}",
@@ -49,7 +74,8 @@ pub fn format(args: &FmtArgs) -> Result<()> {
                 continue;
             }
             Err(error) => {
-                return Err(error).with_context(|| format!("Failed to format {}", path.display()));
+                fail(Error::new(error).context(format!("Failed to format {}", path.display())));
+                continue;
             }
         };
         if formatted != source {
@@ -66,15 +92,14 @@ pub fn format(args: &FmtArgs) -> Result<()> {
                     .bold()
             );
         }
-        if !pending.is_empty() {
-            process::exit(1);
-        }
-        return Ok(());
+        return Ok(!failed && pending.is_empty());
     }
 
     for (path, formatted) in pending {
-        fs::write(&path, formatted)
-            .with_context(|| format!("Failed to write {}", path.display()))?;
+        if let Err(error) = fs::write(&path, formatted) {
+            fail(Error::new(error).context(format!("Failed to write {}", path.display())));
+            continue;
+        }
         println!(
             "{}",
             format!("Formatted {}", display_path(&path, &current_dir))
@@ -83,7 +108,7 @@ pub fn format(args: &FmtArgs) -> Result<()> {
         );
     }
 
-    Ok(())
+    Ok(!failed)
 }
 
 fn resolve_targets(inputs: &[String], current_dir: &Path) -> Result<Vec<PathBuf>> {
@@ -170,4 +195,49 @@ fn display_path(path: &Path, current_dir: &Path) -> String {
         .unwrap_or(path)
         .display()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_the_other_files_after_one_that_the_formatter_refuses() {
+        const FORMATTED: &str = "fn main() -> Int {\n    1\n}\n";
+        const UNFORMATTED: &str = "fn main()->Int{1}";
+        const REFUSED: &str = "fn refused() {}";
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name| dir.path().join(name);
+
+        // The files are formatted in order, so there's one on either side of the one that fails
+        fs::write(path("a.rue"), UNFORMATTED).unwrap();
+        fs::write(path("b.rue"), REFUSED).unwrap();
+        fs::write(path("c.rue"), UNFORMATTED).unwrap();
+
+        let format = |check| {
+            let args = FmtArgs {
+                paths: vec![dir.path().to_string_lossy().into_owned()],
+                check,
+            };
+            format_files(&args, |source, options| {
+                if source == REFUSED {
+                    Err(FormatError::Internal("refused".to_string()))
+                } else {
+                    format_source(source, options)
+                }
+            })
+            .unwrap()
+        };
+
+        assert!(!format(false));
+        assert_eq!(fs::read_to_string(path("a.rue")).unwrap(), FORMATTED);
+        assert_eq!(fs::read_to_string(path("b.rue")).unwrap(), REFUSED);
+        assert_eq!(fs::read_to_string(path("c.rue")).unwrap(), FORMATTED);
+
+        // The other files are formatted now, but the one that was refused still fails the check
+        assert!(!format(true));
+        fs::remove_file(path("b.rue")).unwrap();
+        assert!(format(true));
+    }
 }
