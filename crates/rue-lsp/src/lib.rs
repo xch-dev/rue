@@ -16,8 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
 use std::fmt::{self, Write};
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -306,25 +308,17 @@ impl LanguageServer for Backend {
         }
     }
 
+    /// The editor's text is kept, since it may have been edited again after it was written.
     async fn did_save(&self, params: DidSaveTextDocumentParams) {
-        drop(self.change(&params.text_document.uri, None));
+        self.reload(&params.text_document.uri);
     }
 
     /// The file's unsaved changes are discarded, so the project is compiled with what's on disk,
     /// unless the file is still open through another URI (for example, through a symlink and
     /// through its target).
     async fn did_close(&self, params: DidCloseTextDocumentParams) {
-        let uri = &params.text_document.uri;
-        self.shared.paths.close(uri);
-
-        if let Some((path, kind)) = document(uri)
-            && self.shared.paths.is_open(&kind)
-        {
-            drop(self.worker.compile(Vec::new(), vec![path]));
-            return;
-        }
-
-        drop(self.change(uri, None));
+        self.shared.paths.close(&params.text_document.uri);
+        self.reload(&params.text_document.uri);
     }
 
     /// Recompiles the projects that files changed on disk belong to, outside of the editor (for
@@ -517,7 +511,7 @@ impl LanguageServer for Backend {
         Ok(self
             .catch_panic(Task::CodeAction, || {
                 self.shared.inject_panic(Task::CodeAction);
-                code_actions(&params)
+                code_actions(&self.shared, &params)
             })
             .await
             .flatten())
@@ -616,6 +610,20 @@ impl Backend {
     fn change(&self, uri: &Uri, text: Option<String>) -> Option<oneshot::Receiver<Diagnostics>> {
         let path = self.set_text(uri, text)?;
         Some(self.worker.compile(Vec::new(), vec![path]))
+    }
+
+    /// Compiles a document's project again, with the editor's text if it's open, or otherwise with
+    /// what's on disk.
+    fn reload(&self, uri: &Uri) {
+        let Some((path, kind)) = document(uri) else {
+            return;
+        };
+
+        if !self.shared.paths.is_open(&kind) {
+            self.shared.set_text(kind, None);
+        }
+
+        drop(self.worker.compile(Vec::new(), vec![path]));
     }
 
     #[cfg(test)]
@@ -1078,6 +1086,9 @@ struct SuggestionData {
     title: String,
     preferred: bool,
     edit: WorkspaceEdit,
+    /// The hash of the text that was compiled for each file that's edited, which is the only one
+    /// that the edit is right for.
+    texts: HashMap<Uri, String>,
 }
 
 fn location(srcloc: &SrcLoc, paths: &Paths) -> Option<Location> {
@@ -1090,12 +1101,20 @@ fn location(srcloc: &SrcLoc, paths: &Paths) -> Option<Location> {
 fn suggestion_data(
     suggestion: &rue_diagnostic::Suggestion,
     paths: &Paths,
+    hashes: &mut HashMap<SourceKind, String>,
 ) -> Option<SuggestionData> {
     let mut changes = HashMap::<Uri, Vec<TextEdit>>::new();
+    let mut texts = HashMap::new();
 
     for edit in &suggestion.edits {
         let location = location(&edit.srcloc, paths)?;
 
+        let source = &edit.srcloc.source;
+        let hash = hashes
+            .entry(source.kind.clone())
+            .or_insert_with(|| text_hash(&source.text));
+
+        texts.insert(location.uri.clone(), hash.clone());
         changes
             .entry(location.uri)
             .or_default()
@@ -1106,12 +1125,24 @@ fn suggestion_data(
         title: suggestion.message.clone(),
         preferred: suggestion.applicability == Applicability::MachineApplicable,
         edit: WorkspaceEdit::new(changes),
+        texts,
     })
 }
 
-/// The quick fixes for the suggestions of the diagnostics the editor sent.
-fn code_actions(params: &CodeActionParams) -> Option<CodeActionResponse> {
+/// Identifies a file's text, for as long as the server runs. It's a string since editors may read
+/// it as a floating point number otherwise.
+fn text_hash(text: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// The quick fixes for the suggestions of the diagnostics the editor sent. The editor may still
+/// have the diagnostics of an earlier compile, so a suggestion is left out if a file it edits has
+/// changed since, as its edits would be made in the wrong places.
+fn code_actions(shared: &Shared, params: &CodeActionParams) -> Option<CodeActionResponse> {
     let mut actions = Vec::new();
+    let mut hashes = HashMap::new();
 
     for diagnostic in &params.context.diagnostics {
         let Some(data) = &diagnostic.data else {
@@ -1123,6 +1154,22 @@ fn code_actions(params: &CodeActionParams) -> Option<CodeActionResponse> {
         };
 
         for suggestion in suggestions {
+            let unchanged = suggestion.texts.iter().all(|(uri, hash)| {
+                let current = hashes.entry(uri.clone()).or_insert_with(|| {
+                    let (path, kind) = document(uri)?;
+                    let text = shared
+                        .text(&kind)
+                        .or_else(|| fs::read_to_string(path).ok())?;
+                    Some(text_hash(&text))
+                });
+
+                current.as_ref() == Some(hash)
+            });
+
+            if !unchanged {
+                continue;
+            }
+
             actions.push(CodeActionOrCommand::CodeAction(CodeAction {
                 title: suggestion.title,
                 kind: Some(CodeActionKind::QUICKFIX),
@@ -1137,10 +1184,13 @@ fn code_actions(params: &CodeActionParams) -> Option<CodeActionResponse> {
     (!actions.is_empty()).then_some(actions)
 }
 
+/// Converts a diagnostic for the editor. The hashes are those of the files that the diagnostics of
+/// a compile suggest changes to, so that each file is only hashed once.
 fn diagnostic(
     diagnostic: &rue_diagnostic::Diagnostic,
     supports_related: bool,
     paths: &Paths,
+    hashes: &mut HashMap<SourceKind, String>,
 ) -> Diagnostic {
     let srcloc = &diagnostic.srcloc;
 
@@ -1186,7 +1236,7 @@ fn diagnostic(
     let suggestions = diagnostic
         .suggestions
         .iter()
-        .filter_map(|suggestion| suggestion_data(suggestion, paths))
+        .filter_map(|suggestion| suggestion_data(suggestion, paths, hashes))
         .collect::<Vec<_>>();
 
     Diagnostic {

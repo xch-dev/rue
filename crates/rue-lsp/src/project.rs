@@ -1,7 +1,7 @@
 //! Finding the projects that files belong to, compiling them, and keeping track of what each one
 //! reported, so that diagnostics and queries never come from a compile that's out of date.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -294,11 +294,18 @@ impl State {
 
             let related_information = self.shared.related_information.load(Ordering::Relaxed);
 
+            let mut hashes = HashMap::new();
+
             for item in ctx.take_diagnostics() {
                 diagnostics
                     .entry(item.srcloc.source.kind.clone())
                     .or_default()
-                    .push(diagnostic(&item, related_information, &self.shared.paths));
+                    .push(diagnostic(
+                        &item,
+                        related_information,
+                        &self.shared.paths,
+                        &mut hashes,
+                    ));
             }
 
             let files = tree

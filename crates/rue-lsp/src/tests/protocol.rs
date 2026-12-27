@@ -194,6 +194,14 @@ impl Client {
         .await;
     }
 
+    pub(super) async fn save(&mut self, uri: &Uri) {
+        self.notify(
+            "textDocument/didSave",
+            json!({ "textDocument": { "uri": uri } }),
+        )
+        .await;
+    }
+
     pub(super) async fn close(&mut self, uri: &Uri) {
         self.notify(
             "textDocument/didClose",
