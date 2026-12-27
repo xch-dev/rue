@@ -67,12 +67,24 @@ impl Paths {
             return;
         };
 
+        self.open_as(uri, kind);
+    }
+
+    pub fn open_as(&self, uri: &Uri, kind: SourceKind) {
         let mut documents = lock(&self.documents);
         let uris = documents.entry(kind).or_default();
 
         if !uris.contains(uri) {
             uris.push(uri.clone());
         }
+    }
+
+    /// The file the editor's last notification for this URI was about. An atomic save can
+    /// replace a symlink with a regular file while the document stays open.
+    pub fn open_kind(&self, uri: &Uri) -> Option<SourceKind> {
+        lock(&self.documents)
+            .iter()
+            .find_map(|(kind, uris)| uris.contains(uri).then(|| kind.clone()))
     }
 
     /// Forgets the URI of a document the editor closed. The URI is matched as it was opened,

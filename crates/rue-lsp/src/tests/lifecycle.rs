@@ -135,6 +135,27 @@ async fn test_uncompilable_project_is_cleared() {
     assert_ne!(client.hover(&main, 0, 4).await, Value::Null);
 }
 
+/// The manifest is read from disk, so it applies once it's saved, even if the editor doesn't
+/// report changes to files on disk.
+#[tokio::test]
+async fn test_saving_manifest_applies_it() {
+    let project = TempProject::new(&[("main.rue", SOURCE)]);
+    let main = project.uri("main.rue");
+    let manifest = project.uri("Rue.toml");
+
+    let mut client = Client::initialized().await;
+    client.open(&main, SOURCE).await;
+    client.open(&manifest, MANIFEST).await;
+    client.sync().await;
+
+    project.write("Rue.toml", "[compiler\n");
+    client.save(&manifest).await;
+    assert_eq!(
+        project.published(&client.sync().await),
+        ["Rue.toml: [1]", "main.rue: []"]
+    );
+}
+
 #[tokio::test]
 async fn test_invalid_manifest_clears_project() {
     let project = TempProject::new(&[("main.rue", SOURCE), ("other.rue", OTHER)]);

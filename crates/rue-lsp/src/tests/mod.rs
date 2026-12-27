@@ -778,17 +778,20 @@ impl TestProject {
         diagnostics: Vec<Diagnostic>,
         files: &[(&str, &str)],
     ) -> String {
-        let actions = code_actions(&CodeActionParams {
-            text_document: TextDocumentIdentifier::new(self.uri(files[0].0)),
-            range: Range::default(),
-            context: CodeActionContext {
-                diagnostics,
-                only: None,
-                trigger_kind: None,
+        let actions = code_actions(
+            &self.backend().shared,
+            &CodeActionParams {
+                text_document: TextDocumentIdentifier::new(self.uri(files[0].0)),
+                range: Range::default(),
+                context: CodeActionContext {
+                    diagnostics,
+                    only: None,
+                    trigger_kind: None,
+                },
+                work_done_progress_params: WorkDoneProgressParams::default(),
+                partial_result_params: PartialResultParams::default(),
             },
-            work_done_progress_params: WorkDoneProgressParams::default(),
-            partial_result_params: PartialResultParams::default(),
-        })
+        )
         .unwrap_or_default();
 
         let mut output = String::new();

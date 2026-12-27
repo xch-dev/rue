@@ -120,7 +120,7 @@ impl Client {
             .unwrap()
     }
 
-    fn backend(&self) -> &Backend {
+    pub(super) fn backend(&self) -> &Backend {
         self.service.inner()
     }
 
@@ -193,6 +193,14 @@ impl Client {
                     "text": text,
                 }
             }),
+        )
+        .await;
+    }
+
+    pub(super) async fn save(&mut self, uri: &Uri) {
+        self.notify(
+            "textDocument/didSave",
+            json!({ "textDocument": { "uri": uri } }),
         )
         .await;
     }
