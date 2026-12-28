@@ -382,12 +382,12 @@ impl State {
         self.shared.wait_at_gate();
 
         let mut links = Vec::new();
-        let tree = FileTree::load_path_with_directories(
+        let tree = FileTree::load_path_with_directory_links(
             &mut ctx,
             &project.entrypoint,
             &mut sources,
             |path| {
-                if path != project.entrypoint && path.is_symlink() {
+                if path != project.entrypoint {
                     links.push(path.to_path_buf());
                 }
             },

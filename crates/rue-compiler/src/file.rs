@@ -200,12 +200,12 @@ impl FileTree {
         path: &Path,
         cache: &mut HashMap<SourceKind, String>,
     ) -> Result<Self, Error> {
-        Self::load_path_with_directories(ctx, path, cache, |_| {})
+        Self::load_path_with_directory_links(ctx, path, cache, |_| {})
     }
 
-    /// Like [`Self::load_path`], calling `visit` for each directory before reading it, including
-    /// empty ones. The path is the one traversed, before resolving symlinks.
-    pub fn load_path_with_directories(
+    /// Like [`Self::load_path`], calling `visit` for each directory symlink. Also reports a
+    /// dangling link before returning the error, so a watcher can detect its target reappearing.
+    pub fn load_path_with_directory_links(
         ctx: &mut Compiler,
         path: &Path,
         cache: &mut HashMap<SourceKind, String>,
@@ -230,7 +230,18 @@ impl FileTree {
             .to_string_lossy()
             .to_string();
 
-        if fs::metadata(path)?.is_file() {
+        let metadata = fs::symlink_metadata(path)?;
+        let metadata = if metadata.is_symlink() {
+            let target = fs::metadata(path);
+            if !target.as_ref().is_ok_and(fs::Metadata::is_file) {
+                visit(path);
+            }
+            target?
+        } else {
+            metadata
+        };
+
+        if metadata.is_file() {
             if !file_name.ends_with(".rue") {
                 return Ok(None);
             }
@@ -261,8 +272,6 @@ impl FileTree {
             }));
 
             let mut children = Vec::new();
-
-            visit(path);
 
             // The order that a directory's entries are listed in depends on the file system, so
             // they're sorted to compile them (and report their diagnostics) in the same order

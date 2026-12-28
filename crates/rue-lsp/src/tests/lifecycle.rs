@@ -1144,6 +1144,30 @@ async fn test_recreated_file_in_symlinked_inner_project() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn test_recreated_directory_symlink_target() {
+    let (project, mut client) = symlinked_inner_project().await;
+    let scratch = project.uri("shared/scratch.rue");
+    let hover = client.hover(&scratch, 0, 4).await;
+    assert_ne!(hover, Value::Null);
+
+    // The link is still present, but the compiler can't follow it during the deletion.
+    project.remove("shared");
+    client.watched(&[(&scratch, DELETED)]).await;
+    client.sync().await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+
+    project.write("shared/scratch.rue", OTHER);
+    client.watched(&[(&scratch, CREATED)]).await;
+    let created = project.published(&client.sync().await);
+    assert!(
+        created.contains(&"shared/scratch.rue: [2, 1]".to_string()),
+        "{created:?}"
+    );
+    assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn test_watched_targets_follow_directory_symlink_changes() {
     let (project, mut client) = symlinked_inner_project().await;
 
