@@ -2749,6 +2749,431 @@ export fn const_assertion_remark(#[curried] owner: PublicKey, payment: Payment) 
     ]
 }
 
+struct ConstPlan {
+    own: Condition,
+    spare: Condition,
+}
+
+struct ConstCallee {
+    f: fn() -> List<Condition>,
+}
+
+// Not reported: a field that's read from a const struct is what's written for it there, like a
+// field of a struct that's written without `const`, so the signature in the other field isn't
+// output
+export fn const_field_unread(nonce: Int) -> List<Condition> {
+    let plan = const { ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+    } };
+    [plan.own]
+}
+
+// Reported: the field with the signature is the one that's read
+export fn const_field_read(nonce: Int) -> List<Condition> {
+    let plan = const { ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+    } };
+    [plan.spare]
+}
+
+// Not reported: an assertion that's read from a const struct counts
+export fn const_field_assertion(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    let plan = const { ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: Remark { rest: nil },
+    } };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, plan.own, pay(payment)]
+}
+
+// Reported: the assertion is in the field that isn't read
+export fn const_field_assertion_unread(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+) -> List<Condition> {
+    let plan = const { ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: Remark { rest: nil },
+    } };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, plan.spare, pay(payment)]
+}
+
+// Not reported: a part of a const tuple
+export fn const_tuple_assertion(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    let both: (Condition, Condition) = const { (
+        Remark { rest: nil },
+        AssertMyAmount { amount: 1 },
+    ) };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, both.rest, pay(payment)]
+}
+
+fn const_plan() -> ConstPlan {
+    ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+    }
+}
+
+// Not reported: a field of what a call in a const expression returns
+export fn const_call_field(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        const { const_plan() }.own,
+        pay(payment),
+    ]
+}
+
+fn const_plan_returned() -> ConstPlan {
+    const { ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+    } }
+}
+
+// Not reported: a field of a const struct that a helper returns
+export fn const_returned_field(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        const_plan_returned().own,
+        pay(payment),
+    ]
+}
+
+fn const_own_of(plan: ConstPlan) -> Condition {
+    plan.own
+}
+
+// Not reported: and of one that a helper is given
+export fn const_given_field(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        const_own_of(const { ConstPlan {
+            own: AssertMyAmount { amount: 1 },
+            spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+        } }),
+        pay(payment),
+    ]
+}
+
+const CONST_FLAG: Bool = true;
+
+// Reported (a limit): a const expression that picks is walked as the `if` that it's written as, so
+// the field isn't resolved, and the signature in the other field may be output
+export fn const_field_picked(nonce: Int) -> List<Condition> {
+    let plan = const {
+        if CONST_FLAG {
+            ConstPlan {
+                own: AssertMyAmount { amount: 1 },
+                spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+            }
+        } else {
+            ConstPlan { own: AssertMyAmount { amount: 2 }, spare: Remark { rest: nil } }
+        }
+    };
+    [plan.own]
+}
+
+extern fn const_extern() -> List<Condition> from "./unsigned_fee_remark.hex";
+
+fn const_notes() -> List<Condition> {
+    [Remark { rest: nil }]
+}
+
+fn const_with_own(conditions: List<Condition>) -> List<Condition> {
+    [AssertMyAmount { amount: 1 }, ...conditions]
+}
+
+// Not reported, by `passthrough_conditions` either: the call is made when the puzzle is compiled,
+// and what it returned is in the program as data. Nothing chooses it when the coin is spent.
+#[warn(passthrough_conditions)]
+export fn const_extern_call(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [CreateCoin { puzzle_hash: dest, amount: 1 }, ...const { const_extern() }]
+}
+
+// Not reported here: `passthrough_conditions` reports the same call where it's made as the coin
+// is spent
+#[warn(passthrough_conditions)]
+export fn const_extern_spent(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [CreateCoin { puzzle_hash: dest, amount: 1 }, ...const_extern()]
+}
+
+// Not reported, by `passthrough_conditions` either: next to an assertion that's written in the
+// const expression, which counts
+#[warn(passthrough_conditions)]
+export fn const_extern_assertion(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...const { const_with_own(const_extern()) },
+    ]
+}
+
+// Not reported, by `passthrough_conditions` either: a callee that's computed in the const
+// expression
+#[warn(passthrough_conditions)]
+export fn const_computed_callee(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [CreateCoin { puzzle_hash: dest, amount: 1 }, ...const { ConstCallee { f: const_notes }.f() }]
+}
+
+fn const_cosign(key: PublicKey) -> Condition {
+    AggSigMe { public_key: key, message: "x" }
+}
+
+// Reported: the helper is called with a constant in the const expression, which is data in a
+// `Remark`, and after it with a key from the solution, which isn't walked as a constant. A
+// cosigner that the solution picks says nothing.
+export fn const_then_spent(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    key: PublicKey,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        Remark { rest: const { const_cosign(CONST_CO) } },
+        const_cosign(key),
+    ]
+}
+
+fn const_sum_0(x: Int) -> Int {
+    x + 1
+}
+
+fn const_sum_1(x: Int) -> Int {
+    const_sum_0(x) + const_sum_0(x + 1)
+}
+
+fn const_sum_2(x: Int) -> Int {
+    const_sum_1(x) + const_sum_1(x + 1)
+}
+
+fn const_sum_3(x: Int) -> Int {
+    const_sum_2(x) + const_sum_2(x + 1)
+}
+
+fn const_sum_4(x: Int) -> Int {
+    const_sum_3(x) + const_sum_3(x + 1)
+}
+
+fn const_sum_5(x: Int) -> Int {
+    const_sum_4(x) + const_sum_4(x + 1)
+}
+
+fn const_sum_6(x: Int) -> Int {
+    const_sum_5(x) + const_sum_5(x + 1)
+}
+
+fn const_sum_7(x: Int) -> Int {
+    const_sum_6(x) + const_sum_6(x + 1)
+}
+
+fn const_sum_8(x: Int) -> Int {
+    const_sum_7(x) + const_sum_7(x + 1)
+}
+
+fn const_sum_9(x: Int) -> Int {
+    const_sum_8(x) + const_sum_8(x + 1)
+}
+
+fn const_sum_10(x: Int) -> Int {
+    const_sum_9(x) + const_sum_9(x + 1)
+}
+
+fn const_sum_11(x: Int) -> Int {
+    const_sum_10(x) + const_sum_10(x + 1)
+}
+
+fn const_sum_12(x: Int) -> Int {
+    const_sum_11(x) + const_sum_11(x + 1)
+}
+
+fn const_sum_13(x: Int) -> Int {
+    const_sum_12(x) + const_sum_12(x + 1)
+}
+
+fn const_sum_14(x: Int) -> Int {
+    const_sum_13(x) + const_sum_13(x + 1)
+}
+
+fn const_sum_15(x: Int) -> Int {
+    const_sum_14(x) + const_sum_14(x + 1)
+}
+
+fn const_sum_16(x: Int) -> Int {
+    const_sum_15(x) + const_sum_15(x + 1)
+}
+
+fn const_pick_0(x: Int) -> Int {
+    x + 1
+}
+
+fn const_pick_1(x: Int) -> Int {
+    if x > 1 {
+        const_pick_0(x)
+    } else {
+        const_pick_0(x + 1)
+    }
+}
+
+fn const_pick_2(x: Int) -> Int {
+    if x > 2 {
+        const_pick_1(x)
+    } else {
+        const_pick_1(x + 1)
+    }
+}
+
+fn const_pick_3(x: Int) -> Int {
+    if x > 3 {
+        const_pick_2(x)
+    } else {
+        const_pick_2(x + 1)
+    }
+}
+
+fn const_pick_4(x: Int) -> Int {
+    if x > 4 {
+        const_pick_3(x)
+    } else {
+        const_pick_3(x + 1)
+    }
+}
+
+fn const_pick_5(x: Int) -> Int {
+    if x > 5 {
+        const_pick_4(x)
+    } else {
+        const_pick_4(x + 1)
+    }
+}
+
+fn const_pick_6(x: Int) -> Int {
+    if x > 6 {
+        const_pick_5(x)
+    } else {
+        const_pick_5(x + 1)
+    }
+}
+
+fn const_pick_7(x: Int) -> Int {
+    if x > 7 {
+        const_pick_6(x)
+    } else {
+        const_pick_6(x + 1)
+    }
+}
+
+fn const_pick_8(x: Int) -> Int {
+    if x > 8 {
+        const_pick_7(x)
+    } else {
+        const_pick_7(x + 1)
+    }
+}
+
+fn const_pick_9(x: Int) -> Int {
+    if x > 9 {
+        const_pick_8(x)
+    } else {
+        const_pick_8(x + 1)
+    }
+}
+
+fn const_pick_10(x: Int) -> Int {
+    if x > 10 {
+        const_pick_9(x)
+    } else {
+        const_pick_9(x + 1)
+    }
+}
+
+fn const_pick_11(x: Int) -> Int {
+    if x > 11 {
+        const_pick_10(x)
+    } else {
+        const_pick_10(x + 1)
+    }
+}
+
+fn const_pick_12(x: Int) -> Int {
+    if x > 12 {
+        const_pick_11(x)
+    } else {
+        const_pick_11(x + 1)
+    }
+}
+
+fn const_pick_13(x: Int) -> Int {
+    if x > 13 {
+        const_pick_12(x)
+    } else {
+        const_pick_12(x + 1)
+    }
+}
+
+fn const_pick_14(x: Int) -> Int {
+    if x > 14 {
+        const_pick_13(x)
+    } else {
+        const_pick_13(x + 1)
+    }
+}
+
+fn const_pick_15(x: Int) -> Int {
+    if x > 15 {
+        const_pick_14(x)
+    } else {
+        const_pick_14(x + 1)
+    }
+}
+
+fn const_pick_16(x: Int) -> Int {
+    if x > 16 {
+        const_pick_15(x)
+    } else {
+        const_pick_15(x + 1)
+    }
+}
+
+// Not reported, and no lint runs out of its step budget: the amount is a constant, which the
+// analysis doesn't work out again from the 65,536 calls that it's written as
+#[warn(malleable_condition, passthrough_conditions)]
+export fn const_large_amount(#[curried] owner: PublicKey, nonce: Int) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash(nonce) },
+        const { CreateCoin { puzzle_hash: sha256("x"), amount: const_sum_16(1) } },
+    ]
+}
+
+// Reported: the signature after it is still judged
+#[warn(malleable_condition, passthrough_conditions)]
+export fn const_large_then_signature(#[curried] owner: PublicKey, nonce: Int) -> List<Condition> {
+    [
+        const { CreateCoin { puzzle_hash: sha256("x"), amount: const_sum_16(1) } },
+        AggSigPuzzle { public_key: owner, message: tree_hash(nonce) },
+    ]
+}
+
+// Not reported, and within the budget: a const expression that writes no condition is walked as
+// its result, so the `if` in each of the calls isn't looked into
+#[warn(malleable_condition, passthrough_conditions)]
+export fn const_large_value(#[curried] owner: PublicKey, nonce: Int) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash(nonce) },
+        CreateCoin { puzzle_hash: sha256("x"), amount: const { const_pick_16(1) } },
+    ]
+}
+
+// Not reported, and within the budget: nor is a call that writes none, inside of one that does
+#[warn(malleable_condition, passthrough_conditions)]
+export fn const_large_call(#[curried] owner: PublicKey, nonce: Int) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash(nonce) },
+        const { CreateCoin { puzzle_hash: sha256("x"), amount: const_pick_16(1) } },
+    ]
+}
+
 // ---- A coin whose amount a struct update takes from another ----
 
 // Not reported: the coin with what's left is an update of another coin, whose amount it keeps
@@ -2992,6 +3417,124 @@ export fn refuse_in_list(
     } else {
         [signature, refuse_always(), pay(payment)]
     }
+}
+
+fn refuse_list() -> List<Condition> {
+    raise "refused";
+}
+
+fn refuse_list_sometimes(kind: Int) -> List<Condition> {
+    assert kind != 2;
+    []
+}
+
+fn refuse_returned(kind: Int) -> List<Condition> {
+    if kind != 1 {
+        return refuse_list();
+    }
+    [AssertMyAmount { amount: 1 }]
+}
+
+// Not reported: a `return` of a helper that always raises fails the spend like a `raise`, so the
+// assertion is output on every path that outputs anything
+export fn refuse_return(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...refuse_returned(kind),
+    ]
+}
+
+fn refuse_returned_sometimes(kind: Int) -> List<Condition> {
+    if kind != 1 {
+        return refuse_list_sometimes(kind);
+    }
+    [AssertMyAmount { amount: 1 }]
+}
+
+// Reported: what's returned only raises some of the time
+export fn refuse_return_sometimes(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...refuse_returned_sometimes(kind),
+    ]
+}
+
+fn refuse_returned_then_value(kind: Int) -> List<Condition> {
+    if kind == 2 {
+        return refuse_list();
+    }
+    if kind == 3 {
+        return [Remark { rest: nil }];
+    }
+    [AssertMyAmount { amount: 1 }]
+}
+
+// Reported: the second `return` has a value
+export fn refuse_return_then_value(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...refuse_returned_then_value(kind),
+    ]
+}
+
+fn refuse_returned_if(kind: Int) -> List<Condition> {
+    if kind != 1 {
+        return if kind == 2 {
+            refuse_list()
+        } else {
+            []
+        };
+    }
+    [AssertMyAmount { amount: 1 }]
+}
+
+// Reported: an `if` is returned, and one of its branches has a value
+export fn refuse_return_if(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...refuse_returned_if(kind),
+    ]
+}
+
+fn refuse_signed(owner: PublicKey, payment: Payment, kind: Int) -> List<Condition> {
+    if kind != 1 {
+        return refuse_list();
+    }
+    [AggSigMe { public_key: owner, message: tree_hash(payment) }]
+}
+
+// Not reported, by `malleable_condition` either: the signature is output on every path that
+// doesn't fail
+#[warn(malleable_condition)]
+export fn refuse_return_signed(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: payment.puzzle_hash, amount: payment.amount },
+        ...refuse_signed(owner, payment, kind),
+    ]
 }
 
 // ---- The step budget ----

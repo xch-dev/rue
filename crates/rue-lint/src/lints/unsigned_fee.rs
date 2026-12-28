@@ -60,7 +60,8 @@
 //! that's computed from the asserted one is taken for what's left however it's computed, also
 //! where it doesn't grow with what the coin holds (`my_amount % 2`); a signature that's built by a cast or as a raw
 //! pair, passed through from the solution or returned by an inner puzzle isn't examined, and
-//! neither is what an inner puzzle signs or asserts; checks inside of the program
+//! neither is what an inner puzzle signs or asserts, or what a const expression gets out of an
+//! `extern fn`; checks inside of the program
 //! (`assert my_amount == expected`) aren't seen; and two branches with different fixed amounts
 //! are reported also where a signed value or a `#[curried]` flag picks the branch, and where
 //! the messages only differ by a tag that isn't a literal in a `tree_hash`.

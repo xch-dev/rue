@@ -586,6 +586,26 @@
 //! inside of a const expression is one like any other: the walk follows what's written there,
 //! not the pairs and atoms that it evaluates to.
 //!
+//! What's written in a const expression isn't code that runs when the coin is spent, though,
+//! so the walk only looks for conditions there, for all six lints (`Walker::in_const`):
+//!
+//! - A const expression that writes no struct initializer, in itself or in anything that it
+//!   calls or names (`Walker::writes_struct`), has no condition to find. It's walked as its
+//!   result, which is data, and so is a call like that inside of a const expression that
+//!   writes one. The calls that compute an atom aren't looked into, however many there are.
+//! - In one that writes a struct initializer, every value is a constant: it holds nothing
+//!   from the solution and nothing that's curried, and it isn't worked out again from what
+//!   it's written as.
+//! - Nothing there is passed through. A call of an `extern fn`, or of a callee that's
+//!   computed, was made when the puzzle was compiled, and what it returned is in the program
+//!   as data that nobody chooses when the coin is spent.
+//! - A field that's read from a const expression (`const { plan }.own`, also through a
+//!   binding, a constant, an argument, or what a helper returns) is what's written for it
+//!   there, as for a struct that's written without `const`. Only that field is output.
+//!
+//! A function that a const expression evaluates to, and that's called when the coin is spent,
+//! isn't a part of this: the call is outside of the const expression.
+//!
 //! Three of the four say what the coin holds by themselves, whatever another path says, and
 //! share one flow (`(amount said)`): the path with a cosigner needs the cosigner, the one with
 //! a signed amount needs a signature over that amount, and the one with a coin for what's left
@@ -627,7 +647,10 @@
 //! puzzle's own conditions, since the other puzzle isn't seen; a signature that's built by a
 //! cast or as a raw pair, passed through from the solution or returned by an inner puzzle isn't
 //! examined, and neither is one that's built inside of a function that the puzzle gives to a
-//! callee from outside of it; a recursive function's calls after the first aren't examined, so
+//! callee from outside of it; a condition that a const expression gets out of a call that the
+//! walk can't follow (an `extern fn`, a callee that's computed there) is data like the rest of
+//! its result, and `passthrough_conditions` doesn't report the call either, as it does the
+//! same call outside of a const expression; a recursive function's calls after the first aren't examined, so
 //! a `#[curried]` parameter of the entrypoint that it's called again with another value for
 //! still counts as fixed; an entrypoint whose return type lists no condition element is
 //! skipped; and two assertions of amounts that are each signed count on two paths, as they do
@@ -658,9 +681,15 @@
 //! with different literal tags in a `tree_hash`, so a tag that's concatenated, a message that's
 //! a helper's parameter, and two different keys are all compared; a signature that's a struct
 //! update of another one (`AggSigPuzzle { ...template, public_key }`) holds its message in
-//! what's spread, where its key could be, so its key isn't trusted; and a branch only counts
+//! what's spread, where its key could be, so its key isn't trusted; a branch only counts
 //! as failing the spend where it ends in a `raise`, or in a call of a function that's named
-//! there and always raises, not where a list has an item that raises or a call is given one.
+//! there and always raises, also as what a `return` returns (`return refuse();`), not where a
+//! list has an item that raises or a call is given one, and no deeper than a helper that calls
+//! a helper; a const expression that picks between two structs with an `if` is walked as the
+//! `if`, both branches, and a field that's read from it isn't resolved, so all of both structs
+//! is taken to be output; and a const expression whose conditions are written in more calls
+//! than the step budget covers is reported as out of budget, like the same code without
+//! `const`, where its result is small.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -886,8 +915,8 @@ use id_arena::Id;
 
 use super::singleton_parity::{SingletonParity, singleton_parities};
 use crate::{
-    BinaryOp, Block, Database, FieldKind, FunctionKind, FunctionSymbol, Hir, HirId, Statement,
-    StructInitializer, Symbol, SymbolId, UnaryOp, control_may_return,
+    BinaryOp, Block, ConstExpr, Database, FieldKind, FunctionKind, FunctionSymbol, Hir, HirId,
+    Statement, StructInitializer, Symbol, SymbolId, UnaryOp, control_may_return,
 };
 
 /// How deep fields are resolved through constructors and bindings, past which a field access
@@ -3106,6 +3135,8 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         cut_fired: HashSet::new(),
         in_cut_args: false,
         in_unseen_args: false,
+        in_const: false,
+        writes_struct: HashMap::new(),
         in_built_args: false,
         reaching: HashMap::new(),
         outputs: HashMap::new(),
@@ -6140,33 +6171,94 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// How many nodes `Walker::writes_struct` looks at for one node.
+const WRITTEN_STEPS: usize = 4096;
+
+/// Whether the compiler evaluated the const expression, so that what it's written as is never run
+/// when the coin is spent. A program with an error has no results. One that the compiler generated
+/// for an index and couldn't evaluate has itself as the result, and is run as it's written.
+fn is_evaluated(expression: &ConstExpr) -> bool {
+    expression
+        .result
+        .is_some_and(|result| result != expression.value)
+}
+
+/// The body of a block that nothing leaves early, which the block has the value of. A block whose
+/// statements can return a value is not the same value as its body: the returned value may
+/// differ. An `if` that only raises (assert-style) doesn't return, so it's looked through.
+fn unleft_body(db: &Database, block: &Block) -> Option<HirId> {
+    let leaves = block
+        .reachable_statements()
+        .iter()
+        .any(|statement| match statement {
+            Statement::Return(..) => true,
+            Statement::If(s) => control_may_return(db, s.then),
+            Statement::Control(s) => s.may_return,
+            _ => false,
+        });
+    if leaves {
+        return None;
+    }
+    block.reachable_body()
+}
+
+/// What a const expression is written as, for a read of a part of it: the value of its block,
+/// through the blocks that nothing leaves early.
+fn const_written(db: &Database, expression: &ConstExpr) -> HirId {
+    let mut hir = expression.value;
+    for _ in 0..EXIT_DEPTH {
+        match db.hir(hir) {
+            Hir::Block(block) => match unleft_body(db, block) {
+                Some(body) => hir = body,
+                None => break,
+            },
+            _ => break,
+        }
+    }
+    hir
+}
+
+/// How many nodes one `always_raises` looks at.
+const RAISE_STEPS: usize = 4096;
+
 /// Whether every path through the node ends in a `raise`, so nothing it builds is output.
-/// Conservative: only clear cases are recognized, and the search is depth-limited.
+/// Conservative: only clear cases are recognized, and the search is limited in depth and in steps.
 fn always_raises(db: &Database, hir: HirId, depth: usize) -> bool {
+    let mut steps = RAISE_STEPS;
+    raises(db, hir, depth, &mut steps)
+}
+
+fn raises(db: &Database, hir: HirId, depth: usize, steps: &mut usize) -> bool {
     if depth == 0 {
         return false;
     }
+    let Some(left) = steps.checked_sub(1) else {
+        return false;
+    };
+    *steps = left;
     // A branch that can return outputs what it returns, so it is not raising — marking it
     // raising would drop its uses and hide real findings.
-    if control_may_return(db, hir) {
+    if returns_value(db, hir, depth, steps) {
         return false;
     }
     match db.hir(hir) {
         Hir::Block(block) => {
             // The statements fall through to the body, so it raises if the body does
             if let Some(body) = block.reachable_body() {
-                return always_raises(db, body, depth - 1);
+                return raises(db, body, depth - 1, steps);
             }
             match block.reachable_statements().last() {
                 Some(Statement::Raise(..)) => true,
+                // What it would return always raises (see `returns_value`)
+                Some(Statement::Return(value, _)) => raises(db, *value, depth - 1, steps),
                 Some(Statement::Control(statement)) => {
-                    statement.fallthroughs == 0 && always_raises(db, statement.hir, depth - 1)
+                    statement.fallthroughs == 0 && raises(db, statement.hir, depth - 1, steps)
                 }
                 _ => false,
             }
         }
         Hir::If(_, then, else_, _) => {
-            always_raises(db, *then, depth - 1) && always_raises(db, *else_, depth - 1)
+            raises(db, *then, depth - 1, steps) && raises(db, *else_, depth - 1, steps)
         }
         // A call of a function that's named where it's called, and whose body always raises:
         // a helper that only fails (`fn refuse() -> Condition { raise "no"; }`). A `return` in
@@ -6178,11 +6270,41 @@ fn always_raises(db: &Database, hir: HirId, depth: usize) -> bool {
             }
             match db.hir(callee) {
                 Hir::Reference(symbol) => match db.symbol(*symbol) {
-                    Symbol::Function(function) => always_raises(db, function.body, depth - 1),
+                    Symbol::Function(function) => raises(db, function.body, depth - 1, steps),
                     _ => false,
                 },
                 _ => false,
             }
+        }
+        _ => false,
+    }
+}
+
+/// Whether a branch can return a value from the function that it's in: what `control_may_return`
+/// says, except that a `return` of what always raises (`return refuse();`) returns nothing, since
+/// the value is evaluated first. Where the depth or the steps of `raises` run out, it returns.
+fn returns_value(db: &Database, hir: HirId, depth: usize, steps: &mut usize) -> bool {
+    match db.hir(hir) {
+        Hir::If(_, then, else_, _) => {
+            returns_value(db, *then, depth, steps) || returns_value(db, *else_, depth, steps)
+        }
+        Hir::Block(block) => {
+            for statement in &block.statements {
+                let returns = match statement {
+                    Statement::Return(value, _) => !raises(db, *value, depth - 1, steps),
+                    Statement::If(statement) => returns_value(db, statement.then, depth, steps),
+                    Statement::Control(statement) => {
+                        statement.may_return && returns_value(db, statement.hir, depth, steps)
+                    }
+                    _ => false,
+                };
+                if returns {
+                    return true;
+                }
+            }
+            block
+                .body
+                .is_some_and(|body| returns_value(db, body, depth, steps))
         }
         _ => false,
     }
@@ -6790,6 +6912,16 @@ struct Walker<'a> {
     /// Whether the walk is inside the arguments of a call whose callee can't be seen into (see
     /// `Asserted::given`).
     in_unseen_args: bool,
+    /// Whether the walk is inside of what a const expression is written as, once the compiler has
+    /// evaluated it: everything that's read there is a constant, in the callees that it runs too.
+    /// So a value there holds nothing from the solution and nothing that's curried, whatever it
+    /// is computed by (see `value_of`), and nothing there is passed through from the solution or
+    /// from a callee that can't be seen into (see `passes_whole`). The walk only looks for the
+    /// conditions that are written there.
+    in_const: bool,
+    /// What `writes_struct` found for a node, and for the frame that it's read in if what a
+    /// parameter holds was looked at.
+    writes_struct: HashMap<(HirId, Option<usize>), bool>,
     /// Whether the walk is inside of what a recursive call of a function is given that's cut,
     /// where that's a value that the body builds, not the parameter itself passed on as it is:
     /// the next run of the body has another value in the parameter then, and outputs or drops
@@ -7527,8 +7659,12 @@ impl Walker<'_> {
             // A field of a struct or a pair that's written in the same function, read through
             // bindings: what's written for it (`let p = Payment { amount: m - w, .. }; p.amount`)
             Hir::FieldAccess(access) if matches!(access.kind, FieldKind::Path(_)) => {
-                if let Some(field) = self.resolve_field(access.value, &access.name) {
+                if let Some((field, constant)) = self.resolve_field(access.value, &access.name) {
+                    // In a const expression, what the calls there are given is constant too
+                    let saved = self.in_const;
+                    self.in_const |= constant;
                     held.extend(common(self, vec![field], &env));
+                    self.in_const = saved;
                 }
             }
             // Likewise a part of a pair, which only a pair that's written as one has: a struct
@@ -7609,24 +7745,7 @@ impl Walker<'_> {
             Hir::Const(expression) => {
                 Some((expression.result.unwrap_or(expression.value), env.to_vec()))
             }
-            Hir::Block(block) => {
-                // A block whose statements can return a value is not the same value as its
-                // body: the returned value may differ. An `if` that only raises (assert-style)
-                // doesn't return, so it's looked through.
-                let leaves = block
-                    .reachable_statements()
-                    .iter()
-                    .any(|statement| match statement {
-                        Statement::Return(..) => true,
-                        Statement::If(s) => control_may_return(self.db, s.then),
-                        Statement::Control(s) => s.may_return,
-                        _ => false,
-                    });
-                if leaves {
-                    return None;
-                }
-                block.reachable_body().map(|body| (body, env.to_vec()))
-            }
+            Hir::Block(block) => unleft_body(self.db, block).map(|body| (body, env.to_vec())),
             _ => None,
         }
     }
@@ -7720,6 +7839,13 @@ impl Walker<'_> {
     /// without the memo, a chain of `let`s that each reference the previous twice is
     /// exponential.
     fn value_of(&mut self, hir: HirId, env: &Env, depth: usize) -> Value {
+        // A constant, which the compiler has the value of: it isn't worked out again from what
+        // it's written as, which can be a large tree of calls for a single atom
+        if self.in_const {
+            let mut value = Value::default();
+            value.set_single_alternative();
+            return value;
+        }
         self.steps += 1;
         if self.steps > STEP_BUDGET {
             // Fail loud: an unknown value is reported as a use wherever it flows, never
@@ -8577,7 +8703,9 @@ impl Walker<'_> {
     fn walk_output(&mut self, hir: HirId, env: &Env, region: usize, structure: bool) {
         let shape = self.shape.clone();
         let in_cast = self.in_cast;
+        let in_const = self.in_const;
         rue_types::grow_stack(|| self.walk_output_inner(hir, env, region, structure));
+        self.in_const = in_const;
         self.in_cast = in_cast;
         self.read_as.clear();
         self.shape = shape;
@@ -9166,12 +9294,17 @@ impl Walker<'_> {
                         // what's written for it there
                         let is_amount =
                             paths.get(&name).map(Vec::as_slice) == Some(&SECOND_ARGUMENT[..]);
-                        if is_amount && let Some(field) = self.resolve_field(base, &name) {
+                        if is_amount
+                            && let Some((field, constant)) = self.resolve_field(base, &name)
+                        {
                             let mut steps = BUILT_STEPS;
+                            let saved = self.in_const;
+                            self.in_const |= constant;
                             let mut held: Vec<u64> = self
                                 .built_from(field, env, &mut steps)
                                 .into_iter()
                                 .collect();
+                            self.in_const = saved;
                             held.sort_unstable();
                             if let Some(record) = self.asserted.last_mut() {
                                 record.built_from = held;
@@ -9224,7 +9357,12 @@ impl Walker<'_> {
                 // else is walked whole, which can only look inside more than is output, so what
                 // it finds are uses only, never bindings.
                 match self.resolve_field(access.value, &access.name) {
-                    Some(field) => self.walk_same(&read_as, field, env, region, structure),
+                    Some((field, constant)) => {
+                        let saved = self.in_const;
+                        self.in_const |= constant;
+                        self.walk_same(&read_as, field, env, region, structure);
+                        self.in_const = saved;
+                    }
                     None => match Some(())
                         // Not inside of a body that's walked whole for what it uses (see
                         // `rewalking`): nothing binds there, and a callee that's walked by
@@ -9237,7 +9375,7 @@ impl Walker<'_> {
                         // A field of a call's result: walk just that field of the struct the
                         // callee returns, in the callee's environment, so a signature or an
                         // assertion inside the helper still binds.
-                        Some((fields, callee_env, symbol, call)) => {
+                        Some((fields, callee_env, symbol, call, constant)) => {
                             if self.visiting.insert(symbol) {
                                 // The callee's return paths are walked in a body region of
                                 // their own, pushed on the body stack like a direct call's
@@ -9252,7 +9390,7 @@ impl Walker<'_> {
                                 // output along with what the other holds on that path, and
                                 // with nothing that either holds on another.
                                 let raising: Vec<bool> = (fields.iter())
-                                    .map(|(field, _)| always_raises(self.db, *field, EXIT_DEPTH))
+                                    .map(|(field, ..)| always_raises(self.db, *field, EXIT_DEPTH))
                                     .collect();
                                 let key = (call, env.last().map(|frame| frame.id), region);
                                 let (body_region, path_regions) = match self.field_regions.get(&key)
@@ -9310,9 +9448,13 @@ impl Walker<'_> {
                                 let field = Position::Field(access.name.clone());
                                 self.sites.push(call);
                                 self.enter_loop(symbol, body_region, Some(field));
-                                for ((field, others), path_region) in
+                                for ((field, others, written), path_region) in
                                     fields.into_iter().zip(path_regions)
                                 {
+                                    // The call is inside of a const expression, or what it
+                                    // returns on this path is
+                                    let saved = self.in_const;
+                                    self.in_const |= constant || written;
                                     self.walk_same(
                                         &read_as,
                                         field,
@@ -9320,6 +9462,7 @@ impl Walker<'_> {
                                         path_region,
                                         structure,
                                     );
+                                    self.in_const = saved;
                                     self.read_other_fields(
                                         symbol,
                                         &others,
@@ -9621,9 +9764,22 @@ impl Walker<'_> {
             // and atoms, in which a condition that's built by a struct initializer can't be told
             // from data any more. A const expression holds nothing from the solution, but a
             // signature, an assertion or a coin that's written in one is output all the same.
-            Hir::Const(expression) => {
-                self.walk_same(&read_as, expression.value, env, region, structure);
-            }
+            // It's walked for those conditions only (see `in_const`): what it's written as isn't
+            // code that runs when the coin is spent.
+            //
+            // One that writes no struct initializer has no condition to find, so it's walked
+            // as its result, which is data: the calls that compute it aren't looked into.
+            Hir::Const(expression) => match expression.result {
+                Some(result) if is_evaluated(expression) => {
+                    if self.writes_struct(expression.value, env) {
+                        self.in_const = true;
+                        self.walk_same(&read_as, expression.value, env, region, structure);
+                    } else {
+                        self.walk_same(&read_as, result, env, region, structure);
+                    }
+                }
+                _ => self.walk_same(&read_as, expression.value, env, region, structure),
+            },
             Hir::Unary(op, child) => {
                 // A projection in output position — a loop item, a tuple field: walk the base
                 // so conditions read out of a list are examined. Through a loop parameter the
@@ -9662,6 +9818,10 @@ impl Walker<'_> {
                 self.projections.truncate(projections);
                 self.in_list_item = saved;
             }
+            // A call inside of a const expression is only walked for the conditions that are
+            // written in what it runs. Without one there's nothing to find, in a tree of calls
+            // that can be large for the atom that it computes.
+            Hir::FunctionCall(_) if self.in_const && !self.writes_struct(hir, env) => {}
             Hir::FunctionCall(call) => {
                 if let Some((symbol, function, mut callee_env)) =
                     self.visible_callee(call.function, env, CALLEE_DEPTH)
@@ -10051,12 +10211,87 @@ impl Walker<'_> {
         self.field_base = field_base;
     }
 
+    /// Whether a struct initializer is written in the node, or in anything that the walk can get
+    /// to from it: the values of the bindings and constants and the bodies of the functions that
+    /// it names, and what a parameter was given where the function that's being walked was
+    /// called. The walk records a condition where one is written, and nowhere else, so in a
+    /// constant without one it finds nothing, however large the tree of calls is that computes
+    /// it. Says that there is one where it can't tell: when the steps run out, and for a
+    /// parameter that has no argument here.
+    fn writes_struct(&mut self, hir: HirId, env: &Env) -> bool {
+        let frame = env.last().map(|frame| frame.id);
+        let known = self.writes_struct.get(&(hir, None));
+        if let Some(&known) = known.or_else(|| self.writes_struct.get(&(hir, frame))) {
+            return known;
+        }
+        let db = self.db;
+        let mut steps = WRITTEN_STEPS;
+        let mut seen: HashSet<(HirId, Option<usize>)> = HashSet::new();
+        // The parameters of the functions whose bodies are looked at: one holds what a call
+        // gives it, and the call is looked at where it's written
+        let mut own: HashSet<SymbolId> = HashSet::new();
+        let mut given = false;
+        let mut found = false;
+        let mut stack: Vec<(HirId, Rc<Env>)> = vec![(hir, env.into())];
+        while let Some((hir, env)) = stack.pop() {
+            if !seen.insert((hir, env.last().map(|frame| frame.id))) {
+                continue;
+            }
+            let Some(left) = steps.checked_sub(1) else {
+                found = true;
+                break;
+            };
+            steps = left;
+            let node = db.hir(hir);
+            match node {
+                Hir::Struct(_) => {
+                    found = true;
+                    break;
+                }
+                Hir::Reference(symbol) => match db.symbol(*symbol) {
+                    Symbol::Binding(binding) => stack.push((binding.value.hir, env.clone())),
+                    Symbol::Constant(constant) => stack.push((constant.value.hir, env.clone())),
+                    Symbol::Function(function) => {
+                        own.extend(function.parameters.iter().copied());
+                        stack.push((function.body, env.clone()));
+                    }
+                    Symbol::Parameter(_) => match lookup_arg(&env, *symbol) {
+                        Some((args, held)) => {
+                            given = true;
+                            for arg in args {
+                                stack.push((arg, held.caller.clone()));
+                            }
+                        }
+                        None if own.contains(symbol) => {}
+                        None => {
+                            found = true;
+                            break;
+                        }
+                    },
+                    _ => {}
+                },
+                Hir::Lambda(symbol) | Hir::Program(symbol) => {
+                    if let Symbol::Function(function) = db.symbol(*symbol) {
+                        own.extend(function.parameters.iter().copied());
+                        stack.push((function.body, env.clone()));
+                    }
+                }
+                _ => {}
+            }
+            stack.extend(node.children().map(|child| (child, env.clone())));
+        }
+        self.writes_struct
+            .insert((hir, frame.filter(|_| given)), found);
+        found
+    }
+
     /// Whether the value at this node is output whole, as conditions passed through: in output
     /// structure, not inside a `first`/`rest` projection, not inside the arguments of a cut
     /// recursive call, not inside a struct initializer that is itself in list-item position, and
     /// in a position that is a list item, holds a list, or is unknown.
     fn passes_whole(&self, structure: bool) -> bool {
         structure
+            && !self.in_const
             && self.projecting == 0
             && !self.in_cut_args
             && !self.enclosing.iter().any(|&(_, in_item)| in_item)
@@ -10139,6 +10374,7 @@ impl Walker<'_> {
     /// return type and something else in another, such as `List<Condition> | (Int, Bytes32)`.
     fn note_mixed(&mut self, hir: HirId, env: &Env, region: usize, structure: bool) {
         if structure
+            && !self.in_const
             && self.projecting == 0
             && !self.in_cut_args
             && !self.enclosing.iter().any(|&(_, in_item)| in_item)
@@ -12784,7 +13020,9 @@ impl Walker<'_> {
         let arg_env = &*frame.caller;
         for arg in args {
             match self.resolve_arg_field(arg, name) {
-                Some(fields) => {
+                Some((fields, constant)) => {
+                    let saved_const = self.in_const;
+                    self.in_const |= constant;
                     // A nil-terminated list node's `rest` resolves to its remaining element
                     // nodes, walked one by one rather than through the `List` arm that would
                     // mark them, so they are marked as items here (see `in_list_item`). A
@@ -12811,6 +13049,7 @@ impl Walker<'_> {
                         }
                     }
                     self.in_list_item = saved;
+                    self.in_const = saved_const;
                 }
                 None => {
                     if !self.walk_param_field(
@@ -12842,14 +13081,14 @@ impl Walker<'_> {
     /// The values a field access on an argument literal denotes: a nil-terminated list's
     /// `first` and `rest`, or a struct or pair field resolved through constructors, bindings
     /// and non-reinterpreting casts.
-    fn resolve_arg_field(&mut self, arg: HirId, name: &str) -> Option<Vec<HirId>> {
+    fn resolve_arg_field(&mut self, arg: HirId, name: &str) -> Option<(Vec<HirId>, bool)> {
         match self.db.hir(arg) {
             Hir::List(list) if list.nil_terminated => match name {
-                "first" => list.items.first().map(|item| vec![*item]),
-                "rest" => Some(list.items.iter().skip(1).copied().collect()),
+                "first" => list.items.first().map(|item| (vec![*item], false)),
+                "rest" => Some((list.items.iter().skip(1).copied().collect(), false)),
                 _ => None,
             },
-            _ => self.resolve_field(arg, name).map(|field| vec![field]),
+            _ => (self.resolve_field(arg, name)).map(|(field, constant)| (vec![field], constant)),
         }
     }
 
@@ -12857,16 +13096,22 @@ impl Walker<'_> {
         // Follow bindings, constants and non-reinterpreting casts to the call, the same chain
         // resolve_field walks, so `let out = build(..); out.conditions` resolves too.
         let mut hir = hir;
+        // Whether the call is written inside of a const expression that was evaluated
+        let mut constant = false;
         for _ in 0..CALLEE_DEPTH {
             match self.db.hir(hir) {
                 Hir::Reference(symbol) => match self.db.symbol(*symbol) {
                     Symbol::Binding(binding) => hir = binding.value.hir,
-                    Symbol::Constant(constant) => hir = constant.value.hir,
+                    Symbol::Constant(item) => hir = item.value.hir,
                     _ => break,
                 },
                 Hir::Cast(inner) if !cast_reinterprets(self.db, hir, *inner) => {
                     self.casts_lost |= see_cast(self.db, &mut self.casts, hir, *inner);
                     hir = *inner;
+                }
+                Hir::Const(expression) => {
+                    constant |= is_evaluated(expression);
+                    hir = const_written(self.db, expression);
                 }
                 _ => break,
             }
@@ -12883,16 +13128,38 @@ impl Walker<'_> {
         let fields = returned_struct_fields(self.db, &mut casts, function.body, name, EXIT_DEPTH)?;
         self.casts_lost |= !casts.is_empty();
         self.casts.extend(casts);
+        // What the call is given is a constant too
+        let saved = self.in_const;
+        self.in_const |= constant;
         let frame = self.call_frame(symbol, &function, &call.args, env);
+        self.in_const = saved;
         callee_env.push(frame);
-        Some((fields, callee_env, symbol, hir))
+        Some((fields, callee_env, symbol, hir, constant))
     }
 
-    fn resolve_field(&mut self, base: HirId, name: &str) -> Option<HirId> {
-        rue_types::grow_stack(|| self.resolve_field_inner(base, name))
+    /// The field, and whether it's written inside of a const expression that was evaluated, which
+    /// it's walked as then (see `in_const`).
+    fn resolve_field(&mut self, base: HirId, name: &str) -> Option<(HirId, bool)> {
+        let mut constant = false;
+        let field = self.resolve_field_inner(base, name, &mut constant)?;
+        Some((field, constant))
     }
 
-    fn resolve_field_inner(&mut self, base: HirId, name: &str) -> Option<HirId> {
+    fn resolve_field_inner(
+        &mut self,
+        base: HirId,
+        name: &str,
+        constant: &mut bool,
+    ) -> Option<HirId> {
+        rue_types::grow_stack(|| self.resolve_field_node(base, name, constant))
+    }
+
+    fn resolve_field_node(
+        &mut self,
+        base: HirId,
+        name: &str,
+        constant: &mut bool,
+    ) -> Option<HirId> {
         match self.db.hir(base) {
             Hir::Struct(initializer) => initializer
                 .fields
@@ -12900,8 +13167,10 @@ impl Walker<'_> {
                 .find(|field| field.name == name)
                 .map(|field| field.value),
             Hir::Reference(symbol) => match self.db.symbol(*symbol) {
-                Symbol::Binding(binding) => self.resolve_field(binding.value.hir, name),
-                Symbol::Constant(constant) => self.resolve_field(constant.value.hir, name),
+                Symbol::Binding(binding) => {
+                    self.resolve_field_inner(binding.value.hir, name, constant)
+                }
+                Symbol::Constant(item) => self.resolve_field_inner(item.value.hir, name, constant),
                 _ => None,
             },
             Hir::Cast(inner) => {
@@ -12909,8 +13178,15 @@ impl Walker<'_> {
                     None
                 } else {
                     self.casts_lost |= see_cast(self.db, &mut self.casts, base, *inner);
-                    self.resolve_field(*inner, name)
+                    self.resolve_field_inner(*inner, name, constant)
                 }
+            }
+            // A field of a const expression is what's written for it there, as the expression
+            // is walked as what it's written as: the result has the same value in it, but not
+            // the struct initializer of a condition
+            Hir::Const(expression) => {
+                *constant |= is_evaluated(expression);
+                self.resolve_field_inner(const_written(self.db, expression), name, constant)
             }
             // A tuple's fields are positional
             Hir::Pair(first, rest) => match name {
@@ -13030,12 +13306,14 @@ fn struct_field_at(
 }
 
 /// The value of a field on one of the paths that a function returns by, and the values of the
-/// other fields of the struct that's returned there (with what a struct update takes them from).
-type ReturnedField = (HirId, Vec<HirId>);
+/// other fields of the struct that's returned there (with what a struct update takes them from),
+/// and whether that struct is written inside of a const expression that was evaluated.
+type ReturnedField = (HirId, Vec<HirId>, bool);
 
 /// A field of what a call returns (see `Walker::call_result_field`): its values on the callee's
-/// return paths, the environment to walk them in, the callee, and the call.
-type ResultField = (Vec<ReturnedField>, Vec<Rc<Frame>>, SymbolId, HirId);
+/// return paths, the environment to walk them in, the callee, the call, and whether the call is
+/// written inside of a const expression that was evaluated.
+type ResultField = (Vec<ReturnedField>, Vec<Rc<Frame>>, SymbolId, HirId, bool);
 
 /// The values of the named field of the struct literal a body returns, each with the struct's
 /// other fields there (see `ReturnedField`), for every path the body
@@ -13061,7 +13339,7 @@ fn returned_struct_fields(
             let others = initializer.fields.iter().filter(|other| other.name != name);
             let others = others.map(|other| other.value);
             let tail = initializer.tail.as_ref().map(|tail| tail.value);
-            Some(vec![(field.value, others.chain(tail).collect())])
+            Some(vec![(field.value, others.chain(tail).collect(), false)])
         }
         Hir::Block(block) => {
             if !control_may_return(db, hir) {
@@ -13114,10 +13392,20 @@ fn returned_struct_fields(
             }
         }
         Hir::Pair(first, rest) => match name {
-            "first" => Some(vec![(*first, vec![*rest])]),
-            "rest" => Some(vec![(*rest, vec![*first])]),
+            "first" => Some(vec![(*first, vec![*rest], false)]),
+            "rest" => Some(vec![(*rest, vec![*first], false)]),
             _ => None,
         },
+        // What a const expression is written as (see `Walker::resolve_field_node`)
+        Hir::Const(expression) => {
+            let mut fields = returned_struct_fields(db, casts, expression.value, name, depth - 1)?;
+            if is_evaluated(expression) {
+                for field in &mut fields {
+                    field.2 = true;
+                }
+            }
+            Some(fields)
+        }
         _ => None,
     }
 }
