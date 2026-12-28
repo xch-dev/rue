@@ -31,7 +31,8 @@ pub struct Tracked {
     path: PathBuf,
     /// The files whose diagnostics were published.
     files: HashSet<SourceKind>,
-    /// Directory symlinks in the project, even if no files remain under them.
+    /// Directory symlinks relative to the entrypoint, which can be reached through different
+    /// aliases between loads. A link is tracked even if no files remain under it.
     links: HashSet<PathBuf>,
 }
 
@@ -155,9 +156,15 @@ impl State {
                 {
                     // A watcher can report the target directly, with no ancestor inside
                     // the project. Resolve links once per batch in case they were retargeted.
-                    let roots = std::iter::once(&project.entrypoint)
-                        .chain(&tracked.links)
-                        .filter_map(|path| path.canonicalize().ok())
+                    let targets = tracked
+                        .links
+                        .iter()
+                        .filter_map(|link| project.entrypoint.join(link).canonicalize().ok());
+                    let roots = project
+                        .entrypoint
+                        .canonicalize()
+                        .into_iter()
+                        .chain(targets)
                         .collect::<Vec<_>>();
                     entrypoints.push((key, tracked, project.entrypoint, roots));
                 }
@@ -387,8 +394,10 @@ impl State {
             &project.entrypoint,
             &mut sources,
             |path| {
-                if path != project.entrypoint {
-                    links.insert(path.to_path_buf());
+                if let Ok(link) = path.strip_prefix(&project.entrypoint)
+                    && !link.as_os_str().is_empty()
+                {
+                    links.insert(link.to_path_buf());
                 }
             },
         );
@@ -463,7 +472,7 @@ impl State {
                 previous
                     .links
                     .iter()
-                    .filter(|path| path.starts_with(&project.entrypoint) && path.is_symlink())
+                    .filter(|link| project.entrypoint.join(link).is_symlink())
                     .cloned(),
             );
         }

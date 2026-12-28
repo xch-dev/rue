@@ -1157,9 +1157,14 @@ async fn test_recreated_directory_symlink_target() {
     let hover = client.hover(&scratch, 0, 4).await;
     assert_ne!(hover, Value::Null);
 
-    // The link is still present, but the compiler can't follow it during the deletion.
+    // This reload finds the same project through a different alias.
     project.remove("shared");
-    client.watched(&[(&scratch, DELETED)]).await;
+    client
+        .watched(&[
+            (&project.uri("alias/Rue.toml"), CHANGED),
+            (&scratch, DELETED),
+        ])
+        .await;
     client.sync().await;
     assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
 
