@@ -333,7 +333,7 @@ impl LanguageServer for Backend {
         let changed = params
             .changes
             .iter()
-            .filter_map(|change| uri_to_path(&change.uri))
+            .filter_map(|change| Some((uri_to_path(&change.uri)?, change.typ)))
             .collect();
 
         drop(self.worker.compile(changed, Vec::new()));
