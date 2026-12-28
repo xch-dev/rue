@@ -104,7 +104,21 @@ variants:
     base: examples/puzzles/singleton
     kind: broken
     reason: "the amount/lineage check uses | instead of &, so an even amount with valid lineage passes"
-    check: attack
+    check: singleton_parity
+    diagnostic: "isn't required to be odd"
+  - name: singleton.dropped-one-odd-assert
+    base: examples/puzzles/singleton
+    kind: broken
+    reason: "the assert that no odd output was found before is dropped, so every odd output is wrapped and two coins continue the singleton"
+    check: singleton_parity
+    diagnostic: "nothing limits it to one"
+    proof: rejects_two_odd_outputs
+  - name: singleton.dropped-amount-assert
+    base: examples/puzzles/singleton
+    kind: broken
+    reason: "the AssertMyAmount condition is dropped, so the amount that's checked to be odd is only what the solution says, and an even coin with the singleton's puzzle hash can be spent as the singleton"
+    check: singleton_parity
+    diagnostic: "isn't asserted and required to be odd"
   - name: savings_vault.harmless-rename
     base: examples/puzzles/savings_vault
     kind: harmless
