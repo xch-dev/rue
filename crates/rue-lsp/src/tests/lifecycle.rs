@@ -1146,6 +1146,13 @@ async fn test_recreated_file_in_symlinked_inner_project() {
 #[tokio::test]
 async fn test_recreated_directory_symlink_target() {
     let (project, mut client) = symlinked_inner_project().await;
+    // Loading can stop at another dangling link before it even reaches sub/inner.
+    project.write("shared/empty/marker", "");
+    project.symlink("outer/first", "../shared/empty");
+    client
+        .watched(&[(&project.uri("outer/Rue.toml"), CHANGED)])
+        .await;
+    client.sync().await;
     let scratch = project.uri("shared/scratch.rue");
     let hover = client.hover(&scratch, 0, 4).await;
     assert_ne!(hover, Value::Null);
@@ -1156,6 +1163,7 @@ async fn test_recreated_directory_symlink_target() {
     client.sync().await;
     assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
 
+    project.write("shared/empty/marker", "");
     project.write("shared/scratch.rue", OTHER);
     client.watched(&[(&scratch, CREATED)]).await;
     let created = project.published(&client.sync().await);
@@ -1164,6 +1172,23 @@ async fn test_recreated_directory_symlink_target() {
         "{created:?}"
     );
     assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_new_directory_link_before_its_target_exists() {
+    let (project, mut client) = symlinked_inner_project().await;
+    project.symlink("outer/another", "../other");
+    client
+        .watched(&[(&project.uri("outer/Rue.toml"), CHANGED)])
+        .await;
+    client.sync().await;
+
+    let scratch = project.uri("other/scratch.rue");
+    project.write("other/scratch.rue", OTHER);
+    client.watched(&[(&scratch, CREATED)]).await;
+    client.sync().await;
+    assert_ne!(client.hover(&scratch, 0, 4).await, Value::Null);
 }
 
 #[cfg(unix)]

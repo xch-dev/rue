@@ -31,8 +31,8 @@ pub struct Tracked {
     path: PathBuf,
     /// The files whose diagnostics were published.
     files: HashSet<SourceKind>,
-    /// Directory symlinks traversed during the latest load, even if no files remain under them.
-    links: Vec<PathBuf>,
+    /// Directory symlinks in the project, even if no files remain under them.
+    links: HashSet<PathBuf>,
 }
 
 /// The project that a file belongs to.
@@ -89,7 +89,7 @@ impl FoundProject {
 struct Compiled {
     key: PathBuf,
     path: PathBuf,
-    links: Vec<PathBuf>,
+    links: HashSet<PathBuf>,
     diagnostics: Diagnostics,
     /// The compile, which answers queries about the project's files.
     cache: Option<(Cache, Vec<Source>)>,
@@ -105,7 +105,7 @@ impl Compiled {
         Self {
             path: key.clone(),
             key,
-            links: Vec::new(),
+            links: HashSet::new(),
             diagnostics: Diagnostics::new(),
             cache: None,
             removed: true,
@@ -363,7 +363,7 @@ impl State {
                 return Compiled {
                     key: found.key.clone(),
                     path: found.path.clone(),
-                    links: Vec::new(),
+                    links: HashSet::new(),
                     diagnostics: invalid_manifest_diagnostics(&found.path, error),
                     cache: None,
                     removed: false,
@@ -381,14 +381,14 @@ impl State {
         self.shared.inject_panic(Task::Compile);
         self.shared.wait_at_gate();
 
-        let mut links = Vec::new();
+        let mut links = HashSet::new();
         let tree = FileTree::load_path_with_directory_links(
             &mut ctx,
             &project.entrypoint,
             &mut sources,
             |path| {
                 if path != project.entrypoint {
-                    links.push(path.to_path_buf());
+                    links.insert(path.to_path_buf());
                 }
             },
         );
@@ -456,6 +456,16 @@ impl State {
             if let Some(source) = files.first().cloned() {
                 cache = Some((Cache::new(ctx, tree, source, &project.entrypoint), files));
             }
+        } else if let Some(previous) = self.published.get(&found.key) {
+            // A failed load can stop before reaching other links. Keep only those
+            // still present under this entrypoint until a complete walk replaces them.
+            links.extend(
+                previous
+                    .links
+                    .iter()
+                    .filter(|path| path.starts_with(&project.entrypoint) && path.is_symlink())
+                    .cloned(),
+            );
         }
 
         // Always include the manifest, so that its diagnostics are cleared once they're fixed
