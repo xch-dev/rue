@@ -601,7 +601,9 @@
 //!   as data that nobody chooses when the coin is spent.
 //! - A field that's read from a const expression (`const { plan }.own`, also through a
 //!   binding, a constant, an argument, or what a helper returns) is what's written for it
-//!   there, as for a struct that's written without `const`. Only that field is output.
+//!   there, as for a struct that's written without `const`. Only that field is output. An item
+//!   of a list that a helper is given in a const expression (`first_of(const { [..] })`) is
+//!   read like an item of a list that's written without `const` too (`Walker::written_arg`).
 //!
 //! A function that a const expression evaluates to, and that's called when the coin is spent,
 //! isn't a part of this: the call is outside of the const expression.
@@ -685,11 +687,18 @@
 //! as failing the spend where it ends in a `raise`, or in a call of a function that's named
 //! there and always raises, also as what a `return` returns (`return refuse();`), not where a
 //! list has an item that raises or a call is given one, and no deeper than a helper that calls
-//! a helper; a const expression that picks between two structs with an `if` is walked as the
-//! `if`, both branches, and a field that's read from it isn't resolved, so all of both structs
-//! is taken to be output; and a const expression whose conditions are written in more calls
-//! than the step budget covers is reported as out of budget, like the same code without
-//! `const`, where its result is small.
+//! a helper; that's for what a branch outputs, and not for a value that a helper works out, so
+//! an early `return` of what always raises (`if k == 1 { return no(); } m`) is still a value
+//! that the helper may return, and an amount that's the asserted one on every other path isn't
+//! known to be it, in the coin for what's left or in the assertion of a signed amount (with
+//! `raise "no";` in its place, or with a `return` in both branches of the `if`, it is), and
+//! a field that's read from a struct that such a helper returns isn't resolved, so an
+//! assertion in it says nothing and a signature in another field is reported (with a `raise`
+//! there, the field is resolved; see the general limits); a const expression that picks
+//! between two structs with an `if` is walked as the `if`, both branches, and a field that's
+//! read from it isn't resolved, so all of both structs is taken to be output; and a const
+//! expression whose conditions are written in more calls than the step budget covers is
+//! reported as out of budget, like the same code without `const`, where its result is small.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -767,6 +776,18 @@
 //! - A `return` inside a let or expression statement is a compile error, so those paths are
 //!   not walked; a control chain whose paths can't be extracted is walked whole, uses only
 //!   (conservative).
+//! - A `return` of what always raises (`return refuse();`) fails the spend, so it's no path
+//!   that outputs anything (`always_raises`). Where a function's result is worked out as a
+//!   value (`unleft_body`, `returned_values`, `Walker::block_value`), an early one is still a
+//!   path that returns something: `if k == 1 { return no(); } m` isn't known to return `m` on
+//!   every path, as it is with `raise "no";` there, or with a `return` in both branches of the
+//!   `if`. What a rule asks of a value on every path isn't known then, such as that the amount
+//!   of a coin is built from the asserted one (`unsigned_fee`, `unchecked_recreate`). And
+//!   where a field is read from what a function returns (`returned_struct_fields`), a `return`
+//!   of a call is a path with no struct to find the field in, so the field isn't resolved and
+//!   the result is walked whole, uses only. Extra warnings on safe code, and never fewer: a
+//!   path too many only adds a value that the function isn't known not to return, and a
+//!   result that's walked whole holds every signature that the field does.
 //! - The return-type walk treats the entrypoint's own union as walked members rather than an
 //!   element, so a plain struct wrapper (`Out | nil`) is looked inside instead of read as a
 //!   condition; it is depth-capped (about 60 nested cells) and node-capped at 4096, and the
@@ -13019,10 +13040,13 @@ impl Walker<'_> {
         let sites = self.sites.split_off(frame.sites.min(self.sites.len()));
         let arg_env = &*frame.caller;
         for arg in args {
-            match self.resolve_arg_field(arg, name) {
+            // A list that's written in a const expression is read item by item too, as the
+            // constants that its items are then
+            let (written, evaluated) = self.written_arg(arg);
+            match self.resolve_arg_field(written, name) {
                 Some((fields, constant)) => {
                     let saved_const = self.in_const;
-                    self.in_const |= constant;
+                    self.in_const |= constant || evaluated;
                     // A nil-terminated list node's `rest` resolves to its remaining element
                     // nodes, walked one by one rather than through the `List` arm that would
                     // mark them, so they are marked as items here (see `in_list_item`). A
@@ -13030,13 +13054,13 @@ impl Walker<'_> {
                     // position the field access itself is in, and the `rest` of a cons
                     // argument is the rest of the list — a list, not an item.
                     let saved = self.in_list_item;
-                    let list_node = matches!(self.db.hir(arg), Hir::List(_));
+                    let list_node = matches!(self.db.hir(written), Hir::List(_));
                     if list_node && name == "rest" {
                         self.in_list_item = true;
                         self.shape = Rc::new(Shape::Unknown);
                     }
                     // The rest of a list node is read as a list, but walked by its items
-                    let list_type = self.db.hir_type(arg);
+                    let list_type = self.db.hir_type(written);
                     let whole = Self::read_whole(read_as, kind);
                     for (index, field) in fields.into_iter().enumerate() {
                         if list_node && name == "rest" {
@@ -13076,6 +13100,23 @@ impl Walker<'_> {
         self.sites.extend(sites);
         self.visiting = visiting;
         true
+    }
+
+    /// What an argument is written as, for a read of a part of it: the node inside of the const
+    /// expressions that it's written in, and whether one of them was evaluated, so that its parts
+    /// are constants (see `in_const`). A list in a const expression is a list node like one
+    /// that's written without `const`, which `resolve_field` doesn't look for.
+    fn written_arg(&self, arg: HirId) -> (HirId, bool) {
+        let mut hir = arg;
+        let mut evaluated = false;
+        for _ in 0..CALLEE_DEPTH {
+            let Hir::Const(expression) = self.db.hir(hir) else {
+                break;
+            };
+            evaluated |= is_evaluated(expression);
+            hir = const_written(self.db, expression);
+        }
+        (hir, evaluated)
     }
 
     /// The values a field access on an argument literal denotes: a nil-terminated list's

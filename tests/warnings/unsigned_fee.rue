@@ -2856,6 +2856,80 @@ export fn const_given_field(#[curried] owner: PublicKey, payment: Payment) -> Li
     ]
 }
 
+fn const_first_of(conditions: List<Condition>) -> Condition {
+    assert !(conditions is nil);
+    conditions.first
+}
+
+fn const_rest_of(conditions: List<Condition>) -> List<Condition> {
+    assert !(conditions is nil);
+    conditions.rest
+}
+
+// Not reported: an item of a const list that a helper is given is read like an item of a list
+// that's written without `const`, so the assertion that's read counts
+export fn const_given_item(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        const_first_of(const { [AssertMyAmount { amount: 1 }] }),
+    ]
+}
+
+// Not reported: the signature is an item that isn't read, so it isn't output
+export fn const_given_item_unread(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: dest, amount: 100 },
+        const_first_of(const { [
+            Remark { rest: nil },
+            AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+        ] }),
+    ]
+}
+
+// Not reported: the rest of one, with the assertion in it
+export fn const_given_rest(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...const_rest_of(const { [Remark { rest: nil }, AssertMyAmount { amount: 1 }] }),
+    ]
+}
+
+// Reported: the signature is the item that's read
+export fn const_given_item_read(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: dest, amount: 100 },
+        const_first_of(const { [
+            AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+            Remark { rest: nil },
+        ] }),
+    ]
+}
+
+// Reported: the signature is in the rest that's read
+export fn const_given_rest_read(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: dest, amount: 100 },
+        ...const_rest_of(const { [
+            Remark { rest: nil },
+            AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+        ] }),
+    ]
+}
+
+// Reported: the assertion is an item that isn't read
+export fn const_given_item_assertion_unread(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        const_first_of(const { [Remark { rest: nil }, AssertMyAmount { amount: 1 }] }),
+    ]
+}
+
 const CONST_FLAG: Bool = true;
 
 // Reported (a limit): a const expression that picks is walked as the `if` that it's written as, so
@@ -3534,6 +3608,63 @@ export fn refuse_return_signed(
     [
         CreateCoin { puzzle_hash: payment.puzzle_hash, amount: payment.amount },
         ...refuse_signed(owner, payment, kind),
+    ]
+}
+
+fn refuse_amount() -> Int {
+    raise "refused";
+}
+
+fn refuse_amount_checked(kind: Int, my_amount: Int) -> Int {
+    assert kind == 1;
+    my_amount
+}
+
+fn refuse_amount_returned(kind: Int, my_amount: Int) -> Int {
+    if kind != 1 {
+        return refuse_amount();
+    }
+    my_amount
+}
+
+// Not reported: the helper returns the asserted amount or fails, so the coin for what's left is
+// built from it on every path
+export fn refuse_check_amount(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    payment: Payment,
+    my_amount: Int,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        AssertMyAmount { amount: my_amount },
+        CreateCoin {
+            puzzle_hash: change,
+            amount: refuse_amount_checked(kind, my_amount) - payment.amount,
+        },
+    ]
+}
+
+// Reported (a limit): where a helper works out a value, an early `return` of what always raises
+// is still a value that it may return, so the amount isn't known to be built from the asserted
+// one on every path
+export fn refuse_return_amount(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    payment: Payment,
+    my_amount: Int,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        AssertMyAmount { amount: my_amount },
+        CreateCoin {
+            puzzle_hash: change,
+            amount: refuse_amount_returned(kind, my_amount) - payment.amount,
+        },
     ]
 }
 
