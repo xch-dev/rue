@@ -1,0 +1,16 @@
+// Compiled with `hard_fork_2`, where `secp256k1_verify` is opcode 64
+// solution: (1 () () () (1 2))
+// solution: (() 0x02aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 0xbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 0xcccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc (1 2))
+
+fn main(
+    skip: Bool,
+    public_key: K1PublicKey,
+    message: Bytes32,
+    signature: K1Signature,
+    value: Any,
+) -> Bytes32 {
+    if !skip {
+        secp256k1_verify(public_key, message, signature);
+    }
+    sha256tree(value)
+}

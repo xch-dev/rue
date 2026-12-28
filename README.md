@@ -86,6 +86,7 @@ The [docs](https://rue-lang.com) are the reference for the language, the standar
 | `rue test [file]`                | Run every `test fn` in the project (or a single file).            |
 | `rue fmt [paths...] [--check]`   | Format Rue source files, or check that they're already formatted. |
 | `rue debug <program> [solution]` | Run a CLVM program against a solution and print the result.       |
+| `rue explain <program>`          | Show what a compiled program does as source-annotated pseudocode. |
 | `rue lints`                      | List every lint and its default level, and the lint groups.       |
 
 Run `rue <command> --help` for its flags, or see the [CLI](https://rue-lang.com/docs/cli) page.
@@ -107,6 +108,7 @@ The [`examples`](examples) directory contains small programs like [FizzBuzz](exa
 | [`crates/rue-hir`](crates/rue-hir), [`rue-types`](crates/rue-types) | Semantic analysis and the type system. |
 | [`crates/rue-lir`](crates/rue-lir)         | Low-level IR, optimization, and CLVM code generation.        |
 | [`crates/rue-formatter`](crates/rue-formatter) | The source code formatter.                               |
+| [`crates/rue-explain`](crates/rue-explain) | Decompiling programs for `rue explain`.                      |
 | [`crates/rue-lsp`](crates/rue-lsp)         | The language server.                                         |
 | [`wasm`](wasm)                             | WebAssembly bindings for the compiler.                       |
 | [`playground`](playground)                 | The web-based [Rue Playground](https://play.rue-lang.com).   |
