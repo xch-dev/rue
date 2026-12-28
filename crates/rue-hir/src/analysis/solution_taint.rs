@@ -517,7 +517,12 @@
 //! requires its own amount to be odd. Three things are recorded for it here. The values from the
 //! solution that are asserted to be the coin's amount as they are, on every path that outputs the
 //! recreation: the same must-sets as above, with a flow of its own for each such value, since a
-//! value that the asserted amount is only built from says nothing about its parity. Whether the
+//! value that the asserted amount is only built from says nothing about its parity. They're kept
+//! for each walk of the recreation's struct (`RecreationWalk`), along with the assertions that
+//! the walk outputs, which is how that module tells the walks apart. Each value has the place
+//! where it's laid out in its parameter (`OwnAmount::position`), from the steps that the reads
+//! on the way to it are compiled to (`note_position`): the names of the fields don't say that,
+//! since a value that's read as another layout has the same names in other places. Whether the
 //! recreation's amount comes out of a call that can't be seen into, so the coin is one that an
 //! inner puzzle creates. And whether the puzzle checks where its coin comes from: an
 //! `AssertMyParentId`, or the parent of the `coinid` that an `AssertMyCoinId` asserts, that's built
@@ -736,6 +741,7 @@
 //!   either through the field or with the struct that has it (a known false negative otherwise). A
 //!   tuple cast to a struct inside a nested union is likewise not followed (a known false negative).
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -947,18 +953,95 @@ pub(super) struct Recreation {
     pub(super) condition: String,
     pub(super) kind: RecreateKind,
     pub(super) srcloc: SrcLoc,
-    /// The values from the solution that are asserted to be the amount that the coin holds, as
-    /// they are, on every path that outputs it: each entrypoint parameter and the path from it
-    /// to the value. Unlike what ties an amount for `unchecked_recreate`, a value that the
-    /// asserted amount is only built from isn't one: `AssertMyAmount { amount: claimed + 1 }`
-    /// says nothing about whether `claimed` is odd.
-    pub(super) own_amounts: Vec<(SymbolId, Vec<String>)>,
-    /// Whether an amount with no solution data in it is asserted on every path that outputs it,
-    /// so the puzzle knows what the coin holds without being told.
-    pub(super) known_amount: bool,
+    /// What's asserted about the amount that the coin holds, for each way that the struct is
+    /// reached: a helper that's called from two branches is walked twice, and each of the two
+    /// spends asserts its own amount. Never empty.
+    pub(super) walks: Vec<RecreationWalk>,
     /// Whether the amount is, on some path, one that comes out of a call that can't be seen
     /// into: the coin is one that an inner puzzle creates, which the puzzle wraps.
     pub(super) wraps: bool,
+}
+
+/// How many walks of one recreation are kept apart. Past that, they're merged into one that
+/// asserts what all of them do.
+const WALK_CAP: usize = 32;
+
+/// What one walk of a recreation asserts about the amount that the coin holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RecreationWalk {
+    /// The values from the solution that are asserted to be the amount that the coin holds, as
+    /// they are, on every path that outputs it. Unlike what ties an amount for
+    /// `unchecked_recreate`, a value that the asserted amount is only built from isn't one:
+    /// `AssertMyAmount { amount: claimed + 1 }` says nothing about whether `claimed` is odd.
+    pub(super) own_amounts: Vec<OwnAmount>,
+    /// Whether an amount with no solution data in it is asserted on every path that outputs it,
+    /// so the puzzle knows what the coin holds without being told.
+    pub(super) known_amount: bool,
+    /// The struct initializers of the assertions of the coin's amount that are output on every
+    /// path that outputs the recreation in this walk. A path through the puzzle that doesn't
+    /// build all of them isn't one of this walk's.
+    pub(super) assertions: Vec<HirId>,
+}
+
+impl RecreationWalk {
+    /// What both walks assert, by whichever assertion.
+    fn merge(&mut self, other: &Self) {
+        self.own_amounts
+            .retain(|amount| other.own_amounts.contains(amount));
+        self.known_amount &= other.known_amount;
+        self.assertions.clear();
+    }
+}
+
+/// A value from the solution that's asserted to be the amount that the coin holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct OwnAmount {
+    /// The entrypoint parameter that it's read from.
+    pub(super) parameter: SymbolId,
+    /// The names of the fields from the parameter to the value, to report it.
+    pub(super) path: Vec<String>,
+    /// Where the value is laid out in the parameter: the steps that its reads are compiled to.
+    /// That's what says whether another read is of the same value, since two layouts can give
+    /// one name to different parts. `None` if the walk didn't see every read on the way as
+    /// steps, or saw the same names read as different ones, so no check is known to be of this
+    /// value.
+    pub(super) position: Option<Vec<TypePath>>,
+}
+
+/// Where the value at each path of field names (see `Entry::path`) is laid out in its parameter:
+/// the steps that the reads along the path are compiled to, noted where a path is extended (see
+/// `note_position`). `None` for a path that's read without steps, or as different ones.
+type Positions = RefCell<HashMap<SymbolId, HashMap<Vec<String>, Option<Vec<TypePath>>>>>;
+
+/// Notes where the value at a path is laid out, which is being read from the value at `base` by
+/// the steps. A path that was noted with other steps before is one whose names don't say where
+/// it is: a parameter that's narrowed to one layout here and to another one there has the same
+/// names at different places.
+fn note_position(
+    positions: &Positions,
+    parameter: SymbolId,
+    base: &[String],
+    path: &[String],
+    steps: Option<&[TypePath]>,
+) {
+    let mut positions = positions.borrow_mut();
+    let noted = positions.entry(parameter).or_default();
+    let from: Option<&[TypePath]> = if base.is_empty() {
+        Some(&[])
+    } else {
+        noted.get(base).and_then(Option::as_deref)
+    };
+    let position = from.zip(steps).map(|(from, steps)| [from, steps].concat());
+    match noted.get_mut(path) {
+        Some(known) => {
+            if *known != position {
+                *known = None;
+            }
+        }
+        None => {
+            noted.insert(path.to_vec(), position);
+        }
+    }
 }
 
 /// The findings of one walk over an entrypoint: the malleable conditions, the conditions
@@ -2837,6 +2920,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         elements: &elements,
         in_cast: false,
         casts_lost: false,
+        positions_of: RefCell::new(HashMap::new()),
         regions: vec![Region {
             parent: None,
             group: None,
@@ -2908,9 +2992,11 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         referenced_params,
         casts,
         casts_lost,
+        positions_of,
         budget_exceeded,
         ..
     } = walker;
+    let positions_of = positions_of.into_inner();
 
     // The children of each region, precomputed so must_of doesn't scan every region per call.
     let mut children: Vec<Vec<usize>> = vec![Vec::new(); regions.len()];
@@ -3283,6 +3369,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         &mut cache,
         &regions,
         &children,
+        &positions_of,
         entrypoint,
         function.body,
     );
@@ -3755,6 +3842,7 @@ fn unchecked_recreates(
     cache: &mut HashMap<HirId, Option<Classified>>,
     regions: &[Region],
     children: &[Vec<usize>],
+    positions_of: &HashMap<SymbolId, HashMap<Vec<String>, Option<Vec<TypePath>>>>,
     entrypoint: SymbolId,
     body: HirId,
 ) -> (Vec<UncheckedRecreate>, Vec<Recreation>, bool) {
@@ -3849,10 +3937,13 @@ fn unchecked_recreates(
 
     // The value from the solution that an asserted amount is, as it is, whichever path it takes:
     // a flow of its own for each, for `singleton_parity`, which asks whether the amount that the
-    // coin holds is odd. What the amount is only built from says nothing about that.
-    let mut exact_roots: Vec<(SymbolId, Vec<String>)> = Vec::new();
+    // coin holds is odd. What the amount is only built from says nothing about that. Which value
+    // it is, is said by where it's laid out in the parameter and not by the names of the fields
+    // that lead there, which another layout gives to other parts of it: a value that's read as
+    // `Swapped` has its `amount` where a `Claim` has its `nonce`.
+    let mut exact_roots: Vec<OwnAmount> = Vec::new();
     let mut exact_flow = |paths: &[Alternative]| -> Option<Flow> {
-        let mut root: Option<(SymbolId, Vec<String>)> = None;
+        let mut root: Option<OwnAmount> = None;
         for path in paths {
             if !path.pure || path.chosen_elsewhere() || path.taint.len() != 1 {
                 return None;
@@ -3861,7 +3952,20 @@ fn unchecked_recreates(
             if !entry.loop_root.is_empty() || path.is_inexact(entry) {
                 return None;
             }
-            let found = (entry.parameter, shown_path(&entry.path));
+            let position = if entry.path.is_empty() {
+                Some(Vec::new())
+            } else {
+                positions_of
+                    .get(&entry.parameter)
+                    .and_then(|noted| noted.get(&entry.path))
+                    .cloned()
+                    .flatten()
+            };
+            let found = OwnAmount {
+                parameter: entry.parameter,
+                path: shown_path(&entry.path),
+                position,
+            };
             if root.as_ref().is_some_and(|root| *root != found) {
                 return None;
             }
@@ -3880,6 +3984,16 @@ fn unchecked_recreates(
             vec!["(exact amount)".to_string(), index.to_string()],
             Vec::new(),
         ))
+    };
+    // The assertion itself is a flow too, also for `singleton_parity`: the walks of a recreation
+    // are told apart by which assertions each of them outputs.
+    let mut assertions: Vec<HirId> = Vec::new();
+    let assertion_flow = |index: usize| -> Flow {
+        (
+            entrypoint,
+            vec!["(assertion)".to_string(), index.to_string()],
+            Vec::new(),
+        )
     };
     // Whether the puzzle checks where its coin comes from: an `AssertMyParentId`, or the parent
     // of the `coinid` that an `AssertMyCoinId` asserts, that's built from a `#[curried]` value.
@@ -3967,6 +4081,16 @@ fn unchecked_recreates(
         let mut amount = amount.unwrap_or_default();
         amount.extend(identity.map(same_value));
         amount.extend(exact);
+        if !amount.is_empty() {
+            let index = assertions
+                .iter()
+                .position(|known| *known == record.hir)
+                .unwrap_or_else(|| {
+                    assertions.push(record.hir);
+                    assertions.len() - 1
+                });
+            amount.push(assertion_flow(index));
+        }
         // What a fold may drop doesn't tie the amount of a coin that it keeps, and neither does
         // what's passed to a recursive call, which may not output it, nor what's only walked
         // for what it uses, which isn't in true output position (as for the pins of the
@@ -4191,7 +4315,7 @@ fn unchecked_recreates(
         // Every recreation is one for `singleton_parity`, whatever its amount is. One that's
         // walked more than once, such as through a helper that's called twice, keeps what's
         // asserted on every walk.
-        let own_amounts: Vec<(SymbolId, Vec<String>)> = exact_roots
+        let own_amounts: Vec<OwnAmount> = exact_roots
             .iter()
             .enumerate()
             .filter(|(index, _)| {
@@ -4205,10 +4329,27 @@ fn unchecked_recreates(
             .map(|(_, root)| root.clone())
             .collect();
         let wraps = amount.paths.iter().any(Alternative::chosen_elsewhere);
+        let walk = RecreationWalk {
+            own_amounts,
+            known_amount: known,
+            assertions: assertions
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| holds(first.region, &assertion_flow(*index)))
+                .map(|(_, hir)| *hir)
+                .collect(),
+        };
         match recreations.iter_mut().find(|other| other.hir == first.hir) {
             Some(other) => {
-                other.own_amounts.retain(|root| own_amounts.contains(root));
-                other.known_amount &= known;
+                if other.walks.len() >= WALK_CAP {
+                    let (merged, rest) = other.walks.split_at_mut(1);
+                    for walk in rest.iter().chain([&walk]) {
+                        merged[0].merge(walk);
+                    }
+                    other.walks.truncate(1);
+                } else if !other.walks.contains(&walk) {
+                    other.walks.push(walk);
+                }
                 other.wraps |= wraps;
                 other.kind = other.kind.max(kind);
             }
@@ -4217,8 +4358,7 @@ fn unchecked_recreates(
                 condition: classified.variant.clone(),
                 kind,
                 srcloc: srcloc.clone(),
-                own_amounts,
-                known_amount: known,
+                walks: vec![walk],
                 wraps,
             }),
         }
@@ -4734,7 +4874,7 @@ fn cast_reinterprets(db: &Database, cast: HirId, inner: HirId) -> bool {
 
 /// Whether a function is the `unchecked_cast` builtin, which has no source location, rather than one
 /// that shadows it.
-fn is_unchecked_cast(db: &Database, function: &FunctionSymbol) -> bool {
+pub(super) fn is_unchecked_cast(db: &Database, function: &FunctionSymbol) -> bool {
     function
         .name
         .as_ref()
@@ -5614,6 +5754,8 @@ struct Walker<'a> {
     /// a field access or a call is followed through the casts of what it's on. Structs are then
     /// examined by their type alone, like conditions are.
     casts_lost: bool,
+    /// Where the values that are read from the parameters are laid out (see `Positions`).
+    positions_of: Positions,
     regions: Vec<Region>,
     candidates: Vec<Candidate>,
     /// The struct initializers the walk is currently inside, outermost first, each with
@@ -6693,7 +6835,13 @@ impl Walker<'_> {
             .map(|entry| (entry.parameter, entry.path.clone()))
             .collect();
         let precise = base.pure && distinct.len() <= 1;
+        let step = match name {
+            "first" => Some([TypePath::First]),
+            "rest" => Some([TypePath::Rest]),
+            _ => None,
+        };
         let name = viewed_name(name, base.view, false);
+        let positions = &self.positions_of;
         // Extending the path is only sound when the base is a single precise projection
         // chain: projecting an impure value (a constructed container, a merged aggregate)
         // would invent a path segment that a binding elsewhere could then appear to cover.
@@ -6702,6 +6850,8 @@ impl Walker<'_> {
             let mut path = entry.path.clone();
             if precise {
                 path.push(name.clone());
+                let steps = step.as_ref().map(|step| &step[..]);
+                note_position(positions, entry.parameter, &entry.path, &path, steps);
             }
             Entry {
                 parameter: entry.parameter,
@@ -6782,15 +6932,16 @@ impl Walker<'_> {
             },
             Hir::FieldAccess(access) => {
                 let base = self.value_of(access.value, env, depth.saturating_sub(1));
-                let (name, structural) = match &access.kind {
-                    FieldKind::Path(_) => (access.name.as_str(), true),
-                    FieldKind::Length => ("length", false),
+                let (name, structural, steps) = match &access.kind {
+                    FieldKind::Path(steps) => (access.name.as_str(), true, Some(&steps[..])),
+                    FieldKind::Length => ("length", false, None),
                 };
                 let is_struct = self
                     .db
                     .hir_type(access.value)
                     .is_none_or(|ty| may_be_struct(self.db, ty));
-                value = read_field(&base, name, is_struct, structural);
+                let positions = (&self.positions_of, steps);
+                value = read_field(&base, name, is_struct, structural, positions);
             }
             Hir::Struct(initializer) => {
                 for field in &initializer.fields {
@@ -7255,7 +7406,9 @@ impl Walker<'_> {
         names
             .into_iter()
             .map(|name| {
-                let field_value = read_field(&base_value, &name, is_struct, true);
+                // Where the fields that are taken over are isn't followed here
+                let positions = (&self.positions_of, None);
+                let field_value = read_field(&base_value, &name, is_struct, true, positions);
                 (name, field_value)
             })
             .collect()
@@ -7269,7 +7422,8 @@ impl Walker<'_> {
             if let Some((name, length, field_type)) =
                 ty.and_then(|ty| struct_field_at(self.db, ty, path))
             {
-                value = read_field(&value, &name, true, true);
+                let positions = (&self.positions_of, Some(&path[..length]));
+                value = read_field(&value, &name, true, true, positions);
                 ty = field_type;
                 path = &path[length..];
                 continue;
@@ -7278,7 +7432,8 @@ impl Walker<'_> {
                 TypePath::First => "first",
                 TypePath::Rest => "rest",
             };
-            value = read_field(&value, name, false, true);
+            let positions = (&self.positions_of, Some(&path[..1]));
+            value = read_field(&value, name, false, true, positions);
             ty = ty.and_then(|ty| match types_at(self.db, ty, &[step], &[]).0[..] {
                 [part] => Some(part),
                 _ => None,
@@ -11756,8 +11911,15 @@ impl Walker<'_> {
 
 /// The value of a field that's read from a value: what the field resolves to through the value's
 /// constructor, and anything else extends every path that the value may hold. A length isn't a
-/// part of the value (`structural` is unset).
-fn read_field(base: &Value, name: &str, is_struct: bool, structural: bool) -> Value {
+/// part of the value (`structural` is unset). The steps that the read is compiled to are noted
+/// for the path that it extends (see `note_position`).
+fn read_field(
+    base: &Value,
+    name: &str,
+    is_struct: bool,
+    structural: bool,
+    (positions, steps): (&Positions, Option<&[TypePath]>),
+) -> Value {
     if structural && let Some(field) = base.fields.get(name) {
         return field.clone();
     }
@@ -11783,6 +11945,7 @@ fn read_field(base: &Value, name: &str, is_struct: bool, structural: bool) -> Va
         let mut path = entry.path.clone();
         if precise {
             path.push(name.clone());
+            note_position(positions, entry.parameter, &entry.path, &path, steps);
         }
         Entry {
             parameter: entry.parameter,

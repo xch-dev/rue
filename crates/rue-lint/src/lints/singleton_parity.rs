@@ -26,9 +26,11 @@
 //! - **The coin's own amount isn't odd.** On some path that creates the coin, no value that's
 //!   asserted to be the coin's amount (by an `AssertMyAmount`, or by an `AssertMyCoinId` whose
 //!   id is built with `coinid`, as it is) is required to be odd by an `assert` or the condition
-//!   of an `if` around it. This is only asked of a puzzle that checks where its coin comes from
-//!   (an `AssertMyParentId`, or the parent of an asserted `coinid`, that's built from a
-//!   `#[curried]` value) or that computes the parity of its own amount: a layer that does
+//!   of an `if` around it. Values are told apart by where they're laid out in the solution, not
+//!   by the names of their fields, so a check of `(claim as Swapped).amount` is a check of
+//!   whatever `Swapped` has there. This is only asked of a puzzle that checks where its coin
+//!   comes from (an `AssertMyParentId`, or the parent of an asserted `coinid`, that's built from
+//!   a `#[curried]` value) or that computes the parity of its own amount: a layer that does
 //!   neither lives inside of a singleton, which has the rule.
 //!
 //! The analysis ([`rue_hir::solution_flows`]) shares the walk of `malleable_condition`,
@@ -36,7 +38,8 @@
 //! are recreated and what's asserted, and counts and reads conditions in a pass of its own.
 //!
 //! Known limits (see the analysis's module docs): a layer whose parity rule isn't recognized
-//! (a parity that's computed in another way than `% 2` or `& 1`, or of an amount that isn't read
+//! (a parity that's computed in another way than `% 2` or `& 1`, with a modulus that's a
+//! parameter, by a function that the layer is given as a value, or of an amount that isn't read
 //! as the field of a `CreateCoin`) isn't judged; an odd output that's left unwrapped isn't found,
 //! and neither is a spend without any odd output; an own amount that the puzzle knows without
 //! the solution isn't checked to be odd; a layer that neither checks its parent nor computes the
@@ -45,8 +48,10 @@
 //! kept in another way than the two shapes (a count that's compared at the end, a flag in a
 //! struct or in the state of a fold, a function that reaches itself through another one) is
 //! reported, and so are a coin that's built and dropped, a parity that's compared in another way
-//! than with 0 or 1 by `==` or `!=`, and a check of the own amount that's inside of a function
-//! that calls itself or only evaluated some of the time.
+//! than with 0 or 1 by `==` or `!=`, a check of the own amount that's inside of a function that
+//! calls itself or only evaluated some of the time, an own amount that's read through an `as`
+//! cast to another layout, and a helper that checks and asserts its argument where it's called
+//! once for each of two amounts.
 
 use std::collections::HashSet;
 

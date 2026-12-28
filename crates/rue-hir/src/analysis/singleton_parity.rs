@@ -24,10 +24,12 @@
 //!
 //! **Which layers are judged.** Only one with a parity rule: a path that builds the coin also
 //! computes the parity of a `CreateCoin`'s amount (`amount % 2` or `amount & 1`, of the field
-//! that's laid out where opcode 51 reads its amount, also in a helper that's given the amount),
-//! or the layer wraps a coin of its inner puzzle and computes the parity of the amount that it
-//! asserts to be its own. A layer with no parity rule, such as a CAT's, wraps every coin by
-//! design. The parity of anything else, such as a merkle path, is no rule.
+//! that's laid out where opcode 51 reads its amount, also in a helper that's given the amount,
+//! by itself or in a struct that's built for it, or through one that returns it), or the layer
+//! wraps a coin of its inner puzzle and computes the parity of the amount that it asserts to be
+//! its own. The 2 and the 1 can be literals, named constants or the atoms themselves
+//! (`0x01 as Int`). A layer with no parity rule, such as a CAT's, wraps every coin by design.
+//! The parity of anything else, such as a merkle path, is no rule.
 //!
 //! **At most one.** A path through the entrypoint that builds two recreations, or one any number
 //! of times, is reported at each of them. A function that calls itself is summarized by what one
@@ -42,18 +44,44 @@
 //! **The own amount.** Every path that builds the coin has to require one of the values that are
 //! asserted to be the coin's amount to be odd. This is only asked of a puzzle that checks where
 //! its coin comes from, or that computes the parity of its own amount in a layer that wraps: one
-//! that does neither lives inside of a singleton, which has the rule.
+//! that does neither lives inside of a singleton, which has the rule. A `CreateCoin` that's
+//! reached in more than one way, such as the one in a helper that two branches call, has what's
+//! asserted for each of them (`RecreationWalk`), since each of the two spends asserts its own
+//! amount. A path is held to the walks that it can be a path of: those whose assertions it
+//! builds, all of them. That's every walk for a path that builds no walk's assertions, or that
+//! stands for any number of calls.
 //!
 //! What a path requires is read from `assert`s and from the conditions of the `if`s around it:
 //! `a & b` and `a && b` require both, `a | b` and `a || b` require what both sides do, `!a`
-//! requires the opposite, and a call of a function whose body is one expression requires what
-//! that does of its arguments. A value is odd where `value % 2` or `value & 1` is compared with 0
-//! or 1 by `==` or `!=`. What's only evaluated some of the time requires nothing: the right
-//! operand of `&&` and `||`, and an argument of an `inline fn`. Neither does what a function
-//! that calls itself requires, which is so for one of its calls.
+//! requires the opposite, `a == true` requires `a`, a literal `false` adds nothing to the other
+//! side of an `||` or the other branch of an `if`, and a call of a function whose body is one
+//! expression, or returns one, requires what that does of its arguments. A value is odd where
+//! `value % 2` or `value & 1` is compared with 0 or 1 by `==` or `!=`. Since `==` compares
+//! atoms, the 0 or 1 has to be the atom that the parity is computed as: `0x00` is neither. What's
+//! only evaluated some of the time requires nothing: the right operand of `&&` and `||`, and an
+//! argument of an `inline fn`. If that code always raises, the path that skips it still goes
+//! on. Neither does what a function that calls itself requires, which is so for one of its
+//! calls.
+//!
+//! **Which value is which.** A value is the parameter that it's read from and where it's laid
+//! out in it (`Place`): the steps that its reads are compiled to, not the names of the fields.
+//! A cast and `unchecked_cast` change nothing about where a value is, so both are looked
+//! through, and `(claim as Swapped).amount` is whatever `Swapped` has there, which is another
+//! value than `claim.amount` if the two structs order their fields differently. What's read
+//! from a tuple, a list or a struct that's written out is the value that was put there. The
+//! other walk notes the same steps for the values that it finds asserted
+//! (`OwnAmount::position`), and an asserted value without them matches no check.
+//!
+//! **Bounds.** 200,000 steps, where a node is one step and four pairs of paths are another:
+//! where one piece of code follows another, every path through the first is put together with
+//! every path through the second, which is what the pass spends its time on. Past the budget
+//! the lint says that the function wasn't judged. 256 paths are kept apart, and 4,096 pairs.
+//! Past either, the paths that build, assert and call the same are merged into one that
+//! requires what all of them do, which can only lose a check.
 //!
 //! Known limits. Silent where there may be harm: a parity that's computed in another way
-//! (`divmod`, a shift), or of an amount that isn't read as the field of a `CreateCoin`, makes no
+//! (`divmod`, a shift, a modulus that's a parameter of a helper), by a function that the layer
+//! is given as a value, or of an amount that isn't read as the field of a `CreateCoin`, makes no
 //! parity rule, so the layer isn't judged; an odd output that's left unwrapped (a layer that
 //! wraps the output of amount 1, say) isn't found; that an odd output exists at all isn't
 //! checked; an own amount that the puzzle knows without the solution isn't checked to be odd; a
@@ -65,22 +93,30 @@
 //! coins that are built, so one that's built and dropped counts, and so does a coin for another
 //! puzzle whose hash is computed from a `#[curried]` value; a limit that's kept in another way
 //! than the two shapes (a count that's compared at the end, a flag in a struct, a tuple or the
-//! state of a fold, a flag that's compared with `false`); a parity that's compared in another
-//! way (`value & 1 > 0`, a bit that's cast to `Bool`); a check of the own amount inside of a
-//! function that calls itself, or behind more than a few bindings; an asserted amount that an
-//! `if` chooses, or that's asserted by an id that's hashed with `sha256` instead of `coinid`,
-//! which isn't known to be asserted as it is. Two coins that are the same value aren't counted
-//! twice: the chain rejects a spend that creates one coin twice.
+//! state of a fold); a parity that's compared in another way (`value & 1 > 0`, a bit that's
+//! cast to `Bool`, a `match` on it); a check of the own amount inside of a function that calls
+//! itself, behind more than a few bindings, or on a path whose other branch returns before the
+//! coin is built by another `if` on the same condition (what one condition says about the next
+//! isn't followed); an asserted amount that an `if` chooses, that's read through an `as` cast
+//! to another layout, that's read by the same names in two layouts of one parameter, or that's
+//! asserted by an id that's hashed with `sha256` instead of `coinid`, none of which is known to
+//! be asserted as it is; two walks of one recreation that output the same assertion (a helper
+//! that checks and asserts its argument, called once for each amount), which aren't told apart,
+//! and an assertion that's built before the branches part, which counts for both; and a
+//! recreation that every path of this pass raises before, which is judged as built on a path
+//! that requires nothing. Two coins that are the same value aren't counted twice: the chain
+//! rejects a spend that creates one coin twice.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use num_bigint::BigInt;
 use rue_diagnostic::SrcLoc;
+use rue_types::TypePath;
 
 use super::solution_taint::{
     CREATE_COIN, RecreateKind, Recreation, SECOND_ARGUMENT, field_paths, is_std_tree_hash,
-    value_type, variant_opcode,
+    is_unchecked_cast, value_type, variant_opcode,
 };
 use crate::{
     BinaryOp, Block, Database, FieldKind, FunctionCall, FunctionKind, FunctionSymbol, Hir, HirId,
@@ -92,6 +128,16 @@ const STEP_BUDGET: usize = 200_000;
 
 /// How many paths are kept apart before they're merged into one that holds what all of them do.
 const PATH_CAP: usize = 256;
+
+/// How many pairs of paths are put together where one piece of code follows another. Past that,
+/// the paths of each are merged first, down to `SIDE_CAP`.
+const PAIR_CAP: usize = 4096;
+
+/// How many paths each of two pieces of code keeps where their pairs are too many.
+const SIDE_CAP: usize = 64;
+
+/// How many pairs of paths cost as much as one node, for the step budget.
+const PAIRS_PER_STEP: usize = 4;
 
 /// How far a value is followed through bindings, casts and calls to find what it is.
 const FOLLOW_DEPTH: usize = 32;
@@ -122,8 +168,14 @@ pub struct SingletonParity {
     pub srcloc: SrcLoc,
 }
 
-/// A value by where it comes from: a parameter and the fields that are read from it.
-type Root = (SymbolId, Vec<String>);
+/// A value by where it comes from: a parameter and the steps from its value to where the value
+/// is laid out in it. Not the names of the fields that are read: a cast gives the same name to
+/// another part of the value, and two reads are of one value only if they end in the same place.
+type Place = (SymbolId, Vec<TypePath>);
+
+/// A place, as its index in `Analysis::places`: the paths hold sets of them, which are copied
+/// and compared all the time, and the steps into a wide struct are long.
+type Root = u32;
 
 /// What a function passes for one of its parameters when it calls itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -146,6 +198,8 @@ struct Path {
     tested: BTreeSet<Root>,
     /// Whether it computes the parity of a `CreateCoin`'s amount.
     coin_parity: bool,
+    /// The assertions of the coin's own amount that it builds (see `Analysis::assertions`).
+    asserts: BTreeSet<usize>,
     /// The parameters that it requires to be false.
     falsy: BTreeSet<SymbolId>,
     /// The calls of the function that's being evaluated to itself: what each passes for every
@@ -172,16 +226,17 @@ impl Path {
         Self {
             sites,
             unbounded: self.unbounded || next.unbounded,
-            odd: self.odd.union(&next.odd).cloned().collect(),
-            tested: self.tested.union(&next.tested).cloned().collect(),
+            odd: self.odd.union(&next.odd).copied().collect(),
+            tested: self.tested.union(&next.tested).copied().collect(),
             coin_parity: self.coin_parity || next.coin_parity,
+            asserts: self.asserts.union(&next.asserts).copied().collect(),
             falsy: self.falsy.union(&next.falsy).copied().collect(),
             calls,
         }
     }
 
     fn require(&mut self, facts: &Facts) {
-        self.odd.extend(facts.odd.iter().cloned());
+        self.odd.extend(facts.odd.iter().copied());
         self.falsy.extend(facts.falsy.iter().copied());
     }
 }
@@ -191,19 +246,38 @@ impl Path {
 struct Facts {
     odd: BTreeSet<Root>,
     falsy: BTreeSet<SymbolId>,
+    /// Whether the condition never is what's asked of it, such as a `false` that's asked to be
+    /// true. Anything holds where that would be, so it adds nothing to the other side of an
+    /// `||`, or to the other branch of an `if`.
+    never: bool,
 }
 
 impl Facts {
+    fn never() -> Self {
+        Self {
+            never: true,
+            ..Self::default()
+        }
+    }
+
     fn both(mut self, other: Self) -> Self {
         self.odd.extend(other.odd);
         self.falsy.extend(other.falsy);
+        self.never |= other.never;
         self
     }
 
     fn either(self, other: &Self) -> Self {
+        if self.never {
+            return other.clone();
+        }
+        if other.never {
+            return self;
+        }
         Self {
-            odd: self.odd.intersection(&other.odd).cloned().collect(),
+            odd: self.odd.intersection(&other.odd).copied().collect(),
             falsy: self.falsy.intersection(&other.falsy).copied().collect(),
+            never: false,
         }
     }
 }
@@ -228,17 +302,10 @@ impl Flow {
         }
     }
 
-    fn then(self, next: &Self) -> Self {
-        let mut paths = Vec::new();
-        let mut returned = self.returned;
-        for path in &self.paths {
-            paths.extend(next.paths.iter().map(|after| path.then(after)));
-            returned.extend(next.returned.iter().map(|after| path.then(after)));
-        }
-        Self {
-            paths: merged(paths),
-            returned: merged(returned),
-        }
+    /// Whether the code does nothing that's kept: its one path reaches the end, having built
+    /// and required nothing.
+    fn is_one(&self) -> bool {
+        self.returned.is_empty() && self.paths.len() == 1 && self.paths[0] == Path::default()
     }
 
     fn or(mut self, other: Self) -> Self {
@@ -258,11 +325,15 @@ impl Flow {
     }
 
     /// The same paths for code that may not be evaluated: what it requires doesn't hold where
-    /// it isn't, and what it builds may still be built.
+    /// it isn't, and what it builds may still be built. Code that always raises leaves no path
+    /// of its own, but the one that skips it goes on.
     fn optional(mut self) -> Self {
         for path in self.paths.iter_mut().chain(&mut self.returned) {
             path.odd.clear();
             path.falsy.clear();
+        }
+        if self.paths.is_empty() {
+            self.paths.push(Path::default());
         }
         Self {
             paths: merged(self.paths),
@@ -271,11 +342,16 @@ impl Flow {
     }
 }
 
-/// The paths without those that are the same. Once there are too many, those that build and
-/// call the same are merged into one that requires what all of them do, which loses nothing
-/// about how many coins are built. If that's still too many, they're all merged into one path
-/// that builds what any of them does, any number of times.
+/// The paths without those that are the same, and no more than `PATH_CAP` of them.
 fn merged(paths: Vec<Path>) -> Vec<Path> {
+    reduced(paths, PATH_CAP)
+}
+
+/// The paths without those that are the same. Once there are more than the cap, those that
+/// build, assert and call the same are merged into one that requires what all of them do, which
+/// loses nothing about how many coins are built. If that's still too many, they're all merged
+/// into one path that builds what any of them does, any number of times.
+fn reduced(paths: Vec<Path>, cap: usize) -> Vec<Path> {
     let mut seen = HashSet::new();
     let mut distinct: Vec<Path> = Vec::new();
     for path in paths {
@@ -283,7 +359,7 @@ fn merged(paths: Vec<Path>) -> Vec<Path> {
             distinct.push(path);
         }
     }
-    if distinct.len() <= PATH_CAP {
+    if distinct.len() <= cap {
         return distinct;
     }
     let mut groups: Vec<Path> = Vec::new();
@@ -291,11 +367,12 @@ fn merged(paths: Vec<Path>) -> Vec<Path> {
         let group = groups.iter_mut().find(|group| {
             group.sites == path.sites
                 && group.unbounded == path.unbounded
+                && group.asserts == path.asserts
                 && group.calls == path.calls
         });
         match group {
             Some(group) => {
-                group.odd = group.odd.intersection(&path.odd).cloned().collect();
+                group.odd = group.odd.intersection(&path.odd).copied().collect();
                 group.falsy = group.falsy.intersection(&path.falsy).copied().collect();
                 group.tested.extend(path.tested);
                 group.coin_parity |= path.coin_parity;
@@ -303,16 +380,17 @@ fn merged(paths: Vec<Path>) -> Vec<Path> {
             None => groups.push(path),
         }
     }
-    if groups.len() <= PATH_CAP {
+    if groups.len() <= cap {
         return groups;
     }
     let mut all = groups[0].clone();
     for path in &groups[1..] {
         all.sites.extend(&path.sites);
-        all.odd = all.odd.intersection(&path.odd).cloned().collect();
+        all.odd = all.odd.intersection(&path.odd).copied().collect();
         all.falsy = all.falsy.intersection(&path.falsy).copied().collect();
-        all.tested.extend(path.tested.iter().cloned());
+        all.tested.extend(path.tested.iter().copied());
         all.coin_parity |= path.coin_parity;
+        all.asserts.extend(path.asserts.iter().copied());
         all.calls.extend(path.calls.iter().cloned());
     }
     all.sites.sort_unstable();
@@ -344,6 +422,17 @@ pub(super) fn singleton_parities(
             .enumerate()
             .map(|(index, recreation)| (recreation.hir, index))
             .collect(),
+        assertions: recreations
+            .iter()
+            .flat_map(|recreation| &recreation.walks)
+            .flat_map(|walk| walk.assertions.iter().copied())
+            .collect::<BTreeSet<HirId>>()
+            .into_iter()
+            .enumerate()
+            .map(|(index, hir)| (hir, index))
+            .collect(),
+        places: Vec::new(),
+        roots: HashMap::new(),
         stack: Vec::new(),
         summaries: HashMap::new(),
         reentered: HashSet::new(),
@@ -357,22 +446,59 @@ pub(super) fn singleton_parities(
     if analysis.exceeded {
         return (Vec::new(), true);
     }
-    let incomplete = incomplete && analysis.coin_parity;
+    let coin_parity = analysis.coin_parity;
+    let incomplete = incomplete && coin_parity;
 
     let mut findings: Vec<SingletonParity> = Vec::new();
     for (index, recreation) in recreations.iter().enumerate() {
-        let building: Vec<&Path> = paths
+        let mut building: Vec<&Path> = paths
             .iter()
             .filter(|path| path.sites.contains(&index))
             .collect();
-        let own: BTreeSet<Root> = recreation.own_amounts.iter().cloned().collect();
+        // A recreation that the other walk outputs is built on some path. If this one found
+        // none, every path that it follows raises before it gets there, or it lost the path, and
+        // nothing is known about the coin: it's judged as built once in a layer that has a parity
+        // rule, on a path that requires nothing
+        let unseen = Path {
+            sites: vec![index],
+            coin_parity: true,
+            ..Path::default()
+        };
+        if building.is_empty() {
+            building.push(&unseen);
+        }
+        // What each walk of the recreation asserts, by place. An asserted value that isn't
+        // known to be laid out anywhere is one that no check is known to be of, and a place
+        // that the pass never came by is one that no path says anything about.
+        let walks: Vec<(BTreeSet<Root>, BTreeSet<usize>)> = recreation
+            .walks
+            .iter()
+            .map(|walk| {
+                let own = walk
+                    .own_amounts
+                    .iter()
+                    .filter_map(|amount| {
+                        let place = (amount.parameter, amount.position.clone()?);
+                        analysis.roots.get(&place).copied()
+                    })
+                    .collect();
+                let assertions = walk
+                    .assertions
+                    .iter()
+                    .filter_map(|hir| analysis.assertions.get(hir).copied())
+                    .collect();
+                (own, assertions)
+            })
+            .collect();
         // The parity of its own amount is a rule about which coin continues the lineage only
         // for a layer that wraps a coin of its inner puzzle: a vault that takes even amounts
         // creates the one coin that it computes
         let tests_own = recreation.wraps
-            && building
-                .iter()
-                .any(|path| path.tested.intersection(&own).next().is_some());
+            && building.iter().any(|path| {
+                walks
+                    .iter()
+                    .any(|(own, _)| path.tested.intersection(own).next().is_some())
+            });
         // Only a layer that has a parity rule is judged by the others
         if !tests_own && !building.iter().any(|path| path.coin_parity) {
             continue;
@@ -394,13 +520,42 @@ pub(super) fn singleton_parities(
         }
         // A layer that doesn't check where its coin comes from, and has no rule about its own
         // amount, is one that lives inside of a singleton, which has the rule
-        if (lineage || tests_own)
-            && !recreation.known_amount
-            && building
-                .iter()
-                .any(|path| path.odd.intersection(&own).next().is_none())
-        {
-            report(ParityRule::OwnAmount, recreation.own_amounts.clone());
+        if !(lineage || tests_own) {
+            continue;
+        }
+        // Every path has to require what's asserted in each walk that it can be a path of: one
+        // whose assertions it all builds. Which those are isn't known for a path that stands
+        // for any number of calls, so that one can be a path of any walk, and so can one that
+        // builds no walk's assertions, which is a path that this pass didn't follow as the
+        // other one did.
+        let mut unchecked: Vec<usize> = Vec::new();
+        for path in &building {
+            let of_walk =
+                |index: &usize| !path.unbounded && walks[*index].1.is_subset(&path.asserts);
+            let mut of: Vec<usize> = (0..walks.len()).filter(of_walk).collect();
+            if of.is_empty() {
+                of = (0..walks.len()).collect();
+            }
+            for index in of {
+                let checked = recreation.walks[index].known_amount
+                    || path.odd.intersection(&walks[index].0).next().is_some();
+                if !checked && !unchecked.contains(&index) {
+                    unchecked.push(index);
+                }
+            }
+        }
+        if !unchecked.is_empty() {
+            unchecked.sort_unstable();
+            let mut amounts: Vec<(SymbolId, Vec<String>)> = Vec::new();
+            for index in unchecked {
+                for amount in &recreation.walks[index].own_amounts {
+                    let shown = (amount.parameter, amount.path.clone());
+                    if !amounts.contains(&shown) {
+                        amounts.push(shown);
+                    }
+                }
+            }
+            report(ParityRule::OwnAmount, amounts);
         }
     }
     findings.sort_by_key(|finding| {
@@ -417,6 +572,12 @@ struct Analysis<'a> {
     db: &'a mut Database,
     /// The recreations, by the struct initializer that builds each.
     sites: HashMap<HirId, usize>,
+    /// The assertions of the coin's own amount that tell the walks of a recreation apart (see
+    /// `RecreationWalk::assertions`), by the struct initializer that builds each.
+    assertions: HashMap<HirId, usize>,
+    /// The places that the paths say something about (see `Root`), and the index of each.
+    places: Vec<Place>,
+    roots: HashMap<Place, Root>,
     /// The functions whose bodies are being evaluated, innermost last.
     stack: Vec<SymbolId>,
     /// What a call of each function from outside of it does, with the values that it requires to
@@ -466,6 +627,16 @@ impl Analysis<'_> {
         summary
     }
 
+    fn intern(&mut self, place: Place) -> Root {
+        if let Some(&root) = self.roots.get(&place) {
+            return root;
+        }
+        let root = u32::try_from(self.places.len()).unwrap_or(u32::MAX);
+        self.places.push(place.clone());
+        self.roots.insert(place, root);
+        root
+    }
+
     fn summarize(&self, symbol: SymbolId, function: &FunctionSymbol, raw: Vec<Path>) -> Vec<Path> {
         let recursive = raw.iter().any(|path| !path.calls.is_empty());
         if !recursive && !self.reentered.contains(&symbol) {
@@ -481,12 +652,18 @@ impl Analysis<'_> {
         let coin_parity = raw.iter().any(|path| path.coin_parity);
         let tested: BTreeSet<Root> = raw
             .iter()
-            .flat_map(|path| path.tested.iter().cloned())
+            .flat_map(|path| path.tested.iter().copied())
+            .collect();
+        // Which of its calls builds an assertion isn't kept either, so every path may have
+        let asserts: BTreeSet<usize> = raw
+            .iter()
+            .flat_map(|path| path.asserts.iter().copied())
             .collect();
         if sites.is_empty() {
             return vec![Path {
                 tested,
                 coin_parity,
+                asserts,
                 ..Path::default()
             }];
         }
@@ -514,12 +691,16 @@ impl Analysis<'_> {
                         })
                 })
             });
-        let mut summary = vec![Path::default()];
+        let mut summary = vec![Path {
+            asserts: asserts.clone(),
+            ..Path::default()
+        }];
         if !self.reentered.contains(&symbol) && linear && (last || flagged) {
             summary.extend(sites.into_iter().map(|site| Path {
                 sites: vec![site],
                 tested: tested.clone(),
                 coin_parity,
+                asserts: asserts.clone(),
                 ..Path::default()
             }));
         } else {
@@ -528,10 +709,50 @@ impl Analysis<'_> {
                 unbounded: true,
                 tested,
                 coin_parity,
+                asserts,
                 ..Path::default()
             });
         }
         summary
+    }
+
+    /// One piece of code after another: every path through the first goes on along every path
+    /// through the second, and what returns from the first doesn't get to the second. The pairs
+    /// are what the pass spends its time on, so they count against the step budget, and where
+    /// there are too many of them the paths of each side are merged first.
+    fn then(&mut self, mut flow: Flow, next: &Flow) -> Flow {
+        // Most code builds and requires nothing
+        if next.is_one() {
+            return flow;
+        }
+        if flow.is_one() {
+            return next.clone();
+        }
+        let fewer;
+        let mut next = next;
+        if flow.paths.len() * (next.paths.len() + next.returned.len()) > PAIR_CAP {
+            flow.paths = reduced(flow.paths, SIDE_CAP);
+            fewer = Flow {
+                paths: reduced(next.paths.clone(), SIDE_CAP),
+                returned: reduced(next.returned.clone(), SIDE_CAP),
+            };
+            next = &fewer;
+        }
+        self.steps += flow.paths.len() * (next.paths.len() + next.returned.len()) / PAIRS_PER_STEP;
+        if self.steps > STEP_BUDGET {
+            self.exceeded = true;
+            return flow;
+        }
+        let mut paths = Vec::new();
+        let mut returned = flow.returned;
+        for path in &flow.paths {
+            paths.extend(next.paths.iter().map(|after| path.then(after)));
+            returned.extend(next.returned.iter().map(|after| path.then(after)));
+        }
+        Flow {
+            paths: merged(paths),
+            returned: merged(returned),
+        }
     }
 
     fn walk(&mut self, hir: HirId) -> Flow {
@@ -556,15 +777,23 @@ impl Analysis<'_> {
                 let when_false = self.implied(*condition, false, FOLLOW_DEPTH);
                 let then = self.walk(*then).require(&when_true);
                 let else_ = self.walk(*else_).require(&when_false);
-                condition_flow.then(&then.or(else_))
+                self.then(condition_flow, &then.or(else_))
             }
             Hir::Struct(_) => {
                 let mut flow = self.children(&node);
                 if let Some(&site) = self.sites.get(&hir) {
-                    flow = flow.then(&Flow::of(Path {
+                    let built = Flow::of(Path {
                         sites: vec![site],
                         ..Path::default()
-                    }));
+                    });
+                    flow = self.then(flow, &built);
+                }
+                if let Some(&assertion) = self.assertions.get(&hir) {
+                    let built = Flow::of(Path {
+                        asserts: BTreeSet::from([assertion]),
+                        ..Path::default()
+                    });
+                    flow = self.then(flow, &built);
                 }
                 flow
             }
@@ -576,7 +805,7 @@ impl Analysis<'_> {
             Hir::Binary(BinaryOp::And | BinaryOp::Or, left, right) => {
                 let left = self.walk(*left);
                 let right = self.walk(*right).optional();
-                left.then(&right)
+                self.then(left, &right)
             }
             Hir::Binary(op, left, right) => {
                 let mut flow = self.children(&node);
@@ -587,8 +816,11 @@ impl Analysis<'_> {
                         coin_parity,
                         ..Path::default()
                     };
-                    path.tested.extend(self.root(value, FOLLOW_DEPTH));
-                    flow = flow.then(&Flow::of(path));
+                    if let Some(place) = self.root(value) {
+                        let root = self.intern(place);
+                        path.tested.insert(root);
+                    }
+                    flow = self.then(flow, &Flow::of(path));
                 }
                 flow
             }
@@ -600,7 +832,7 @@ impl Analysis<'_> {
         let mut flow = Flow::one();
         for child in node.children() {
             let next = self.walk(child);
-            flow = flow.then(&next);
+            flow = self.then(flow, &next);
         }
         flow
     }
@@ -613,13 +845,13 @@ impl Analysis<'_> {
                 return flow;
             }
             let next = self.statement(statement);
-            flow = flow.then(&next);
+            flow = self.then(flow, &next);
         }
         if !flow.paths.is_empty()
             && let Some(body) = block.body
         {
             let next = self.walk(body);
-            flow = flow.then(&next);
+            flow = self.then(flow, &next);
         }
         flow
     }
@@ -641,7 +873,7 @@ impl Analysis<'_> {
                 let when_true = self.implied(statement.condition, true, FOLLOW_DEPTH);
                 let when_false = self.implied(statement.condition, false, FOLLOW_DEPTH);
                 let then = self.walk(statement.then).require(&when_true);
-                condition.then(&then.or(Flow::one().require(&when_false)))
+                self.then(condition, &then.or(Flow::one().require(&when_false)))
             }
             Statement::Return(hir, _) => {
                 let flow = self.walk(*hir);
@@ -697,9 +929,13 @@ impl Analysis<'_> {
             unbounded,
             tested: summary
                 .iter()
-                .flat_map(|path| path.tested.iter().cloned())
+                .flat_map(|path| path.tested.iter().copied())
                 .collect(),
             coin_parity: summary.iter().any(|path| path.coin_parity),
+            asserts: summary
+                .iter()
+                .flat_map(|path| path.asserts.iter().copied())
+                .collect(),
             ..Path::default()
         })
     }
@@ -767,7 +1003,7 @@ impl Analysis<'_> {
             if inline {
                 next = next.optional();
             }
-            flow = flow.then(&next);
+            flow = self.then(flow, &next);
         }
         let (Some(symbol), Some(function)) = (callee, function) else {
             return flow;
@@ -795,20 +1031,25 @@ impl Analysis<'_> {
             self.reenter(symbol, index)
         } else {
             let summary = self.summary(symbol);
+            // Naming each of its paths by the caller's values costs about what a pair does
+            self.steps += summary.len() / PAIRS_PER_STEP;
             let mut paths: Vec<Path> = Vec::new();
             for path in summary.iter() {
                 let mut path_in_caller = self.in_caller(path, &function, call);
                 // A helper that computes the parity of its parameter computes that of a
                 // `CreateCoin`'s amount where it's given one
-                for (parameter, fields) in &path.tested {
+                for &root in &path.tested {
+                    let (parameter, steps) = self.places[root as usize].clone();
                     let index = function
                         .fixed_parameters()
                         .iter()
-                        .position(|fixed| fixed == parameter);
+                        .position(|fixed| *fixed == parameter);
+                    // The last argument of a call that isn't nil-terminated is spread
                     if let Some(index) = index
-                        && fields.is_empty()
+                        && (call.nil_terminated || index + 1 < call.args.len())
                         && let Some(&arg) = call.args.get(index)
-                        && self.is_coin_amount(arg, FOLLOW_DEPTH)
+                        && let Some(value) = self.written_at(arg, &steps, FOLLOW_DEPTH)
+                        && self.is_coin_amount(value, FOLLOW_DEPTH)
                     {
                         path_in_caller.coin_parity = true;
                         self.coin_parity = true;
@@ -821,7 +1062,20 @@ impl Analysis<'_> {
                 returned: Vec::new(),
             }
         };
-        flow.then(&called)
+        self.then(flow, &called)
+    }
+
+    /// The value that a call of `unchecked_cast` gives another type: like a cast, it's the same
+    /// value at run time.
+    fn recast(&self, call: &FunctionCall) -> Option<HirId> {
+        let symbol = self.callee(call.function, FOLLOW_DEPTH)?;
+        let Symbol::Function(function) = self.db.symbol(symbol) else {
+            return None;
+        };
+        match call.args[..] {
+            [value] if call.nil_terminated && is_unchecked_cast(self.db, function) => Some(value),
+            _ => None,
+        }
     }
 
     /// What a function passes for a parameter when it calls itself.
@@ -834,7 +1088,7 @@ impl Analysis<'_> {
                 _ => break,
             }
         }
-        if self.root(arg, FOLLOW_DEPTH) == Some((parameter, Vec::new())) {
+        if self.root(arg) == Some((parameter, Vec::new())) {
             Passed::Same
         } else {
             Passed::Other
@@ -842,34 +1096,64 @@ impl Analysis<'_> {
     }
 
     /// A path of a callee, with what it requires named by the caller's values.
-    fn in_caller(&self, path: &Path, function: &FunctionSymbol, call: &FunctionCall) -> Path {
-        let argument = |root: &Root| self.argument_root(root, function, call);
+    fn in_caller(&mut self, path: &Path, function: &FunctionSymbol, call: &FunctionCall) -> Path {
         Path {
             sites: path.sites.clone(),
             unbounded: path.unbounded,
-            odd: path.odd.iter().filter_map(argument).collect(),
-            tested: path.tested.iter().filter_map(argument).collect(),
+            odd: self.argument_roots(&path.odd, function, call),
+            tested: self.argument_roots(&path.tested, function, call),
             coin_parity: path.coin_parity,
-            falsy: path
-                .falsy
-                .iter()
-                .filter_map(|parameter| {
-                    let (root, fields) = argument(&(*parameter, Vec::new()))?;
-                    fields.is_empty().then_some(root)
-                })
-                .collect(),
+            asserts: path.asserts.clone(),
+            falsy: self.argument_flags(&path.falsy, function, call),
             calls: Vec::new(),
         }
     }
 
-    /// A value of a callee as the caller names it: what's read from a parameter is read from the
-    /// argument. A value that the callee captures is the same one in the caller.
-    fn argument_root(
-        &self,
-        root: &Root,
+    /// The values of a callee as the caller names them (see `argument_place`).
+    fn argument_roots(
+        &mut self,
+        roots: &BTreeSet<Root>,
         function: &FunctionSymbol,
         call: &FunctionCall,
-    ) -> Option<Root> {
+    ) -> BTreeSet<Root> {
+        let mut named = BTreeSet::new();
+        for &root in roots {
+            let place = self.places[root as usize].clone();
+            // A value that the callee captures is the same one in the caller
+            if !function.parameters.contains(&place.0) {
+                named.insert(root);
+            } else if let Some(place) = self.argument_place(&place, function, call) {
+                named.insert(self.intern(place));
+            }
+        }
+        named
+    }
+
+    /// The parameters of a callee that are given parameters of the caller, as those.
+    fn argument_flags(
+        &self,
+        flags: &BTreeSet<SymbolId>,
+        function: &FunctionSymbol,
+        call: &FunctionCall,
+    ) -> BTreeSet<SymbolId> {
+        flags
+            .iter()
+            .filter_map(|parameter| {
+                let (root, steps) =
+                    self.argument_place(&(*parameter, Vec::new()), function, call)?;
+                steps.is_empty().then_some(root)
+            })
+            .collect()
+    }
+
+    /// A value of a callee as the caller names it: what's read from a parameter is read from the
+    /// argument. A value that the callee captures is the same one in the caller.
+    fn argument_place(
+        &self,
+        root: &Place,
+        function: &FunctionSymbol,
+        call: &FunctionCall,
+    ) -> Option<Place> {
         let Some(index) = function
             .parameters
             .iter()
@@ -884,49 +1168,185 @@ impl Analysis<'_> {
         if !call.nil_terminated && index + 1 >= call.args.len() {
             return None;
         }
-        let (parameter, mut fields) = self.root(*call.args.get(index)?, FOLLOW_DEPTH)?;
-        fields.extend(root.1.iter().cloned());
-        Some((parameter, fields))
+        self.root_at(*call.args.get(index)?, &root.1, FOLLOW_DEPTH)
     }
 
     /// The parameter that a value is, or is read from, through bindings and casts.
-    fn root(&self, hir: HirId, depth: usize) -> Option<Root> {
-        if depth == 0 {
-            return None;
-        }
-        match self.db.hir(hir) {
-            Hir::Cast(inner) => self.root(*inner, depth - 1),
-            Hir::Block(block) if block.statements.is_empty() => self.root(block.body?, depth - 1),
-            Hir::Reference(symbol) => match self.db.symbol(*symbol) {
-                Symbol::Parameter(_) => Some((*symbol, Vec::new())),
-                Symbol::Binding(binding) => self.root(binding.value.hir, depth - 1),
-                _ => None,
-            },
-            Hir::FieldAccess(access) if matches!(access.kind, FieldKind::Path(_)) => {
-                let (parameter, mut fields) = self.root(access.value, depth - 1)?;
-                fields.push(access.name.clone());
-                Some((parameter, fields))
+    fn root(&self, hir: HirId) -> Option<Place> {
+        self.root_at(hir, &[], FOLLOW_DEPTH)
+    }
+
+    /// The same for what's laid out at the steps from a value.
+    fn root_at(&self, hir: HirId, steps: &[TypePath], depth: usize) -> Option<Place> {
+        let (value, steps) = self.part(hir, steps, depth);
+        match self.db.hir(value) {
+            Hir::Reference(symbol) if matches!(self.db.symbol(*symbol), Symbol::Parameter(_)) => {
+                Some((*symbol, steps))
             }
             _ => None,
         }
     }
 
-    /// The value that `value % 2` or `value & 1` computes the parity of.
-    fn parity_of(&self, op: BinaryOp, left: HirId, right: HirId) -> Option<HirId> {
-        match op {
-            BinaryOp::Mod if self.int(right) == Some(BigInt::from(2)) => Some(left),
-            BinaryOp::BitwiseAnd if self.int(right) == Some(BigInt::from(1)) => Some(left),
-            BinaryOp::BitwiseAnd if self.int(left) == Some(BigInt::from(1)) => Some(right),
+    /// What's laid out at the steps from a value, as far as it's written out: the value that
+    /// it's read from, and the steps that are left from there. A field access is the steps that
+    /// it's compiled to, whatever the field is called; a cast changes nothing about where
+    /// anything is; and what's read from a tuple, a list or a struct that's written out is the
+    /// value that was put there.
+    fn part(&self, mut hir: HirId, steps: &[TypePath], depth: usize) -> (HirId, Vec<TypePath>) {
+        let mut steps = steps.to_vec();
+        for _ in 0..depth {
+            match self.db.hir(hir) {
+                Hir::Cast(inner) => hir = *inner,
+                Hir::Block(block) if block.statements.is_empty() => match block.body {
+                    Some(body) => hir = body,
+                    None => break,
+                },
+                Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                    Symbol::Binding(binding) => hir = binding.value.hir,
+                    _ => break,
+                },
+                Hir::FieldAccess(access) => match &access.kind {
+                    FieldKind::Path(field) => {
+                        steps.splice(0..0, field.iter().copied());
+                        hir = access.value;
+                    }
+                    FieldKind::Length => break,
+                },
+                Hir::Unary(UnaryOp::First, inner) => {
+                    steps.insert(0, TypePath::First);
+                    hir = *inner;
+                }
+                Hir::Unary(UnaryOp::Rest, inner) => {
+                    steps.insert(0, TypePath::Rest);
+                    hir = *inner;
+                }
+                Hir::FunctionCall(call) => match self.recast(call) {
+                    Some(value) => hir = value,
+                    None => break,
+                },
+                _ => match self.written_part(hir, &steps) {
+                    Some((part, left)) => {
+                        hir = part;
+                        steps = left.to_vec();
+                    }
+                    None => break,
+                },
+            }
+        }
+        (hir, steps)
+    }
+
+    /// The value that's written where the steps lead into a pair, a list or a struct that's
+    /// written out, and the steps that are left from it. `None` where they stop short of one
+    /// value, or lead into what's taken over from another one (`...base`).
+    fn written_part<'s>(
+        &self,
+        hir: HirId,
+        steps: &'s [TypePath],
+    ) -> Option<(HirId, &'s [TypePath])> {
+        match (self.db.hir(hir), steps) {
+            (Hir::Pair(first, _), [TypePath::First, left @ ..]) => Some((*first, left)),
+            (Hir::Pair(_, rest), [TypePath::Rest, left @ ..]) => Some((*rest, left)),
+            (Hir::List(list), _) => {
+                let index = steps
+                    .iter()
+                    .take_while(|&&step| step == TypePath::Rest)
+                    .count();
+                // The last item of a list that isn't nil-terminated is the rest of it
+                let items = list
+                    .items
+                    .len()
+                    .saturating_sub(usize::from(!list.nil_terminated));
+                match &steps[index..] {
+                    [TypePath::First, left @ ..] if index < items => {
+                        Some((list.items[index], left))
+                    }
+                    _ => None,
+                }
+            }
+            (Hir::Struct(initializer), _) => {
+                let paths = field_paths(self.db, initializer.ty);
+                // A field with no steps to it is all of a struct that has no other
+                let alone = initializer.fields.len() == 1 && initializer.tail.is_none();
+                initializer.fields.iter().find_map(|field| {
+                    let path = paths.get(&field.name)?;
+                    let left = steps.strip_prefix(&path[..])?;
+                    (alone || !path.is_empty()).then_some((field.value, left))
+                })
+            }
             _ => None,
         }
     }
 
-    fn int(&self, mut hir: HirId) -> Option<BigInt> {
+    /// The value that's written at the steps into a tuple, a list or a struct that's written
+    /// out, through bindings and casts: what a helper reads from a struct that's built for it.
+    fn written_at(&self, mut hir: HirId, mut steps: &[TypePath], depth: usize) -> Option<HirId> {
+        for _ in 0..depth {
+            if steps.is_empty() {
+                return Some(hir);
+            }
+            match self.db.hir(hir) {
+                Hir::Cast(inner) => hir = *inner,
+                Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                    Symbol::Binding(binding) => hir = binding.value.hir,
+                    _ => return None,
+                },
+                Hir::FunctionCall(call) => hir = self.recast(call)?,
+                _ => (hir, steps) = self.written_part(hir, steps)?,
+            }
+        }
+        None
+    }
+
+    /// The value that `value % 2` or `value & 1` computes the parity of.
+    fn parity_of(&self, op: BinaryOp, left: HirId, right: HirId) -> Option<HirId> {
+        match op {
+            BinaryOp::Mod if self.int(right, false) == Some(BigInt::from(2)) => Some(left),
+            BinaryOp::BitwiseAnd if self.int(right, false) == Some(BigInt::from(1)) => Some(left),
+            BinaryOp::BitwiseAnd if self.int(left, false) == Some(BigInt::from(1)) => Some(right),
+            _ => None,
+        }
+    }
+
+    fn bool(&self, mut hir: HirId) -> Option<bool> {
         for _ in 0..FOLLOW_DEPTH {
             match self.db.hir(hir) {
                 Hir::Cast(inner) => hir = *inner,
                 Hir::Const(expr) => hir = expr.value,
+                Hir::Bool(value) => return Some(*value),
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The integer that a value is known to be. An operator reads any atom as the number that
+    /// it encodes, but `==` compares the atoms themselves, so what a parity is compared with
+    /// (`exact`) has to be the one atom that the number is computed as: `0x00` is zero to `%`,
+    /// and never equal to a parity.
+    fn int(&self, mut hir: HirId, exact: bool) -> Option<BigInt> {
+        for _ in 0..FOLLOW_DEPTH {
+            match self.db.hir(hir) {
+                Hir::Cast(inner) => hir = *inner,
+                Hir::Const(expr) => hir = expr.value,
+                Hir::FunctionCall(call) => hir = self.recast(call)?,
+                // A named constant, or a binding of one
+                Hir::Reference(symbol) => match self.db.symbol(*symbol) {
+                    Symbol::Constant(constant) => hir = constant.value.hir,
+                    Symbol::Binding(binding) => hir = binding.value.hir,
+                    _ => return None,
+                },
                 Hir::Int(value) => return Some(value.clone()),
+                // The atom that an integer is: `0x01 as Int`
+                Hir::Bytes(bytes) => {
+                    let value = BigInt::from_signed_bytes_be(bytes);
+                    let canonical = if value == BigInt::from(0) {
+                        bytes.is_empty()
+                    } else {
+                        value.to_signed_bytes_be() == *bytes
+                    };
+                    return (canonical || !exact).then_some(value);
+                }
                 Hir::Nil => return Some(BigInt::from(0)),
                 _ => return None,
             }
@@ -958,6 +1378,32 @@ impl Analysis<'_> {
                         .get(&access.name)
                         .is_some_and(|path| path[..] == SECOND_ARGUMENT)
             }
+            Hir::Block(block)
+                if block
+                    .statements
+                    .iter()
+                    .all(|statement| matches!(statement, Statement::Let(..))) =>
+            {
+                block
+                    .body
+                    .is_some_and(|body| self.is_coin_amount(body, depth - 1))
+            }
+            Hir::FunctionCall(call) => {
+                if let Some(value) = self.recast(&call) {
+                    return self.is_coin_amount(value, depth - 1);
+                }
+                // A helper that returns the amount of a `CreateCoin` that it's given
+                let Some(symbol) = self.callee(call.function, FOLLOW_DEPTH) else {
+                    return false;
+                };
+                match self.db.symbol(symbol) {
+                    Symbol::Function(function) => {
+                        let body = function.body;
+                        self.is_coin_amount(body, depth - 1)
+                    }
+                    _ => false,
+                }
+            }
             _ => false,
         }
     }
@@ -981,16 +1427,22 @@ impl Analysis<'_> {
         match self.db.hir(hir).clone() {
             Hir::Cast(inner) => self.implied(inner, truth, depth),
             Hir::Const(expr) => self.implied(expr.value, truth, depth),
-            // A block that only binds values is what its body is
-            Hir::Block(block)
-                if block
-                    .statements
+            Hir::Bool(value) if value != truth => Facts::never(),
+            // A block that only binds values is what its body is, or what it returns
+            Hir::Block(block) => {
+                let (last, bindings) = match (block.body, block.statements.split_last()) {
+                    (Some(body), _) => (Some(body), &block.statements[..]),
+                    (None, Some((Statement::Return(value, _), bindings))) => {
+                        (Some(*value), bindings)
+                    }
+                    (None, _) => (None, &block.statements[..]),
+                };
+                let binds = bindings
                     .iter()
-                    .all(|statement| matches!(statement, Statement::Let(..))) =>
-            {
-                match block.body {
-                    Some(body) => self.implied(body, truth, depth),
-                    None => Facts::default(),
+                    .all(|statement| matches!(statement, Statement::Let(..)));
+                match last {
+                    Some(last) if binds => self.implied(last, truth, depth),
+                    _ => Facts::default(),
                 }
             }
             Hir::Reference(symbol) => match self.db.symbol(symbol) {
@@ -1021,6 +1473,19 @@ impl Analysis<'_> {
                 }
             }
             Hir::Binary(op @ (BinaryOp::Eq | BinaryOp::Ne), a, b) => {
+                // `condition == true` where it's true is the condition. `==` compares the
+                // atoms, and any atom but nil counts as true, so a condition that isn't equal
+                // to `true` isn't thereby false, while one that isn't equal to `false` is true.
+                for (side, other) in [(a, b), (b, a)] {
+                    if let Some(value) = self.bool(side) {
+                        let equal = (op == BinaryOp::Eq) == truth;
+                        return match (value, equal) {
+                            (true, true) | (false, false) => self.implied(other, true, depth),
+                            (false, true) => self.implied(other, false, depth),
+                            (true, false) => Facts::default(),
+                        };
+                    }
+                }
                 let Some((value, bit)) = self
                     .parity_bit(a, b, depth)
                     .or_else(|| self.parity_bit(b, a, depth))
@@ -1030,9 +1495,9 @@ impl Analysis<'_> {
                 // `value % 2 == 1` and `value % 2 != 0` where they're true, `value % 2 == 0`
                 // and `value % 2 != 1` where they're false
                 let odd = ((op == BinaryOp::Eq) == bit) == truth;
-                match self.root(value, FOLLOW_DEPTH) {
-                    Some(root) if odd => Facts {
-                        odd: BTreeSet::from([root]),
+                match self.root(value) {
+                    Some(place) if odd => Facts {
+                        odd: BTreeSet::from([self.intern(place)]),
                         ..Facts::default()
                     },
                     _ => Facts::default(),
@@ -1048,6 +1513,9 @@ impl Analysis<'_> {
                 then.either(&else_)
             }
             Hir::FunctionCall(call) => {
+                if let Some(value) = self.recast(&call) {
+                    return self.implied(value, truth, depth);
+                }
                 let Some(symbol) = self.callee(call.function, FOLLOW_DEPTH) else {
                     return Facts::default();
                 };
@@ -1062,20 +1530,9 @@ impl Analysis<'_> {
                 let facts = self.implied(function.body, truth, depth);
                 self.following.pop();
                 Facts {
-                    odd: facts
-                        .odd
-                        .iter()
-                        .filter_map(|root| self.argument_root(root, &function, &call))
-                        .collect(),
-                    falsy: facts
-                        .falsy
-                        .iter()
-                        .filter_map(|parameter| {
-                            let (root, fields) =
-                                self.argument_root(&(*parameter, Vec::new()), &function, &call)?;
-                            fields.is_empty().then_some(root)
-                        })
-                        .collect(),
+                    odd: self.argument_roots(&facts.odd, &function, &call),
+                    falsy: self.argument_flags(&facts.falsy, &function, &call),
+                    never: facts.never,
                 }
             }
             _ => Facts::default(),
@@ -1085,7 +1542,7 @@ impl Analysis<'_> {
     /// The value whose parity `bits` is (`value % 2` or `value & 1`, through bindings and casts),
     /// compared with a `bit` that's 0 or 1: the value, and whether the bit is 1.
     fn parity_bit(&self, mut bits: HirId, bit: HirId, depth: usize) -> Option<(HirId, bool)> {
-        let bit = self.int(bit)?;
+        let bit = self.int(bit, true)?;
         let bit = if bit == BigInt::from(1) {
             true
         } else if bit == BigInt::from(0) {
@@ -1103,6 +1560,7 @@ impl Analysis<'_> {
                 Hir::Binary(op, left, right) => {
                     return Some((self.parity_of(*op, *left, *right)?, bit));
                 }
+                Hir::FunctionCall(call) => bits = self.recast(call)?,
                 _ => return None,
             }
         }
