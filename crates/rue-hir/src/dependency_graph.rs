@@ -1802,9 +1802,10 @@ fn visit_hir(db: &Database, graph: &mut DependencyGraph, hir: HirId, is_call: bo
         Hir::Reference(symbol) => {
             // A function whose value is its own program is the constant with that program as its
             // value, so the function itself isn't a dependency
-            // The entrypoint refers to itself through the environment instead
+            // The entrypoint refers to itself through the environment instead, unless it only does
+            // so in a debug build, since its own program doesn't contain that
             if !is_call
-                && *symbol != graph.main
+                && (*symbol != graph.main || !db.uses_itself(*symbol))
                 && let Some(constant) = db.program_constant(*symbol)
             {
                 visit_symbol_reference(graph, constant, usage(graph, hir, is_call));

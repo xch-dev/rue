@@ -171,7 +171,16 @@ fn extract_pairs_impl(arena: &Arena<Type>, id: TypeId, strict: bool, walk: Walk)
 
 pub fn extract_functions(arena: &mut Arena<Type>, id: TypeId, strict: bool) -> Vec<FunctionType> {
     let id = substitute(arena, id);
+    extract_functions_impl(arena, id, strict)
+}
 
+/// The functions that make up an already substituted type, like `extract_functions` without
+/// `strict`.
+pub(crate) fn extract_functions_substituted(arena: &Arena<Type>, id: TypeId) -> Vec<FunctionType> {
+    extract_functions_impl(arena, id, false)
+}
+
+fn extract_functions_impl(arena: &Arena<Type>, id: TypeId, strict: bool) -> Vec<FunctionType> {
     let mut functions = Vec::new();
 
     let flow = walk_leaves(arena, id, Walk::Leaves, |_, ty| {

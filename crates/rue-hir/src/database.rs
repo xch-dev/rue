@@ -101,6 +101,8 @@ pub struct Database {
     /// which a reference to the function as a value is lowered as, or `None` for a function that
     /// would be in its own program (see [`Database::add_program_constants`]).
     program_constants: HashMap<SymbolId, Option<SymbolId>>,
+    /// The functions that are used as values in their own programs (see [`Database::uses_itself`]).
+    self_references: HashSet<SymbolId>,
     /// The programs that functions have been compiled to on their own, as serialized CLVM, for
     /// each target, so that each is only compiled once.
     programs: HashMap<(SymbolId, ClvmTarget), Arc<[u8]>>,
@@ -165,6 +167,7 @@ impl Database {
             // Keyed by the symbols made since, which `restore` clears, and the programs compiled
             // from them, which `restore` clears altogether
             program_constants: _,
+            self_references: _,
             programs: _,
         } = self;
 
@@ -225,6 +228,8 @@ impl Database {
             !symbols.contains(function)
                 && constant.is_none_or(|constant| !symbols.contains(&constant))
         });
+        self.self_references
+            .retain(|function| !symbols.contains(function));
         self.programs.clear();
 
         self.const_exprs.truncate(checkpoint.const_exprs);
@@ -617,10 +622,9 @@ impl Database {
             .collect();
         let candidates: Vec<SymbolId> = types.keys().copied().collect();
 
-        for (function, is_program_value) in
-            crate::program_value::decide_program_values(self, &candidates)
-        {
-            let constant = is_program_value.then(|| {
+        for value in crate::program_value::decide_program_values(self, &candidates) {
+            let function = value.symbol;
+            let constant = value.is_program.then(|| {
                 let ty = types[&function];
                 let hir = self.alloc_hir(Hir::Program(function));
                 self.alloc_symbol(Symbol::Constant(ConstantSymbol {
@@ -631,6 +635,10 @@ impl Database {
             });
 
             self.program_constants.insert(function, constant);
+
+            if value.uses_itself {
+                self.self_references.insert(function);
+            }
         }
     }
 
@@ -638,6 +646,18 @@ impl Database {
     /// it has one (see [`Self::add_program_constants`]).
     pub fn program_constant(&self, function: SymbolId) -> Option<SymbolId> {
         self.program_constants.get(&function).copied().flatten()
+    }
+
+    /// Whether the function's own program uses it as a value, and so refers to itself through the
+    /// environment (see [`Self::add_program_constants`]). What's only in a debug build isn't a
+    /// part of that program.
+    pub fn uses_itself(&self, function: SymbolId) -> bool {
+        self.self_references.contains(&function)
+    }
+
+    /// Whether there are any functions that use themselves as values (see [`Self::uses_itself`]).
+    pub fn has_self_references(&self) -> bool {
+        !self.self_references.is_empty()
     }
 
     /// The program that the function was compiled to on its own for the target, as serialized

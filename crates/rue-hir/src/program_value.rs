@@ -12,24 +12,34 @@
 //! so a function can't be in its own program that way: if `a` uses `b` as a value and `b` uses
 //! `a`, neither program could contain the other. Those functions are lowered as closures instead,
 //! as is a lambda or a function defined in another one, which capture values that are only known
-//! at runtime. A function that uses itself as a value is fine, since it's the entrypoint of its
-//! own program, which refers to itself through the environment.
+//! at runtime. A function that uses itself as a value can still be one, since it's the entrypoint
+//! of its own program, which refers to itself through the environment.
+//!
+//! Neither of those values is the program the function is built as, so using one for anything other
+//! than calling it is an error (see [`crate::find_exposed_programs`]).
 
 use std::collections::{HashMap, HashSet};
 
 use crate::{Database, FunctionKind, Hir, HirId, Statement, Symbol, SymbolId};
 
-/// Whether each of the candidates (see [`is_candidate`]) can be lowered to its own program where
-/// it's used as a value: it isn't in a program that its own program would contain as a value.
-pub(crate) fn decide_program_values(
-    db: &Database,
-    candidates: &[SymbolId],
-) -> Vec<(SymbolId, bool)> {
+/// What a function's value can be, for one that can be the entrypoint of a program.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ProgramValue {
+    pub symbol: SymbolId,
+    /// Whether it can be lowered to its own program where it's used as a value: it isn't in a
+    /// program that its own program would contain as a value.
+    pub is_program: bool,
+    /// Whether its own program uses it as a value.
+    pub uses_itself: bool,
+}
+
+/// Decides what the value of each of the candidates (see [`is_candidate`]) can be.
+pub(crate) fn decide_program_values(db: &Database, candidates: &[SymbolId]) -> Vec<ProgramValue> {
     let mut value_references: HashMap<SymbolId, HashSet<SymbolId>> = HashMap::new();
     let mut references_of = |symbol: SymbolId| -> HashSet<SymbolId> {
         value_references
             .entry(symbol)
-            .or_insert_with(|| find_value_references(db, symbol))
+            .or_insert_with(|| find_value_references(db, [symbol]))
             .clone()
     };
 
@@ -42,11 +52,15 @@ pub(crate) fn decide_program_values(
             // functions that end up being closures instead is only more than is needed.
             let references = references_of(symbol);
 
-            let is_program_value = !references.iter().any(|&reference| {
+            let is_program = !references.iter().any(|&reference| {
                 reference != symbol && references_of(reference).contains(&symbol)
             });
 
-            (symbol, is_program_value)
+            ProgramValue {
+                symbol,
+                is_program,
+                uses_itself: references.contains(&symbol),
+            }
         })
         .collect()
 }
@@ -67,8 +81,11 @@ pub(crate) fn is_candidate(db: &Database, symbol: SymbolId) -> bool {
 }
 
 /// The candidates that are referenced as values (rather than called by name) anywhere in what
-/// the symbol refers to, following both calls and values.
-fn find_value_references(db: &Database, root: SymbolId) -> HashSet<SymbolId> {
+/// the symbols refer to, following both calls and values.
+pub(crate) fn find_value_references(
+    db: &Database,
+    roots: impl IntoIterator<Item = SymbolId>,
+) -> HashSet<SymbolId> {
     let mut result = HashSet::new();
     let mut visited = HashSet::new();
     let mut stack = Vec::new();
@@ -86,7 +103,9 @@ fn find_value_references(db: &Database, root: SymbolId) -> HashSet<SymbolId> {
         }
     };
 
-    visit(root, &mut stack);
+    for root in roots {
+        visit(root, &mut stack);
+    }
 
     while let Some(hir) = stack.pop() {
         match db.hir(hir) {
