@@ -1095,23 +1095,42 @@ async fn test_recreated_file_in_symlinked_inner_project() {
             ("shared/scratch.rue", OTHER),
         ],
     );
-    project.symlink("outer/inner", "../shared");
+    project.symlink("outer/sub/inner", "../../shared");
     project.symlink("alias", "outer");
-    let mut client = Client::initialized().await;
+    project.symlink("sub_alias", "outer/sub");
+    let mut client = Client::new();
+    client
+        .initialize_with(json!({
+            "capabilities": {},
+            "workspaceFolders": [{ "uri": project.uri(""), "name": "workspace" }],
+        }))
+        .await;
     client.open(&project.uri("outer/main.rue"), SOURCE).await;
     client.sync().await;
-    for path in ["outer/inner/scratch.rue", "alias/inner/scratch.rue"] {
+    for path in [
+        "outer/sub/inner/scratch.rue",
+        "alias/sub/inner/scratch.rue",
+        "sub_alias/inner/scratch.rue",
+    ] {
         let scratch = project.uri(path);
         let hover = client.hover(&scratch, 0, 4).await;
         assert_ne!(hover, Value::Null);
         project.remove(path);
         client.watched(&[(&scratch, DELETED)]).await;
-        client.sync().await;
+        let deleted = project.published(&client.sync().await);
+        assert!(
+            deleted.contains(&"shared/scratch.rue: []".to_string()),
+            "{path}: {deleted:?}"
+        );
         assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
 
         project.write(path, OTHER);
         client.watched(&[(&scratch, CREATED)]).await;
-        client.sync().await;
+        let created = project.published(&client.sync().await);
+        assert!(
+            created.contains(&"shared/scratch.rue: [2, 1]".to_string()),
+            "{path}: {created:?}"
+        );
         assert_eq!(client.hover(&scratch, 0, 4).await, hover);
     }
 }

@@ -194,20 +194,22 @@ impl State {
                 continue;
             }
 
-            // A link inside the entrypoint can point outside it. If the client also
-            // reaches the entrypoint through an alias, only an intermediate directory
-            // resolves to the entrypoint. Resolve these at most once per watched path.
-            let ancestors = LazyCell::new(|| {
+            // An alias can lead into a subdirectory of the entrypoint before a
+            // second link leads back out. Resolve the parents once per watched
+            // path, only when the client and canonical paths aren't enough.
+            let parents = LazyCell::new(|| {
                 client_path
                     .ancestors()
                     .skip(1)
                     .filter_map(|parent| parent.canonicalize().ok())
-                    .collect::<HashSet<_>>()
+                    .collect::<Vec<_>>()
             });
             let matches = entrypoints.iter().filter(|(_, _, entrypoint, root)| {
                 client_path.starts_with(entrypoint)
                     || root.as_ref().is_some_and(|root| {
-                        path.starts_with(root) || (*client_path != path && ancestors.contains(root))
+                        path.starts_with(root)
+                            || (*client_path != path
+                                && parents.iter().any(|parent| parent.starts_with(root)))
                     })
             });
             if *event != FileChangeType::CHANGED
