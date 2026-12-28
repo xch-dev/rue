@@ -578,11 +578,41 @@
 //!   computed from doesn't count: with `a + b` asserted, `a - spent` is the same when the coin
 //!   holds more.
 //!
-//! Each of the four is a binding of one flow in the region that it's built in, so what's said
-//! on every path through a region is one more must-set over the same regions, and an assertion
-//! in one branch of an `if`, in a loop that may not run, or in what a fold or a recursion may
-//! drop (`Asserted::kept`) says nothing on the other paths. Only a struct in true output
-//! position says something; a signature is reported wherever it may be output.
+//! Each of the four is a binding of a flow in the region that it's built in, so what's said on
+//! every path through a region is one more must-set over the same regions, and an assertion in
+//! one branch of an `if`, in a loop that may not run, or in what a fold or a recursion may drop
+//! (`Asserted::kept`) says nothing on the other paths. Only a struct in true output position
+//! says something; a signature is reported wherever it may be output. A condition that's written
+//! inside of a const expression is one like any other: the walk follows what's written there,
+//! not the pairs and atoms that it evaluates to.
+//!
+//! Three of the four say what the coin holds by themselves, whatever another path says, and
+//! share one flow (`(amount said)`): the path with a cosigner needs the cosigner, the one with
+//! a signed amount needs a signature over that amount, and the one with a coin for what's left
+//! sends nothing more to the fee. An amount that the puzzle fixes is different. It only says
+//! that the coin holds *that* amount, and unsigned solution data can pick between two branches
+//! that fix different ones: `if big { AssertMyAmount { amount: 1000 } } else { AssertMyAmount {
+//! amount: 1 } }` asserts an amount on every path, and a signature for the coin that holds 1
+//! still spends the one that holds 1000. So each fixed amount is a flow of its own, named by
+//! which amount it is (`fixed_amount_key`): the atom that it's written as, through bindings,
+//! constants and const expressions; else the part of a `#[curried]` parameter that it reads,
+//! by where it's laid out, so that another layout's name for the same part is the same and the
+//! same name in another layout isn't; else the value's identity (`Walker::identity`). The
+//! amount in a `coinid` is an amount like one that's asserted directly, and an id that isn't
+//! written as a `coinid` is a coin of its own. Two branches that fix different amounts then
+//! have nothing in common, and the must-set of the region around them is empty.
+//!
+//! That covers a signature that's output next to the `if`. One that's output inside of each
+//! branch has a must-set of its own on each path, so the signatures that may be output are also
+//! compared with each other. A signature is as valid on another path that asks for one of the
+//! same kind (the opcodes append different constants, so one kind is never valid for another)
+//! with a message that can be the same. Either every such path has something that says the
+//! amount by itself, or all of them fix the same amount. Two messages can't be the same when
+//! how they're written says so (`MessageShape`, `shapes_differ`): two different literal atoms,
+//! an atom and a pair, or the standard library's `tree_hash` of two trees that differ in such a
+//! part, as `tree_hash(("large", payment))` and `tree_hash(("small", payment))` do. Anything
+//! else can be the same message: two values from the solution, a tag on one side only, the
+//! same message written twice. The keys aren't compared, since two keys can be the same key.
 //!
 //! The lint isn't about replay as such: a signature that's valid for another coin with the same
 //! amount moves nothing to the fee, and an author who signs with `AggSigPuzzle` chooses a
@@ -599,8 +629,10 @@
 //! examined, and neither is one that's built inside of a function that the puzzle gives to a
 //! callee from outside of it; a recursive function's calls after the first aren't examined, so
 //! a `#[curried]` parameter of the entrypoint that it's called again with another value for
-//! still counts as fixed; and an entrypoint whose return type lists no condition element is
-//! skipped.
+//! still counts as fixed; an entrypoint whose return type lists no condition element is
+//! skipped; and two assertions of amounts that are each signed count on two paths, as they do
+//! for one amount that an `if` picks between two signed values, though the signature doesn't say
+//! which of the two the coin holds.
 //!
 //! Extra warnings on safe code: a signature is reported even where nothing is created next to
 //! it, such as in a puzzle that only signs for a layer around it, and where the conditions that
@@ -617,7 +649,18 @@
 //! signature for this coin that every run of a recursion ends with, in its base case, isn't
 //! seen to be output on every path, and neither is one in a loop that always runs; a key
 //! that comes out of a call that can't be seen into isn't trusted; and what an inner puzzle
-//! signs, asserts or creates isn't known.
+//! signs, asserts or creates isn't known. And where the paths are compared: a branch that a
+//! signed value or a `#[curried]` flag picks is still a branch, so two different fixed amounts
+//! in its two arms are reported though the signature, or the puzzle hash, says which arm (an
+//! `if` on a curried flag *inside* of the amount isn't); the same fixed amount that's computed
+//! twice (`vault.low + 1` in both branches) isn't known to be the same, unless it's bound once;
+//! two signatures on two paths are taken for the same one unless their messages are written
+//! with different literal tags in a `tree_hash`, so a tag that's concatenated, a message that's
+//! a helper's parameter, and two different keys are all compared; a signature that's a struct
+//! update of another one (`AggSigPuzzle { ...template, public_key }`) holds its message in
+//! what's spread, where its key could be, so its key isn't trusted; and a branch only counts
+//! as failing the spend where it ends in a `raise`, or in a call of a function that's named
+//! there and always raises, not where a list has an item that raises or a call is given one.
 //!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
@@ -4563,12 +4606,217 @@ fn written_amount(db: &Database, value: HirId) -> HirId {
                 _ => return value,
             },
             Hir::Cast(inner) => hir = *inner,
+            Hir::Const(expression) => hir = expression.value,
             Hir::CoinId(_, _, amount) => return *amount,
             _ => return value,
         }
     }
     value
 }
+
+/// The atom that a node is written as, through bindings, constants, casts and const expressions:
+/// what the chain sees of a literal, so `0`, `nil` and `false` are the same one.
+fn written_atom(db: &Database, value: HirId) -> Option<Vec<u8>> {
+    let mut hir = value;
+    for _ in 0..CALLEE_DEPTH {
+        match db.hir(hir) {
+            Hir::Reference(symbol) => match db.symbol(*symbol) {
+                Symbol::Binding(binding) => hir = binding.value.hir,
+                Symbol::Constant(constant) => hir = constant.value.hir,
+                _ => return None,
+            },
+            Hir::Cast(inner) => hir = *inner,
+            Hir::Const(expression) => hir = expression.result.unwrap_or(expression.value),
+            Hir::Nil | Hir::Bool(false) => return Some(Vec::new()),
+            Hir::Bool(true) => return Some(vec![1]),
+            Hir::Int(number) => {
+                let bytes = number.to_signed_bytes_be();
+                return Some(if bytes == [0] { Vec::new() } else { bytes });
+            }
+            Hir::Bytes(bytes) => return Some(bytes.clone()),
+            Hir::String(text) => return Some(text.as_bytes().to_vec()),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The part of one of the entrypoint's `#[curried]` parameters that a node reads as it is,
+/// through bindings and casts: the parameter, and where the part is laid out in it. A cast has
+/// no effect on the value, so the layout says which part it is whatever the fields are called.
+fn curried_place(
+    db: &Database,
+    value: HirId,
+    curried: &HashSet<SymbolId>,
+) -> Option<(SymbolId, Vec<TypePath>)> {
+    let mut hir = value;
+    let mut path: Vec<TypePath> = Vec::new();
+    for _ in 0..2 * CALLEE_DEPTH {
+        match db.hir(hir) {
+            Hir::Reference(symbol) => match db.symbol(*symbol) {
+                Symbol::Binding(binding) => hir = binding.value.hir,
+                Symbol::Parameter(_) if curried.contains(symbol) => return Some((*symbol, path)),
+                _ => return None,
+            },
+            Hir::Cast(inner) => hir = *inner,
+            // The outer access reads a part of what the inner one reads
+            Hir::FieldAccess(access) => match &access.kind {
+                FieldKind::Path(steps) => {
+                    path.splice(0..0, steps.iter().copied());
+                    hir = access.value;
+                }
+                FieldKind::Length => return None,
+            },
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Which amount an assertion fixes, as a name that two assertions share only if they fix the
+/// same one: the atom that it's written as; else the part of a `#[curried]` parameter that it
+/// reads; else the value that it is (see `Walker::identity`), which another node that computes
+/// the same amount doesn't share; else the walk of the struct itself, which nothing shares.
+fn fixed_amount_key(
+    db: &Database,
+    node: Option<HirId>,
+    identity: Option<u64>,
+    curried: &HashSet<SymbolId>,
+    instance: usize,
+) -> String {
+    if let Some(node) = node {
+        if let Some(atom) = written_atom(db, node) {
+            return format!("atom {}", hex(&atom));
+        }
+        if let Some((parameter, path)) = curried_place(db, node, curried) {
+            let steps: String = path
+                .iter()
+                .map(|step| match step {
+                    TypePath::First => 'f',
+                    TypePath::Rest => 'r',
+                })
+                .collect();
+            return format!("curried {} {steps}", parameter.index());
+        }
+    }
+    match identity {
+        Some(identity) => format!("value {identity:016x}"),
+        None => format!("walk {instance}"),
+    }
+}
+
+/// What can be told of a signature's message from how it's written, for whether two messages
+/// can be the same one: atoms that are written as literals, pairs, and the standard library's
+/// `tree_hash` of such a tree. Anything else, such as a parameter, can be anything.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum MessageShape {
+    Atom(Vec<u8>),
+    Pair(Box<MessageShape>, Box<MessageShape>),
+    Hash(Box<MessageShape>),
+    Unknown,
+}
+
+/// The nodes that `message_shape` looks at for one message.
+const MESSAGE_NODE_CAP: usize = 256;
+
+/// The shape of a message, through bindings, constants, casts and const expressions. A
+/// parameter of a helper holds whatever it's called with, so it's unknown.
+fn message_shape(db: &Database, value: HirId, budget: &mut usize) -> MessageShape {
+    let mut hir = value;
+    loop {
+        let Some(left) = budget.checked_sub(1) else {
+            return MessageShape::Unknown;
+        };
+        *budget = left;
+        match db.hir(hir) {
+            Hir::Reference(symbol) => match db.symbol(*symbol) {
+                Symbol::Binding(binding) => hir = binding.value.hir,
+                Symbol::Constant(constant) => hir = constant.value.hir,
+                _ => return MessageShape::Unknown,
+            },
+            Hir::Cast(inner) => hir = *inner,
+            Hir::Const(expression) => hir = expression.value,
+            Hir::Nil | Hir::Bool(_) | Hir::Int(_) | Hir::Bytes(_) | Hir::String(_) => {
+                return written_atom(db, hir).map_or(MessageShape::Unknown, MessageShape::Atom);
+            }
+            Hir::Pair(first, rest) => {
+                let first = message_shape(db, *first, budget);
+                let rest = message_shape(db, *rest, budget);
+                return MessageShape::Pair(Box::new(first), Box::new(rest));
+            }
+            Hir::List(list) => {
+                // The last item of a list that doesn't end in nil is the rest of it
+                let mut items = list.items.iter().rev();
+                let mut shape = if list.nil_terminated {
+                    MessageShape::Atom(Vec::new())
+                } else {
+                    match items.next() {
+                        Some(&last) => message_shape(db, last, budget),
+                        None => return MessageShape::Unknown,
+                    }
+                };
+                for &item in items {
+                    let item = message_shape(db, item, budget);
+                    shape = MessageShape::Pair(Box::new(item), Box::new(shape));
+                }
+                return shape;
+            }
+            Hir::FunctionCall(call) => {
+                let mut callee = call.function;
+                while let Hir::Cast(inner) = db.hir(callee) {
+                    callee = *inner;
+                }
+                let is_tree_hash = match db.hir(callee) {
+                    Hir::Reference(symbol) => match db.symbol(*symbol) {
+                        Symbol::Function(function) => is_std_tree_hash(db, function),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                return match call.args.as_slice() {
+                    &[arg] if is_tree_hash => {
+                        MessageShape::Hash(Box::new(message_shape(db, arg, budget)))
+                    }
+                    _ => MessageShape::Unknown,
+                };
+            }
+            _ => return MessageShape::Unknown,
+        }
+    }
+}
+
+/// Whether two messages can't be the same one, whatever the solution is: two different atoms, an
+/// atom and a pair, two pairs with a part that differs, or the tree hashes of two trees that
+/// differ, since a tree hash says which tree it's of.
+fn shapes_differ(a: &MessageShape, b: &MessageShape) -> bool {
+    match (a, b) {
+        (MessageShape::Atom(a), MessageShape::Atom(b)) => a != b,
+        (MessageShape::Atom(_) | MessageShape::Hash(_), MessageShape::Pair(..))
+        | (MessageShape::Pair(..), MessageShape::Atom(_) | MessageShape::Hash(_)) => true,
+        (MessageShape::Pair(a, c), MessageShape::Pair(b, d)) => {
+            shapes_differ(a, b) || shapes_differ(c, d)
+        }
+        (MessageShape::Hash(a), MessageShape::Hash(b)) => shapes_differ(a, b),
+        _ => false,
+    }
+}
+
+/// A walk of a signature that doesn't say what the coin holds, as `unsigned_fees` judges it: its
+/// opcode, its message, whether something says the amount by itself on every path that outputs
+/// it (`(amount said)`), and the amounts that are fixed on every such path, each as the path of
+/// its flow.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct BlindSignature {
+    opcode: i64,
+    message: MessageShape,
+    said: bool,
+    fixed: Vec<Vec<String>>,
+}
+
+/// The first part of the path of the flow of an assertion that fixes the coin's amount: for any
+/// coin, and for a coin with the same curried values only. The second part says which amount.
+const AMOUNT_FIXED: &str = "(amount fixed)";
+const AMOUNT_FIXED_HERE: &str = "(amount fixed for this puzzle)";
 
 /// Whether a struct initializer of a signature that doesn't say what the coin holds can be
 /// reached from a node: the question that `unsigned_fee` asks only comes up where one is built.
@@ -4618,9 +4866,12 @@ fn builds_amount_blind_signature(db: &mut Database, root: HirId) -> bool {
 /// nothing else that does, from the fields recorded for every struct in output position (see
 /// `Asserted` and "Signatures that don't say what the coin holds" in the module docs).
 ///
-/// Four things say what the coin holds, each a binding of one flow in the region that it's
+/// Four things say what the coin holds, each a binding of a flow in the region that it's
 /// built in, so the must analysis that `malleable_condition` has for its bindings says which of
-/// them are output on every path that outputs a signature:
+/// them are output on every path that outputs a signature. An amount that the puzzle fixes is a
+/// flow of its own for each amount, so two branches that fix different ones say nothing in
+/// common; the other three share one flow. The signatures that may be output are then compared
+/// with each other, since one is as valid on another path that asks for the same message:
 ///
 /// - a signature whose message ends with the amount or the coin's id, by a key that the solution
 ///   doesn't choose;
@@ -4695,13 +4946,25 @@ fn unsigned_fees(
             record.structure && record.kept && !record.from_cut && !data[index]
         }) && !region_raises(asserted[indices[0]].region, regions)
     };
-    // The record of the field that's laid out in exactly the slot that the opcode reads
+    // The record of the field that's laid out in exactly the slot that the opcode reads, as it's
+    // written in the initializer
     let argument = |classified: &Classified, indices: &[usize], slot: &[TypePath]| {
         let name = classified.field_at(slot)?;
         indices
             .iter()
             .map(|&index| &asserted[index])
             .find(|record| !record.synthetic && record.field == name)
+    };
+    // The same, or the field of that name that a struct update takes from the value that it
+    // updates (`CreateCoin { ...base, puzzle_hash }`), which holds what a field access on that
+    // value reads and is built from what's written for it there. The part of a spread field
+    // that's laid out in the slot has another name (`ARGUMENT_INSIDE`), and isn't one.
+    let argument_or_taken = |classified: &Classified, indices: &[usize], slot: &[TypePath]| {
+        let name = classified.field_at(slot)?;
+        indices
+            .iter()
+            .map(|&index| &asserted[index])
+            .find(|record| record.field == name)
     };
     // A signature is by a key that the solution doesn't choose when nothing from the solution,
     // and nothing that the analysis can't see, is in the slot of the key, in a field that the
@@ -4842,14 +5105,22 @@ fn unsigned_fees(
         }
     };
 
-    // What says what the coin holds, for any coin that the signature is valid for, and for one
-    // with the same curried values only
+    // What says what the coin holds. A signature that covers the amount, an assertion of an
+    // amount that's signed and a coin that's created with what's left each do so by themselves,
+    // whatever another path says: they're one flow. An assertion of an amount that the puzzle
+    // fixes only says that the coin holds that amount, so it's a flow of its own for each amount
+    // (see `fixed_amount_key`), and two branches that fix different amounts have nothing in
+    // common: the solution picks the branch, and with it the coin that the signature spends. One
+    // that's fixed by a curried value is so for a coin with the same curried values only.
     let said: Flow = (entrypoint, vec!["(amount said)".to_string()], Vec::new());
-    let said_here: Flow = (
-        entrypoint,
-        vec!["(amount said for this puzzle)".to_string()],
-        Vec::new(),
-    );
+    let fixed_flow = |here: bool, key: String| -> Flow {
+        let kind = if here {
+            AMOUNT_FIXED_HERE
+        } else {
+            AMOUNT_FIXED
+        };
+        (entrypoint, vec![kind.to_string(), key], Vec::new())
+    };
     let mut said_entries: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
     let mut said_noarg: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
     for indices in &instances {
@@ -4920,16 +5191,34 @@ fn unsigned_fees(
                 });
             if fixed {
                 let constant = reads.is_some_and(|reads| reads.is_empty());
-                Some(if constant {
-                    said.clone()
-                } else {
-                    said_here.clone()
-                })
+                // Which amount: the one in the `coinid` that the id is written as, the one that
+                // every `coinid` of the id is given, or the id itself, which is another coin
+                let written = match db.hir(record.hir) {
+                    Hir::Struct(initializer) => initializer
+                        .fields
+                        .iter()
+                        .find(|field| field.name == record.field)
+                        .map(|field| field.value),
+                    _ => None,
+                };
+                let (node, identity, what) = match (opcode, &record.coin) {
+                    (ASSERT_MY_COIN_ID, Some(coin)) => (
+                        written
+                            .map(|value| written_amount(db, value))
+                            .filter(|amount| Some(*amount) != written),
+                        coin.amount_identity,
+                        "amount",
+                    ),
+                    (ASSERT_MY_COIN_ID, None) => (written, record.identity, "id"),
+                    _ => (written, record.identity, "amount"),
+                };
+                let key = fixed_amount_key(db, node, identity, curried, first.instance);
+                Some(fixed_flow(!constant, format!("{what} {key}")))
             } else {
                 is_signed.then(|| said.clone())
             }
         } else if opcode == CREATE_COIN {
-            let Some(amount) = argument(classified, indices, &SECOND_ARGUMENT) else {
+            let Some(amount) = argument_or_taken(classified, indices, &SECOND_ARGUMENT) else {
                 continue;
             };
             // Built from the very value that's asserted, by arithmetic, on every path that it
@@ -4972,9 +5261,13 @@ fn unsigned_fees(
     }
     let must_said = must_sets(&said_entries, &said_noarg);
 
-    let mut fees: Vec<UnsignedFee> = Vec::new();
-    let mut seen = HashSet::new();
-    for indices in &instances {
+    // Each signature that may be output, with what's said on every path that outputs it: what
+    // says the amount by itself, and the amounts that are fixed there. Walks that agree in all
+    // of it are judged once.
+    let mut profiles: Vec<BlindSignature> = Vec::new();
+    let mut profile_index: HashMap<BlindSignature, usize> = HashMap::new();
+    let mut blind: Vec<(usize, usize)> = Vec::new();
+    for (slot, indices) in instances.iter().enumerate() {
         let first = &asserted[indices[0]];
         let Some(classified) = &classified_of[&first.hir] else {
             continue;
@@ -4990,11 +5283,79 @@ fn unsigned_fees(
         {
             continue;
         }
-        if holds(&must_said, first.region, &said)
-            || (PUZZLE_SIGNATURES.contains(&opcode) && holds(&must_said, first.region, &said_here))
-        {
+        let mut fixed: Vec<Vec<String>> = Vec::new();
+        let mut region = Some(first.region);
+        while let Some(current) = region {
+            for (_, path, _) in must_said[current].iter().flatten() {
+                let counts = path.first().is_some_and(|kind| {
+                    kind == AMOUNT_FIXED
+                        || (kind == AMOUNT_FIXED_HERE && PUZZLE_SIGNATURES.contains(&opcode))
+                });
+                if counts && !fixed.contains(path) {
+                    fixed.push(path.clone());
+                }
+            }
+            region = regions[current].parent;
+        }
+        fixed.sort();
+        // The message as it's written in the initializer; one that isn't can be anything
+        let message = match db.hir(first.hir) {
+            Hir::Struct(initializer) => classified
+                .field_at(&SECOND_ARGUMENT)
+                .and_then(|name| initializer.fields.iter().find(|field| field.name == name))
+                .map(|field| field.value),
+            _ => None,
+        };
+        let mut budget = MESSAGE_NODE_CAP;
+        let profile = BlindSignature {
+            opcode,
+            message: message.map_or(MessageShape::Unknown, |message| {
+                message_shape(db, message, &mut budget)
+            }),
+            said: holds(&must_said, first.region, &said),
+            fixed,
+        };
+        let known = profile_index.get(&profile).copied();
+        let index = known.unwrap_or_else(|| {
+            profiles.push(profile.clone());
+            profile_index.insert(profile, profiles.len() - 1);
+            profiles.len() - 1
+        });
+        blind.push((slot, index));
+    }
+    // A signature is as valid on another path that asks for it: one of the same kind whose
+    // message can be the same, by any key, since two keys can be the same one. Unsigned solution
+    // data can pick that path, so what's said has to hold there too. Either something says the
+    // amount by itself on each of them, or all of them fix the same amount.
+    let covered: Vec<bool> = profiles
+        .iter()
+        .map(|profile| {
+            let others = || {
+                profiles.iter().filter(|other| {
+                    other.opcode == profile.opcode
+                        && !shapes_differ(&other.message, &profile.message)
+                })
+            };
+            others().all(|other| other.said)
+                || profile
+                    .fixed
+                    .iter()
+                    .any(|amount| others().all(|other| other.fixed.contains(amount)))
+        })
+        .collect();
+
+    let mut fees: Vec<UnsignedFee> = Vec::new();
+    let mut seen = HashSet::new();
+    for (slot, profile) in blind {
+        if covered[profile] {
             continue;
         }
+        let indices = &instances[slot];
+        let first = &asserted[indices[0]];
+        let Some(classified) = &classified_of[&first.hir] else {
+            continue;
+        };
+        let opcode = profiles[profile].opcode;
         let own_srcloc = db.hir_srcloc(first.hir).cloned();
         let srcloc = match own_srcloc {
             Some(srcloc) if matches!(srcloc.source.kind, SourceKind::File(_)) => Some(srcloc),
@@ -5792,8 +6153,9 @@ fn always_raises(db: &Database, hir: HirId, depth: usize) -> bool {
     }
     match db.hir(hir) {
         Hir::Block(block) => {
-            if block.reachable_body().is_some() {
-                return false;
+            // The statements fall through to the body, so it raises if the body does
+            if let Some(body) = block.reachable_body() {
+                return always_raises(db, body, depth - 1);
             }
             match block.reachable_statements().last() {
                 Some(Statement::Raise(..)) => true,
@@ -5805,6 +6167,22 @@ fn always_raises(db: &Database, hir: HirId, depth: usize) -> bool {
         }
         Hir::If(_, then, else_, _) => {
             always_raises(db, *then, depth - 1) && always_raises(db, *else_, depth - 1)
+        }
+        // A call of a function that's named where it's called, and whose body always raises:
+        // a helper that only fails (`fn refuse() -> Condition { raise "no"; }`). A `return` in
+        // the body leaves that function with a value, which the check above sees for it.
+        Hir::FunctionCall(call) => {
+            let mut callee = call.function;
+            while let Hir::Cast(inner) = db.hir(callee) {
+                callee = *inner;
+            }
+            match db.hir(callee) {
+                Hir::Reference(symbol) => match db.symbol(*symbol) {
+                    Symbol::Function(function) => always_raises(db, function.body, depth - 1),
+                    _ => false,
+                },
+                _ => false,
+            }
         }
         _ => false,
     }
@@ -9239,14 +9617,12 @@ impl Walker<'_> {
                     self.walk_same(&read_as, body, env, current, structure);
                 }
             }
+            // What's written, not what it evaluates to: the result is the same value as pairs
+            // and atoms, in which a condition that's built by a struct initializer can't be told
+            // from data any more. A const expression holds nothing from the solution, but a
+            // signature, an assertion or a coin that's written in one is output all the same.
             Hir::Const(expression) => {
-                self.walk_same(
-                    &read_as,
-                    expression.result.unwrap_or(expression.value),
-                    env,
-                    region,
-                    structure,
-                );
+                self.walk_same(&read_as, expression.value, env, region, structure);
             }
             Hir::Unary(op, child) => {
                 // A projection in output position — a loop item, a tuple field: walk the base

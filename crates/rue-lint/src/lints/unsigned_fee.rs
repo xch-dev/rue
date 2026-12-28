@@ -40,6 +40,14 @@
 //! `malleable_condition`'s: what's in one branch of an `if` says nothing on the other, and
 //! neither does what a fold, or a function that calls itself, may drop.
 //!
+//! The amount has to be the same one on every path. Two branches that each assert a fixed
+//! amount, but not the same one, say nothing: unsigned solution data picks the branch, and with
+//! it which coin the signature spends. That holds for a signature that's output next to the
+//! `if`, and for one that's output inside of each branch, unless the two messages are written
+//! with different tags (`tree_hash(("large", payment))` and `tree_hash(("small", payment))`),
+//! so that a signature for one path isn't valid on the other. A cosigner for this coin, a signed
+//! amount and a coin with what's left each count on their own path, whatever the other one has.
+//!
 //! The analysis ([`rue_hir::solution_flows`]) shares one walk with `malleable_condition`,
 //! `passthrough_conditions`, `unbound_announcement`, `unchecked_recreate` and
 //! `singleton_parity`.
@@ -52,8 +60,10 @@
 //! that's computed from the asserted one is taken for what's left however it's computed, also
 //! where it doesn't grow with what the coin holds (`my_amount % 2`); a signature that's built by a cast or as a raw
 //! pair, passed through from the solution or returned by an inner puzzle isn't examined, and
-//! neither is what an inner puzzle signs or asserts; and checks inside of the program
-//! (`assert my_amount == expected`) aren't seen.
+//! neither is what an inner puzzle signs or asserts; checks inside of the program
+//! (`assert my_amount == expected`) aren't seen; and two branches with different fixed amounts
+//! are reported also where a signed value or a `#[curried]` flag picks the branch, and where
+//! the messages only differ by a tag that isn't a literal in a `tree_hash`.
 
 use std::collections::HashSet;
 
