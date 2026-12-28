@@ -8,6 +8,11 @@ use crate::{
 /// How deep a generated value goes before every choice takes the shallowest way out.
 const MAX_DEPTH: u32 = 6;
 
+/// How many pairs a generated value is made of at most. A type can be far larger than any
+/// solution: a struct of two of another struct of two, and so on, doubles with every step. What
+/// doesn't fit is left out, as nil.
+const MAX_PAIRS: u32 = 4096;
+
 /// The atoms that generated values are made of. Values that are used again and again are what
 /// lets two parts of a solution agree, such as an amount and the same amount in a hash.
 #[derive(Debug, Clone, Default)]
@@ -45,11 +50,14 @@ pub struct Generator<'a> {
     pub shapes: &'a Shapes,
     pub pool: Pool,
     pub rng: Rng,
+    /// How many more pairs the value that's being made may have.
+    pub pairs: u32,
 }
 
 impl Generator<'_> {
-    /// A value of the shape.
+    /// A value of the shape, as far as [`MAX_PAIRS`] pairs go.
     pub fn typed(&mut self, shape: ShapeId, side: Side) -> Value {
+        self.pairs = MAX_PAIRS;
         self.typed_at(shape, side, 0)
     }
 
@@ -58,10 +66,16 @@ impl Generator<'_> {
             Shape::Any => self.any(2),
             Shape::Never => Value::nil(),
             Shape::Atom(atom) => self.atom(&atom, side),
-            Shape::Pair(first, rest) => Value::pair(
-                self.typed_at(first, side, depth + 1),
-                self.typed_at(rest, side, depth + 1),
-            ),
+            Shape::Pair(first, rest) => {
+                let Some(pairs) = self.pairs.checked_sub(1) else {
+                    return Value::nil();
+                };
+                self.pairs = pairs;
+                Value::pair(
+                    self.typed_at(first, side, depth + 1),
+                    self.typed_at(rest, side, depth + 1),
+                )
+            }
             Shape::Union(members) => {
                 // Past the depth, only the members that end soonest, so that a list ends
                 let left = MAX_DEPTH.saturating_sub(depth);
@@ -303,6 +317,7 @@ mod tests {
             shapes,
             pool: Pool::default(),
             rng: Rng::new(1),
+            pairs: 0,
         }
     }
 
@@ -319,6 +334,22 @@ mod tests {
         }
         // A replacement can be the same value by chance, but rarely
         assert!(changed > 150, "{changed}");
+    }
+
+    #[test]
+    fn a_value_of_a_type_that_doubles_with_every_step_stays_small() {
+        // A pair of two of the shape before it, twenty times over: a million pairs
+        let mut shapes = Shapes::default();
+        let mut shape = shapes.add(Shape::Atom(AtomShape::Int));
+        for _ in 0..20 {
+            shape = shapes.add(Shape::Pair(shape, shape));
+        }
+        let mut generator = generator(&shapes);
+        let value = generator.typed(shape, Side::Attacker);
+        let pairs = (value.size() - 1) / 2;
+        assert_eq!(pairs, MAX_PAIRS as usize);
+        // And the next value has all of the pairs again
+        assert_eq!(generator.typed(shape, Side::Attacker).size(), value.size());
     }
 
     #[test]

@@ -1,0 +1,80 @@
+// Outputs that no block can hold, whatever the solution is. A puzzle that only outputs these can
+// never be spent, so the search has nothing to check.
+
+fn conditions(value: Any) -> List<Condition> {
+    unchecked_cast::<List<Condition>>(value)
+}
+
+// 48 bytes that aren't a point of the curve.
+export fn key_off_the_curve(#[curried] owner: Bytes32) -> List<Condition> {
+    let public_key = unchecked_cast::<PublicKey>(
+        0x555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555555,
+    );
+    [
+        AggSigMe { public_key, message: tree_hash(owner) },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}
+
+// The point at infinity, which is no one's key.
+export fn key_at_infinity(#[curried] owner: Bytes32) -> List<Condition> {
+    let public_key = unchecked_cast::<PublicKey>(
+        0xc00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000,
+    );
+    [
+        AggSigMe { public_key, message: tree_hash(owner) },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}
+
+// A message for a coin by its id (mode 111), which isn't given.
+export fn message_to_no_one(#[curried] owner: Bytes32) -> List<Condition> {
+    conditions([[66, 0b111_111, "hi"], [51, owner, 1]])
+}
+
+// A message from a coin by its parent and amount (mode 101), with the two the wrong way around.
+export fn message_from_parts_swapped(#[curried] owner: Bytes32) -> List<Condition> {
+    conditions([[67, 0b101_000, "hi", 5, owner], [51, owner, 1]])
+}
+
+// `Softfork` without the cost that it starts with.
+export fn softfork_without_cost(#[curried] owner: Bytes32) -> List<Condition> {
+    conditions([[90], [51, owner, 1]])
+}
+
+// Before 50 blocks have passed and not before 100.
+export fn closed_window(#[curried] owner: Bytes32) -> List<Condition> {
+    [
+        AssertBeforeHeightRelative { height: 50 },
+        AssertHeightRelative { height: 100 },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}
+
+// Before a time and not before the same time, whatever time the solution names.
+export fn closed_at_any_time(#[curried] owner: Bytes32, at: Int) -> List<Condition> {
+    assert at > 0;
+    [
+        AssertBeforeSecondsAbsolute { seconds: at },
+        AssertSecondsAbsolute { seconds: at },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}
+
+// A coin that's created by the block that spends it, and that's a block old.
+export fn new_and_old(#[curried] owner: Bytes32) -> List<Condition> {
+    [
+        AssertEphemeral {},
+        AssertHeightRelative { height: 1 },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}
+
+// Two birth heights.
+export fn born_twice(#[curried] owner: Bytes32) -> List<Condition> {
+    [
+        AssertMyBirthHeight { height: 5 },
+        AssertMyBirthHeight { height: 6 },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}

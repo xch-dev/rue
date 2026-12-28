@@ -1,8 +1,15 @@
 //! Running the compiled program with `clvmr`, the way the chain does.
 
+use std::cell::Cell;
+
 use clvm_utils::{TreeHash, curry_tree_hash, tree_hash, tree_hash_atom, tree_hash_pair};
 use clvmr::{
-    Allocator, ChiaDialect, ClvmFlags, NodePtr, error::EvalErr, run_program, serde::node_from_bytes,
+    Allocator, ChiaDialect, ClvmFlags, NodePtr,
+    dialect::{Dialect, OperatorSet},
+    error::EvalErr,
+    reduction::Response,
+    run_program,
+    serde::node_from_bytes,
 };
 use rue_lir::DebugDialect;
 
@@ -15,8 +22,60 @@ pub enum RunFailure {
     Failed,
     /// The run cost more than the limit.
     CostExceeded,
-    /// The output is too large to be a spend's conditions.
+    /// The output is too large to be read: too many nodes, too many bytes, or nested too deep.
     OutputTooLarge,
+}
+
+/// The dialect that the programs run with, which also notes how much cost a run has left.
+/// `clvmr` doesn't say what a run that fails had cost, but it tells every operator how much
+/// there is left to spend.
+#[derive(Debug)]
+struct Metered {
+    dialect: DebugDialect,
+    /// What was left of the cost limit when the last operator began.
+    left: Cell<u64>,
+}
+
+impl Dialect for Metered {
+    fn quote_kw(&self) -> u32 {
+        self.dialect.quote_kw()
+    }
+
+    fn apply_kw(&self) -> u32 {
+        self.dialect.apply_kw()
+    }
+
+    fn softfork_kw(&self) -> u32 {
+        self.dialect.softfork_kw()
+    }
+
+    fn softfork_extension(&self, ext: u32) -> OperatorSet {
+        self.dialect.softfork_extension(ext)
+    }
+
+    fn flags(&self) -> ClvmFlags {
+        self.dialect.flags()
+    }
+
+    fn gc_candidate(&self, allocator: &Allocator, op: NodePtr) -> bool {
+        self.dialect.gc_candidate(allocator, op)
+    }
+
+    fn op(
+        &self,
+        allocator: &mut Allocator,
+        op: NodePtr,
+        args: NodePtr,
+        max_cost: u64,
+        extensions: OperatorSet,
+    ) -> Response {
+        self.left.set(max_cost);
+        self.dialect.op(allocator, op, args, max_cost, extensions)
+    }
+
+    fn allow_unknown_ops(&self) -> bool {
+        self.dialect.allow_unknown_ops()
+    }
 }
 
 /// The programs of one search and the allocator that they run in. What a run allocates is freed
@@ -24,10 +83,10 @@ pub enum RunFailure {
 #[derive(Debug)]
 pub struct Runner {
     allocator: Allocator,
-    dialect: DebugDialect,
+    dialect: Metered,
     max_cost: u64,
-    /// The cost of every run so far. A run that fails is counted as nothing, since `clvmr`
-    /// doesn't say what it cost, except one that runs out of cost, which cost the limit.
+    /// The cost of every run so far. A run that fails is counted as what it had cost when its
+    /// last operator began, and one that runs out of cost as the limit.
     spent: u64,
 }
 
@@ -36,7 +95,10 @@ impl Runner {
         Self {
             allocator: Allocator::new(),
             // `debug` statements print nothing here: the replay with `rue debug` shows them
-            dialect: DebugDialect::new(flags, false).with_printer(|_| {}),
+            dialect: Metered {
+                dialect: DebugDialect::new(flags, false).with_printer(|_| {}),
+                left: Cell::new(max_cost),
+            },
             max_cost,
             spent: 0,
         }
@@ -68,6 +130,7 @@ impl Runner {
         let arguments = arguments
             .to_node(&mut self.allocator)
             .map_err(|_| RunFailure::Failed)?;
+        self.dialect.left.set(self.max_cost);
         match run_program(
             &mut self.allocator,
             &self.dialect,
@@ -83,7 +146,13 @@ impl Runner {
                 self.spent = self.spent.saturating_add(self.max_cost);
                 Err(RunFailure::CostExceeded)
             }
-            Err(_) => Err(RunFailure::Failed),
+            Err(_) => {
+                // Inside of a `softfork` guard, what's left is the guard's own, which is less,
+                // so this counts at most the limit and never too little
+                let cost = self.max_cost.saturating_sub(self.dialect.left.get());
+                self.spent = self.spent.saturating_add(cost);
+                Err(RunFailure::Failed)
+            }
         }
     }
 }
@@ -165,5 +234,40 @@ mod tests {
         assert_eq!(runner.run(program, &Value::nil()), Ok(Value::int(7)));
         // Quoting costs 20
         assert_eq!(runner.spent(), 20);
+    }
+
+    #[test]
+    fn a_run_that_fails_costs_what_it_had_cost_by_then() {
+        let mut runner = Runner::new(ClvmFlags::empty(), 1_000_000);
+        // (x (sha256 (q . 1) (q . 2))): hashes, which costs, and then raises
+        let program = Value::list([
+            Value::int(8),
+            Value::list([
+                Value::int(11),
+                Value::pair(Value::int(1), Value::int(1)),
+                Value::pair(Value::int(1), Value::int(2)),
+            ]),
+        ]);
+        let mut allocator = Allocator::new();
+        let node = program.to_node(&mut allocator).unwrap();
+        let bytes = clvmr::serde::node_to_bytes(&allocator, node).unwrap();
+        let program = runner.load(&bytes).unwrap();
+
+        assert_eq!(runner.run(program, &Value::nil()), Err(RunFailure::Failed));
+        let failed = runner.spent();
+        // The hash alone costs more than 500, and the whole run far less than the limit
+        assert!((500..10_000).contains(&failed), "{failed}");
+
+        // Each failure counts again, and one that runs out of cost counts as the limit
+        assert_eq!(runner.run(program, &Value::nil()), Err(RunFailure::Failed));
+        assert_eq!(runner.spent(), 2 * failed);
+
+        let mut runner = Runner::new(ClvmFlags::empty(), 100);
+        let program = runner.load(&bytes).unwrap();
+        assert_eq!(
+            runner.run(program, &Value::nil()),
+            Err(RunFailure::CostExceeded)
+        );
+        assert_eq!(runner.spent(), 100);
     }
 }

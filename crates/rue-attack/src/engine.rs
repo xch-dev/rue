@@ -7,8 +7,8 @@ use clvmr::{ClvmFlags, NodePtr, error::EvalErr};
 use rue_hir::{Database, Symbol, SymbolId};
 
 use crate::{
-    CoinFacts, Generator, Pool, Rng, RunFailure, Runner, ShapeId, Shapes, Side, Signature, Spend,
-    Value, coin_id, judge, public_keys, puzzle_hash,
+    CoinFacts, Generator, Keys, Pool, Rng, RunFailure, Runner, ShapeId, Shapes, Side, Signature,
+    Spend, Value, coin_id, judge, public_keys, puzzle_hash, value::MAX_NESTING,
 };
 
 /// How many solutions that were accepted are kept to be changed again.
@@ -22,6 +22,13 @@ const SHRINK_RUNS: u32 = 400;
 
 /// How many sets of curried values are made up when no example gives one.
 const DEPLOYMENTS: usize = 6;
+
+/// How many spends that need no signature are kept for `unsigned`, each of which asserts
+/// something else about its coin.
+const UNSIGNED: usize = 64;
+
+/// How many spends that need a signature are kept for it, in the same way.
+const SIGNED: usize = 256;
 
 /// A parameter of the entrypoint.
 #[derive(Debug, Clone)]
@@ -142,7 +149,7 @@ pub enum Builtin {
     /// holds and creates coins that hold more.
     Overspend,
     /// A spend is accepted that needs no signature except by the attacker's own keys, of a
-    /// puzzle that needs one otherwise.
+    /// coin that another accepted spend needs one for.
     Unsigned,
 }
 
@@ -167,7 +174,8 @@ pub struct Config {
     /// The most that one run may cost.
     pub max_cost: u64,
     /// The most that all runs together may cost, after which the search stops: what bounds the
-    /// time that it takes, whatever the puzzle does with a solution.
+    /// time that it takes, whatever the puzzle does with a solution. A run that fails counts as
+    /// what it had cost by then.
     pub max_total_cost: u64,
     /// Argument lists that the puzzle is known to accept, which the search starts from.
     pub examples: Vec<Value>,
@@ -203,8 +211,10 @@ pub enum Verdict {
     Broken(Finding),
     /// No solution that was run breaks it.
     Held,
-    /// Nothing that was run says anything about it.
+    /// It was checked, and it has nothing to say about this puzzle.
     NotApplicable(&'static str),
+    /// It wasn't checked on any spend, so the search says nothing about it.
+    NotChecked(&'static str),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -219,6 +229,8 @@ pub struct Report {
     pub verdicts: Vec<(String, Verdict)>,
     /// How many times each property of the property file failed to run.
     pub property_errors: BTreeMap<String, u64>,
+    /// How many times each property of the property file ran and said whether it holds.
+    pub property_checks: BTreeMap<String, u64>,
     /// The examples that aren't accepted, by their index in [`Config::examples`], and why.
     pub examples_refused: Vec<(usize, &'static str)>,
     /// Whether the search stopped before it ran [`Config::runs`] solutions, because the runs
@@ -232,6 +244,14 @@ impl Report {
             .iter()
             .any(|(_, verdict)| matches!(verdict, Verdict::Broken(_)))
     }
+
+    /// Whether a property wasn't checked on any spend: no solution was accepted, or a property
+    /// of the property file failed to run on every one that was.
+    pub fn unchecked(&self) -> bool {
+        self.verdicts
+            .iter()
+            .any(|(_, verdict)| matches!(verdict, Verdict::NotChecked(_)))
+    }
 }
 
 /// A spend that the next one with the same signatures is compared with.
@@ -239,6 +259,15 @@ impl Report {
 struct Kept {
     facts: CoinFacts,
     effects: Vec<Value>,
+    solution: Value,
+    output: Value,
+}
+
+/// A spend that `unsigned` goes by, with what it asserts about its coin: one that needs no
+/// signature breaks the property if one that needs a signature can be of the same coin.
+#[derive(Debug)]
+struct Of {
+    facts: CoinFacts,
     solution: Value,
     output: Value,
 }
@@ -259,10 +288,20 @@ struct Deployment {
     seen: HashSet<Value>,
     /// The spends that were accepted, by the signatures that they need.
     groups: HashMap<Vec<Signature>, Vec<Kept>>,
-    /// A signature that some accepted spend needs.
-    signed: bool,
-    /// The first accepted spend that needs none.
-    alone: Option<(Value, Value)>,
+    /// The accepted spends that need a signature: the first for everything that such spends
+    /// assert about their coins.
+    signed: Vec<Of>,
+    /// The same for the accepted spends that need none.
+    unsigned: Vec<Of>,
+}
+
+impl Deployment {
+    /// A spend that needs a signature and was accepted for a coin that the facts can be about.
+    fn signed_for(&self, facts: &CoinFacts) -> Option<&Of> {
+        self.signed
+            .iter()
+            .find(|signed| signed.facts.agrees_with(facts))
+    }
 }
 
 #[derive(Debug)]
@@ -274,6 +313,7 @@ struct Search<'a> {
     properties: Vec<(String, NodePtr)>,
     generator: Generator<'a>,
     attacker_keys: HashSet<Vec<u8>>,
+    keys: Keys,
     report: Report,
     findings: HashMap<String, Finding>,
 }
@@ -319,8 +359,10 @@ pub fn attack(
                 amounts: vec![1000],
             },
             rng,
+            pairs: 0,
         },
         attacker_keys: attacker_keys.into_iter().collect(),
+        keys: Keys::default(),
         runner,
         report: Report::default(),
         findings: HashMap::new(),
@@ -381,8 +423,8 @@ impl Search<'_> {
                 corpus: Vec::new(),
                 seen: HashSet::new(),
                 groups: HashMap::new(),
-                signed: false,
-                alone: None,
+                signed: Vec::new(),
+                unsigned: Vec::new(),
             }
         };
 
@@ -417,9 +459,7 @@ impl Search<'_> {
             if let Some(same) = deployments.iter_mut().find(|other| {
                 other.curried == deployment.curried && other.coin.agrees_with(&deployment.coin)
             }) {
-                same.coin.coin_id = same.coin.coin_id.take().or(deployment.coin.coin_id);
-                same.coin.parent_id = same.coin.parent_id.take().or(deployment.coin.parent_id);
-                same.coin.amount = same.coin.amount.or(deployment.coin.amount);
+                same.coin.add(deployment.coin);
                 same.examples.push(solution);
             } else {
                 deployment.examples.push(solution);
@@ -454,16 +494,27 @@ impl Search<'_> {
             return example;
         }
 
+        if !deployment.corpus.is_empty() && !self.generator.rng.chance(3, 10) {
+            let changed = self.changed(deployment);
+            // Every change can nest a solution one deeper, and what walks a value only goes so
+            // deep
+            if changed.nesting() <= MAX_NESTING {
+                return changed;
+            }
+        }
+
+        let count = self.target.curried();
+        let values = self.target.parameters[count..]
+            .iter()
+            .map(|parameter| self.generator.typed(parameter.shape, Side::Attacker))
+            .collect();
+        self.target.solution(values)
+    }
+
+    /// A solution that was accepted before, with a part of it changed.
+    fn changed(&mut self, deployment: &Deployment) -> Value {
         let count = self.target.curried();
         let parameters = &self.target.parameters[count..];
-
-        if deployment.corpus.is_empty() || self.generator.rng.chance(3, 10) {
-            let values = parameters
-                .iter()
-                .map(|parameter| self.generator.typed(parameter.shape, Side::Attacker))
-                .collect();
-            return self.target.solution(values);
-        }
 
         let index = self.generator.rng.below(deployment.corpus.len());
         let base = deployment.corpus[index].clone();
@@ -511,7 +562,7 @@ impl Search<'_> {
                     RunFailure::CostExceeded => "the run costs too much",
                     RunFailure::OutputTooLarge => "the output is too large",
                 })?;
-        let mut spend = judge(&output, &deployment.puzzle_hash, &arguments)?;
+        let mut spend = judge(&output, &deployment.puzzle_hash, &arguments, &mut self.keys)?;
         if !deployment.coin.agrees_with(&spend.facts) {
             return Err("another coin is asserted than the example's");
         }
@@ -553,12 +604,20 @@ impl Search<'_> {
             }
         }
 
-        if spend.signatures.is_empty() {
-            if deployment.alone.is_none() {
-                deployment.alone = Some((solution.clone(), output.clone()));
-            }
+        // Two spends are of the same coin only if what they assert about it agrees, so a spend
+        // of each kind is kept for everything that's asserted, for `unsigned` to find a pair
+        // that does
+        let (kept, most) = if spend.signatures.is_empty() {
+            (&mut deployment.unsigned, UNSIGNED)
         } else {
-            deployment.signed = true;
+            (&mut deployment.signed, SIGNED)
+        };
+        if kept.len() < most && !kept.iter().any(|kept| kept.facts == spend.facts) {
+            kept.push(Of {
+                facts: spend.facts.clone(),
+                solution: solution.clone(),
+                output: output.clone(),
+            });
         }
 
         self.check_overspend(deployment, solution, &output, &spend);
@@ -676,7 +735,11 @@ impl Search<'_> {
             if self.findings.contains_key(&name) {
                 continue;
             }
-            match self.holds(program, deployment, solution, output) {
+            let holds = self.holds(program, deployment, solution, output);
+            if holds.is_some() {
+                *self.report.property_checks.entry(name.clone()).or_default() += 1;
+            }
+            match holds {
                 Some(true) => {}
                 Some(false) => {
                     let solution = self.shrink(solution, |search, solution| {
@@ -722,38 +785,59 @@ impl Search<'_> {
     }
 
     /// A spend that needs no signature breaks `unsigned` once another spend of the same coin is
-    /// known to need one: a puzzle that never asks for a signature has none to go without.
+    /// known to need one: a puzzle that never asks for a signature has none to go without, and
+    /// neither has a coin that the puzzle never asks one for.
     fn finish_unsigned(&mut self, deployment: &mut Deployment) {
-        if !self.wants(Builtin::Unsigned) || !deployment.signed {
+        if !self.wants(Builtin::Unsigned) {
             return;
         }
-        let Some((solution, output)) = deployment.alone.take() else {
+        let Some(index) = deployment
+            .unsigned
+            .iter()
+            .position(|unsigned| deployment.signed_for(&unsigned.facts).is_some())
+        else {
             return;
         };
+        let found = deployment.unsigned.swap_remove(index);
         let deployment = &*deployment;
-        let solution = self.shrink(&solution, |search, solution| {
-            search
-                .spend(deployment, solution)
-                .is_ok_and(|(_, spend)| spend.signatures.is_empty())
+        let solution = self.shrink(&found.solution, |search, solution| {
+            search.spend(deployment, solution).is_ok_and(|(_, spend)| {
+                spend.signatures.is_empty() && deployment.signed_for(&spend.facts).is_some()
+            })
         });
-        let output = self
+        let (output, facts) = self
             .spend(deployment, &solution)
-            .map_or(output, |(output, _)| output);
+            .map_or((found.output, found.facts), |(output, spend)| {
+                (output, spend.facts)
+            });
+        // The spend that needs a signature is shown with it: what the two assert is what says
+        // that one coin can be spent both ways
+        let Some(signed) = deployment.signed_for(&facts) else {
+            return;
+        };
         self.findings.insert(
             Builtin::Unsigned.name().to_string(),
             Finding {
-                message: "the spend is accepted and needs no signature that an attacker can't make, while other spends of the same coin need one".to_string(),
-                witnesses: vec![Witness {
-                    curried: deployment.curried.clone(),
-                    solution,
-                    output,
-                }],
+                message: "the first solution is accepted with no signature that an attacker can't make, while the second needs one, and both can be spends of the same coin".to_string(),
+                witnesses: vec![
+                    Witness {
+                        curried: deployment.curried.clone(),
+                        solution,
+                        output,
+                    },
+                    Witness {
+                        curried: deployment.curried.clone(),
+                        solution: signed.solution.clone(),
+                        output: signed.output.clone(),
+                    },
+                ],
             },
         );
     }
 
     /// The smallest solution that's found to still break a property, by replacing parts of it
-    /// with nil or with a part of themselves for as long as `breaks` stays true.
+    /// with nil or with a part of themselves for as long as `breaks` stays true, and for as
+    /// long as the runs together cost less than the limit.
     fn shrink(&mut self, solution: &Value, breaks: impl Fn(&mut Self, &Value) -> bool) -> Value {
         let mut best = solution.clone();
         let mut runs = 0;
@@ -764,7 +848,7 @@ impl Search<'_> {
 
             'positions: for position in 0..size {
                 for candidate in simpler(&best, position) {
-                    if runs == SHRINK_RUNS {
+                    if runs == SHRINK_RUNS || self.runner.spent() >= self.config.max_total_cost {
                         break 'positions;
                     }
                     runs += 1;
@@ -784,13 +868,15 @@ impl Search<'_> {
     }
 
     fn verdicts(&mut self, deployments: &[Deployment]) {
-        let signed = deployments.iter().any(|deployment| deployment.signed);
+        let signed = deployments
+            .iter()
+            .any(|deployment| !deployment.signed.is_empty());
 
         for &builtin in &self.config.builtins {
             let verdict = if let Some(finding) = self.findings.remove(builtin.name()) {
                 Verdict::Broken(finding)
             } else if self.report.accepted == 0 {
-                Verdict::NotApplicable("no solution was accepted")
+                Verdict::NotChecked("no solution was accepted")
             } else if builtin == Builtin::Unsigned && !signed {
                 Verdict::NotApplicable(
                     "no accepted spend needs a signature that an attacker can't make",
@@ -807,7 +893,9 @@ impl Search<'_> {
             let verdict = if let Some(finding) = self.findings.remove(&name) {
                 Verdict::Broken(finding)
             } else if self.report.accepted == 0 {
-                Verdict::NotApplicable("no solution was accepted")
+                Verdict::NotChecked("no solution was accepted")
+            } else if !self.report.property_checks.contains_key(&name) {
+                Verdict::NotChecked("it failed to run on every accepted spend")
             } else {
                 Verdict::Held
             };

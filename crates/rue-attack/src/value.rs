@@ -9,6 +9,23 @@ use clvmr::{Allocator, NodePtr, SExp, error::EvalErr};
 /// fails, since no block has room for its conditions.
 pub const MAX_NODES: usize = 200_000;
 
+/// The most bytes of atoms of a program's output that are read. An atom that the output has in
+/// many places is one atom to the program and to the chain, and it's copied here for every
+/// place: without this, an output of a few thousand pairs can take gigabytes.
+pub const MAX_BYTES: usize = 2_000_000;
+
+/// What's left of the size that a value may have while it's read.
+struct Budget {
+    nodes: usize,
+    bytes: usize,
+}
+
+/// The deepest that a value may be nested by its first parts: a list in a list in a list. A
+/// deeper output is treated like one that's too large. What walks a value loops over the rest of
+/// a pair and recurses on its first part, so this is what bounds the stack that it needs, and no
+/// conditions come close to it.
+pub const MAX_NESTING: usize = 512;
+
 /// A CLVM value: an atom, or a pair of values.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Value {
@@ -85,6 +102,21 @@ impl Value {
         size
     }
 
+    /// How deep the value is nested by its first parts. An atom isn't nested at all, and a list
+    /// is one deeper than its deepest item.
+    pub fn nesting(&self) -> usize {
+        let mut deepest = 0;
+        let mut stack = vec![(self, 0)];
+        while let Some((value, depth)) = stack.pop() {
+            deepest = deepest.max(depth);
+            if let Self::Pair(first, rest) = value {
+                stack.push((first, depth + 1));
+                stack.push((rest, depth));
+            }
+        }
+        deepest
+    }
+
     /// Every atom of the value.
     pub fn atoms(&self) -> Vec<&[u8]> {
         let mut atoms = Vec::new();
@@ -121,25 +153,41 @@ impl Value {
         Ok(node)
     }
 
-    /// Reads the value at a node, or `None` if it's made of more than [`MAX_NODES`] nodes.
+    /// Reads the value at a node, or `None` if it's made of more than [`MAX_NODES`] nodes, its
+    /// atoms are more than [`MAX_BYTES`] bytes together, or it's nested deeper than
+    /// [`MAX_NESTING`].
     pub fn from_node(allocator: &Allocator, node: NodePtr) -> Option<Self> {
-        let mut budget = MAX_NODES;
-        Self::read(allocator, node, &mut budget)
+        let mut budget = Budget {
+            nodes: MAX_NODES,
+            bytes: MAX_BYTES,
+        };
+        Self::read(allocator, node, &mut budget, MAX_NESTING)
     }
 
-    fn read(allocator: &Allocator, node: NodePtr, budget: &mut usize) -> Option<Self> {
+    fn read(
+        allocator: &Allocator,
+        node: NodePtr,
+        budget: &mut Budget,
+        nesting: usize,
+    ) -> Option<Self> {
         let mut firsts = Vec::new();
         let mut current = node;
         loop {
-            *budget = budget.checked_sub(1)?;
+            budget.nodes = budget.nodes.checked_sub(1)?;
             match allocator.sexp(current) {
                 SExp::Pair(first, rest) => {
-                    firsts.push(Self::read(allocator, first, budget)?);
+                    firsts.push(Self::read(
+                        allocator,
+                        first,
+                        budget,
+                        nesting.checked_sub(1)?,
+                    )?);
                     current = rest;
                 }
                 SExp::Atom => break,
             }
         }
+        budget.bytes = budget.bytes.checked_sub(allocator.atom_len(current))?;
         let mut value = Self::Atom(allocator.atom(current).as_ref().to_vec());
         for first in firsts.into_iter().rev() {
             value = Self::pair(first, value);
@@ -210,6 +258,45 @@ mod tests {
         let mut allocator = Allocator::new();
         let node = value.to_node(&mut allocator).unwrap();
         assert_eq!(Value::from_node(&allocator, node), Some(value));
+    }
+
+    #[test]
+    fn a_value_that_is_nested_too_deep_is_not_read() {
+        // ((((..) . nil) . nil) . nil), which is as deep as it's long
+        let nested = |depth: usize| {
+            (0..depth).fold(Value::nil(), |inner, _| Value::pair(inner, Value::nil()))
+        };
+        assert_eq!(Value::nil().nesting(), 0);
+        assert_eq!(nested(3).nesting(), 3);
+        // A list is one deeper than its deepest item, however long it is
+        let list = Value::list((0..1000).map(|_| nested(2)));
+        assert_eq!(list.nesting(), 3);
+
+        let mut allocator = Allocator::new();
+        let node = nested(MAX_NESTING).to_node(&mut allocator).unwrap();
+        assert_eq!(
+            Value::from_node(&allocator, node).map(|value| value.nesting()),
+            Some(MAX_NESTING)
+        );
+        let node = nested(MAX_NESTING + 1).to_node(&mut allocator).unwrap();
+        assert_eq!(Value::from_node(&allocator, node), None);
+        let node = list.to_node(&mut allocator).unwrap();
+        assert_eq!(Value::from_node(&allocator, node), Some(list));
+    }
+
+    #[test]
+    fn an_atom_counts_for_every_place_that_it_is_in() {
+        // A megabyte that the allocator holds once, in a list of two and of three
+        let mut allocator = Allocator::new();
+        let atom = allocator.new_atom(&vec![7; MAX_BYTES / 2]).unwrap();
+        let two = allocator.new_pair(atom, NodePtr::NIL).unwrap();
+        let two = allocator.new_pair(atom, two).unwrap();
+        assert_eq!(
+            Value::from_node(&allocator, two).map(|value| value.size()),
+            Some(5)
+        );
+        let three = allocator.new_pair(atom, two).unwrap();
+        assert_eq!(Value::from_node(&allocator, three), None);
     }
 
     #[test]

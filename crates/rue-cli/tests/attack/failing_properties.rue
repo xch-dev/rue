@@ -1,0 +1,13 @@
+// Properties for `signed_amount.rue` that fail to run: on every spend, and on some.
+struct Solution {
+    amount: Int,
+}
+
+export fn always_raises(_conditions: List<Condition>, _solution: Any) -> Bool {
+    raise "This says nothing about any spend";
+}
+
+export fn raises_for_five(_conditions: List<Condition>, solution: Solution) -> Bool {
+    assert solution.amount != 5;
+    true
+}

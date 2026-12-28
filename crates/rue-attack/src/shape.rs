@@ -77,6 +77,14 @@ impl Shapes {
         self.nodes.len() - 1
     }
 
+    /// Adds a shape that's written out, for a test that needs no compiler.
+    #[cfg(test)]
+    pub(crate) fn add(&mut self, shape: Shape) -> ShapeId {
+        let id = self.alloc(shape);
+        self.measure();
+        id
+    }
+
     fn lower_type(
         &mut self,
         db: &Database,

@@ -3,6 +3,12 @@
 //!
 //! The search itself is `rue_attack`. What's here finds the entrypoint, reads the property file
 //! and the examples, and reports.
+//!
+//! The exit code is 1 if a property is broken. If none is, it's 3 if a property wasn't checked
+//! on any spend (no solution was accepted, or a property of the property file failed to run on
+//! every one that was), and 0 otherwise: also for a search that stopped at `--max-total-cost`
+//! after it checked some spends, which the report says and the code doesn't. Like the number of
+//! runs, that limit is how long the search may take, and no search is ever complete.
 
 use std::{collections::HashSet, path::Path, process};
 
@@ -13,7 +19,7 @@ use colored::Colorize;
 use rue_attack::{Builtin, Config, Finding, Property, Report, Target, Value, Verdict, Witness};
 use rue_clvm::{assemble_for, disassemble_value};
 use rue_compiler::{Compiler, normalize_path};
-use rue_hir::{Hir, Symbol, SymbolId};
+use rue_hir::{Hir, Namespace, Symbol, SymbolId};
 use rue_lir::DebugDialect;
 use serde_json::{Value as Json, json};
 
@@ -30,9 +36,10 @@ pub struct AttackArgs {
     /// is a property: it's called with the conditions, the solution and the curried values of
     /// every spend that's accepted (`fn(conditions: List<Condition>, solution: .., curried: ..)
     /// -> Bool`, with as many of the three as it needs), and the property is broken where it
-    /// returns `false`. Each exported constant, and each exported function without parameters,
-    /// is an example: the list of arguments of a spend that the puzzle accepts, curried values
-    /// first, which the search starts from
+    /// returns `false`. Every other export is an example: a constant, or a function without
+    /// parameters, whose value is the list of arguments of a spend that the puzzle accepts,
+    /// curried values first, which the search starts from. Only what the file itself exports
+    /// counts, not what a module in it does
     properties: Option<String>,
     /// Attack this export of the file instead of `main`
     #[clap(short, long)]
@@ -76,7 +83,8 @@ pub struct AttackArgs {
     )]
     max_cost: u64,
     /// The maximum cost of all runs together, after which the search stops, however many
-    /// solutions it has run: the cost limit of a block, by default
+    /// solutions it has run: the cost limit of a block, by default. A run that fails counts as
+    /// what it had cost by then, and a property's run counts too
     #[clap(
         long,
         value_name = "COST",
@@ -182,12 +190,20 @@ impl Subject<'_> {
 
     /// The command that runs the puzzle with the arguments. They're given as text where reading
     /// the text gives the same arguments back, and as hex otherwise: an atom such as `0x0001`
-    /// is written as it is, but one that's written as a string may not be.
+    /// is written as it is, but one that's written as a string may not be, and a solution that
+    /// is one negative number would be read as a flag.
     fn replay(&self, arguments: &Value) -> String {
-        let file = shell_word(&self.args.file);
+        // Neither the file nor the arguments may look like a flag: a file such as `-x.rue` is
+        // given as `./-x.rue`, and a negative number as hex
+        let file = if self.args.file.starts_with('-') {
+            shell_word(&format!("./{}", self.args.file))
+        } else {
+            shell_word(&self.args.file)
+        };
         let as_text = text(arguments);
         let mut allocator = Allocator::new();
         let same = !as_text.contains('\'')
+            && !as_text.starts_with('-')
             && assemble_for(&mut allocator, &as_text, self.hard_fork_2)
                 .ok()
                 .and_then(|node| Value::from_node(&allocator, node))
@@ -241,7 +257,12 @@ fn witness_json(subject: &Subject<'_>, witness: &Witness) -> Json {
     })
 }
 
-fn report_json(subject: &Subject<'_>, entrypoint: &str, report: &Report) -> Json {
+fn report_json(
+    subject: &Subject<'_>,
+    entrypoint: &str,
+    report: &Report,
+    example_names: &[String],
+) -> Json {
     let properties: Vec<Json> = report
         .verdicts
         .iter()
@@ -260,7 +281,16 @@ fn report_json(subject: &Subject<'_>, entrypoint: &str, report: &Report) -> Json
             Verdict::NotApplicable(reason) => {
                 json!({ "name": name, "status": "not_applicable", "reason": reason })
             }
+            Verdict::NotChecked(reason) => {
+                json!({ "name": name, "status": "not_checked", "reason": reason })
+            }
         })
+        .collect();
+
+    let examples_refused: Vec<Json> = report
+        .examples_refused
+        .iter()
+        .map(|&(index, reason)| json!({ "example": example_names[index], "reason": reason }))
         .collect();
 
     json!({
@@ -273,7 +303,9 @@ fn report_json(subject: &Subject<'_>, entrypoint: &str, report: &Report) -> Json
         "out_of_cost": report.out_of_cost,
         "curried_sets": report.deployments,
         "refused": report.refused,
+        "examples_refused": examples_refused,
         "property_errors": report.property_errors,
+        "property_checks": report.property_checks,
         "properties": properties,
     })
 }
@@ -344,6 +376,9 @@ fn print_report(subject: &Subject<'_>, target: &Target, entrypoint: &str, report
             }
             Verdict::Held => println!("{name}: not broken"),
             Verdict::NotApplicable(reason) => println!("{name}: not applicable ({reason})"),
+            Verdict::NotChecked(reason) => {
+                println!("{}", format!("{name}: not checked ({reason})").yellow());
+            }
         }
     }
 
@@ -356,10 +391,16 @@ fn print_report(subject: &Subject<'_>, target: &Target, entrypoint: &str, report
     }
 
     for (name, count) in &report.property_errors {
+        let checks = report
+            .property_checks
+            .get(name)
+            .copied()
+            .unwrap_or_default();
         println!(
             "{}",
             format!(
-                "`{name}` failed to run on {count} accepted spends, which says nothing about them"
+                "`{name}` failed to run on {count} of the {} accepted spends that it was run on, which says nothing about them",
+                count + checks
             )
             .yellow()
         );
@@ -413,18 +454,48 @@ fn load_properties(args: &AttackArgs, file: &str) -> Result<PropertyFile> {
     let mut properties = Vec::new();
     let mut examples = Vec::new();
 
+    // What a module of the file exports isn't looked at, which is better said than left to be
+    // found out
+    let scope = tree
+        .find(&kind)
+        .map(|file| ctx.module(file.module).scope)
+        .ok_or_else(|| wrong_call(format!("The property file `{file}` wasn't found")))?;
+    if let Some((module, _)) = ctx
+        .scope(scope)
+        .exported_items(Namespace::Module)
+        .into_iter()
+        .next()
+    {
+        return Err(wrong_call(format!(
+            "The property file exports the module `{module}`, and only the functions and constants that the file itself exports are properties and examples"
+        )));
+    }
+
     for export in exports {
-        let function = match ctx.symbol(export.symbol) {
-            Symbol::Function(function) if !function.parameters.is_empty() => Some(function.clone()),
-            _ => None,
-        };
+        // A property is a function with parameters, also by the name of a constant
+        let function = entrypoint_function(&ctx, export.symbol)
+            .and_then(|symbol| match ctx.symbol(symbol) {
+                Symbol::Function(function) => Some(function.clone()),
+                _ => None,
+            })
+            .filter(|function| !function.parameters.is_empty());
 
         if let Some(function) = function {
-            let returns = ctx.type_name(function.return_type);
-            if returns != "Bool" {
+            let bool = ctx.builtins().types.bool;
+            if !ctx.is_assignable(function.return_type, bool) {
+                let returns = ctx.type_name(function.return_type);
                 return Err(wrong_call(format!(
                     "The property `{}` returns `{returns}`, and a property returns `Bool`",
                     export.name
+                )));
+            }
+            // The conditions, the solution and the curried values. A fourth parameter would
+            // read past them, and fail on every spend
+            if function.parameters.len() > 3 {
+                return Err(wrong_call(format!(
+                    "The property `{}` has {} parameters, and a property has at most three: the conditions, the solution and the curried values",
+                    export.name,
+                    function.parameters.len()
                 )));
             }
             if Builtin::ALL
@@ -461,6 +532,12 @@ fn load_properties(args: &AttackArgs, file: &str) -> Result<PropertyFile> {
                 .ok_or_else(|| wrong_call(format!("The example `{}` is too large", export.name)))?;
             examples.push((export.name, value));
         }
+    }
+
+    if properties.is_empty() && examples.is_empty() {
+        return Err(wrong_call(format!(
+            "The property file `{file}` exports nothing: a property is an exported function with parameters, and an example is any other export"
+        )));
     }
 
     Ok(PropertyFile {
@@ -623,37 +700,44 @@ pub(crate) fn attack(args: &AttackArgs) -> Result<()> {
         .filter(|property| checked(&property.name))
         .collect();
 
+    if config.builtins.is_empty() && properties.is_empty() {
+        return Err(wrong_call(
+            "No property is left to check: `--property` and `--skip` leave none",
+        ));
+    }
+
     let report = rue_attack::attack(&target, &properties, &config)
         .map_err(|error| anyhow::anyhow!("couldn't load the program: {error}"))?;
 
     let subject = Subject { args, hard_fork_2 };
 
-    // An example that the puzzle refuses is still where the curried values come from, but it
-    // says nothing about the coin, and it's more likely a mistake than not
-    for &(index, reason) in &report.examples_refused {
-        eprintln!(
-            "{}",
-            format!(
-                "Warning: the example {} isn't accepted: {reason}",
-                example_names[index]
-            )
-            .yellow()
-            .bold()
-        );
-    }
-
     if args.format.format == OutputFormat::Json {
-        println!("{}", report_json(&subject, &name, &report));
+        println!("{}", report_json(&subject, &name, &report, &example_names));
     } else {
+        // An example that the puzzle refuses is still where the curried values come from, but
+        // it says nothing about the coin, and it's more likely a mistake than not. The record
+        // has them in the JSON format
+        for &(index, reason) in &report.examples_refused {
+            eprintln!(
+                "{}",
+                format!(
+                    "Warning: the example {} isn't accepted: {reason}",
+                    example_names[index]
+                )
+                .yellow()
+                .bold()
+            );
+        }
         print_report(&subject, &target, &name, &report);
     }
 
-    // Like the other commands: refused if a property is broken, and out of budget if nothing
-    // was accepted, since then nothing was checked
+    // Like the other commands: refused if a property is broken. If none is and one wasn't
+    // checked on any spend, the search ran out before it said anything about it, which a
+    // script must not take for "not broken"
     if report.broken() {
         process::exit(i32::from(REFUSED));
     }
-    if report.accepted == 0 {
+    if report.unchecked() {
         process::exit(i32::from(BUDGET_RAN_OUT));
     }
 

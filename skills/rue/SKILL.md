@@ -39,13 +39,16 @@ source directory; a single `.rue` file can be built directly.
    `malleable` (two solutions are accepted for the same coin with the same signatures and
    different conditions), `overspend` (a spend that needs no signature creates more than it
    asserts the coin holds) and `unsigned` (a spend is accepted without the signature that
-   other spends need). A second file adds your own: each exported function with parameters is
-   a property, called with the conditions, the solution and the curried values of every
-   accepted spend (`export fn name(conditions: List<Condition>, solution: .., curried: ..) ->
-   Bool`), and each exported constant or function without parameters is an example spend (the
+   another spend of the same coin needs). Two spends are of the same coin unless they assert
+   another id, parent, amount or birth. A second file adds your own: each exported function
+   with one to three parameters is a property, called with the conditions, the solution and the
+   curried values of every accepted spend (`export fn name(conditions: List<Condition>,
+   solution: .., curried: ..) -> Bool`), and every other export is an example spend (the
    argument list, curried values first) that the search starts from. Exit `1` means a property
-   was broken, `3` that no solution was accepted, so nothing was checked: give an example.
-   "Not broken" means the search didn't break it, not that it holds. `--seed` repeats a run.
+   was broken, `3` that none was and one was `not checked` on any spend: no solution was
+   accepted (give an example), or a property of yours failed to run every time. "Not broken"
+   means the search didn't break it, not that it holds; a search that stopped at
+   `--max-total-cost` says so and still exits `0`. `--seed` repeats a run.
 6. Exit codes: `0` accepted, `1` refused (errors or failed tests), `2` wrong call (bad flags,
    no project, version-pinned `Rue.toml`), `3` a budget ran out. In scripts, tell "false" (1)
    from "ran out of budget" (3).

@@ -57,7 +57,20 @@ fn attack(cwd: &Path, args: &[&str]) -> (Option<i32>, Value) {
     (output.status.code(), record)
 }
 
-/// The status of a property in a record: `broken`, `not_broken` or `not_applicable`.
+/// Runs `rue attack` on an export of one of the tests' puzzles.
+fn attack_export(file: &str, export: &str, more: &[&str]) -> (Option<i32>, Value) {
+    let mut args = vec![file, "--export", export];
+    args.extend(more);
+    attack(&puzzles(), &args)
+}
+
+/// How many runs a record says were refused for a reason.
+fn refused(record: &Value, reason: &str) -> u64 {
+    record["refused"][reason].as_u64().unwrap_or_default()
+}
+
+/// The status of a property in a record: `broken`, `not_broken`, `not_applicable` or
+/// `not_checked`.
 fn status(record: &Value, property: &str) -> String {
     record["properties"]
         .as_array()
@@ -146,9 +159,9 @@ fn nothing_accepted_is_a_budget_that_ran_out() {
     assert_eq!(
         statuses(&record),
         [
-            "malleable=not_applicable",
-            "overspend=not_applicable",
-            "unsigned=not_applicable"
+            "malleable=not_checked",
+            "overspend=not_checked",
+            "unsigned=not_checked"
         ]
     );
 
@@ -292,6 +305,42 @@ fn wrong_calls_exit_with_2() {
             &["attack", "vault_properties.rue"][..],
             "No `main` function found",
         ),
+        (
+            &[
+                "attack",
+                "vault.rue",
+                "--skip",
+                "malleable",
+                "--skip",
+                "overspend",
+                "--skip",
+                "unsigned",
+            ][..],
+            "No property is left to check",
+        ),
+        (
+            &[
+                "attack",
+                "vault.rue",
+                "--property",
+                "malleable",
+                "--skip",
+                "malleable",
+            ][..],
+            "No property is left to check",
+        ),
+        (
+            &["attack", "vault.rue", "four_parameters.rue"][..],
+            "The property `reads_too_far` has 4 parameters, and a property has at most three",
+        ),
+        (
+            &["attack", "vault.rue", "exports_nothing.rue"][..],
+            "The property file `exports_nothing.rue` exports nothing",
+        ),
+        (
+            &["attack", "vault.rue", "exports_a_module.rue"][..],
+            "The property file exports the module `inner`",
+        ),
     ] {
         let output = run(&dir, args);
         assert_eq!(
@@ -326,6 +375,337 @@ fn the_report_shows_the_solution_the_conditions_and_the_replay() {
             replay: rue debug "$(rue build pays_twice.rue)" '(0xb42ae02c59ca983f313d54b59c7f9cb86c908ce5702e24769eef38d9c351df13 0xd3df11302ba76b3c188d11e524b68620d09948c062d49e53cc8f1d9c1aa03513 3)'
         unsigned: not applicable (no accepted spend needs a signature that an attacker can't make)
     "#]].assert_eq(&stdout(&output));
+}
+
+#[test]
+fn spends_of_different_coins_are_not_compared() {
+    // A coin has one birth and one amount, so spends that assert different ones are of
+    // different coins: they're neither two solutions for one coin, nor one coin that's spent
+    // with and without a signature
+    for (export, expected) in [
+        (
+            "pays_per_block",
+            [
+                "malleable=not_broken",
+                "overspend=not_broken",
+                "unsigned=not_applicable",
+            ],
+        ),
+        (
+            "pays_per_second",
+            [
+                "malleable=not_broken",
+                "overspend=not_broken",
+                "unsigned=not_broken",
+            ],
+        ),
+        (
+            "dust",
+            [
+                "malleable=not_broken",
+                "overspend=not_broken",
+                "unsigned=not_broken",
+            ],
+        ),
+    ] {
+        let (code, record) = attack_export("coin_facts.rue", export, &[]);
+        assert_eq!(statuses(&record), expected, "{export}");
+        assert_eq!(code, Some(0), "{export}");
+        assert!(record["accepted"].as_u64().unwrap() > 10_000, "{export}");
+    }
+
+    // Spends that can be of the same coin still are
+    for (export, property) in [
+        ("birth_and_unsigned_amount", "malleable"),
+        ("either_way", "unsigned"),
+        ("dust_of_any_coin", "unsigned"),
+    ] {
+        let (code, record) = attack_export("coin_facts.rue", export, &[]);
+        assert_eq!(status(&record, property), "broken", "{export}");
+        assert_eq!(code, Some(1), "{export}");
+    }
+}
+
+#[test]
+fn a_property_that_never_runs_is_not_checked() {
+    let dir = puzzles();
+    let args = [
+        "signed_amount.rue",
+        "failing_properties.rue",
+        "--runs",
+        "300",
+    ];
+
+    let (code, record) = attack(&dir, &args);
+    assert_eq!(
+        statuses(&record),
+        [
+            "malleable=not_broken",
+            "overspend=not_broken",
+            "unsigned=not_broken",
+            "always_raises=not_checked",
+            "raises_for_five=not_broken",
+        ]
+    );
+    // Nothing is broken, and one property says nothing: that's not "not broken"
+    assert_eq!(code, Some(3));
+    let accepted = record["accepted"].as_u64().unwrap();
+    assert!(accepted > 0);
+    assert_eq!(record["property_errors"]["always_raises"], accepted);
+    assert_eq!(record["property_checks"]["always_raises"], Value::Null);
+    let failed = record["property_errors"]["raises_for_five"]
+        .as_u64()
+        .unwrap();
+    assert!(failed > 0);
+    assert_eq!(
+        record["property_checks"]["raises_for_five"],
+        accepted - failed
+    );
+
+    let mut human = vec!["attack"];
+    human.extend(args);
+    let output = run(&dir, &human);
+    assert_eq!(output.status.code(), Some(3));
+    let text = stdout(&output);
+    assert!(
+        text.contains("always_raises: not checked (it failed to run on every accepted spend)"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "`raises_for_five` failed to run on {failed} of the {accepted} accepted spends that it was run on"
+        )),
+        "{text}"
+    );
+
+    // A property that runs on some spends was checked on those
+    let (code, record) = attack(
+        &dir,
+        &[
+            "signed_amount.rue",
+            "failing_properties.rue",
+            "--runs",
+            "300",
+            "--property",
+            "raises_for_five",
+        ],
+    );
+    assert_eq!(statuses(&record), ["raises_for_five=not_broken"]);
+    assert_eq!(code, Some(0));
+}
+
+#[test]
+fn what_the_chain_refuses_is_not_accepted() {
+    for (export, reason) in [
+        (
+            "key_off_the_curve",
+            "a public key isn't a point of the curve",
+        ),
+        ("key_at_infinity", "a public key isn't a point of the curve"),
+        ("message_to_no_one", "a condition has too few arguments"),
+        (
+            "message_from_parts_swapped",
+            "a message names a coin by what isn't 32 bytes",
+        ),
+        ("softfork_without_cost", "a condition has too few arguments"),
+        (
+            "closed_window",
+            "two time locks leave no time for the spend",
+        ),
+        (
+            "closed_at_any_time",
+            "two time locks leave no time for the spend",
+        ),
+        (
+            "new_and_old",
+            "a coin that's created by the same block has no age",
+        ),
+        ("born_twice", "two assertions about the coin disagree"),
+    ] {
+        let (code, record) = attack_export("refused_by_the_chain.rue", export, &["--runs", "200"]);
+        assert_eq!(record["accepted"], 0, "{export}: {record}");
+        assert!(refused(&record, reason) > 100, "{export}: {record}");
+        assert_eq!(status(&record, "malleable"), "not_checked", "{export}");
+        assert_eq!(code, Some(3), "{export}");
+    }
+}
+
+#[test]
+fn what_the_chain_ignores_is_no_difference() {
+    let file = "read_like_the_chain.rue";
+
+    let (code, record) = attack_export(file, "ignored_argument", &[]);
+    assert_eq!(status(&record, "malleable"), "not_broken");
+    assert_eq!(code, Some(0));
+
+    // What a wallet reads is one
+    let (code, record) = attack_export(file, "unsigned_memo", &[]);
+    assert_eq!(status(&record, "malleable"), "broken");
+    assert_eq!(code, Some(1));
+
+    let (code, record) = attack_export(file, "open_window", &["--runs", "200"]);
+    assert_eq!(record["accepted"], 200);
+    assert_eq!(code, Some(0));
+
+    // A receiver that isn't a coin id is refused, so no spend has one
+    let (code, record) = attack_export(
+        file,
+        "message_to_a_coin",
+        &["chain_properties.rue", "--property", "receiver_is_an_id"],
+    );
+    assert_eq!(statuses(&record), ["receiver_is_an_id=not_broken"]);
+    assert_eq!(code, Some(0));
+    assert!(refused(&record, "a message names a coin by what isn't 32 bytes") > 0);
+    assert!(record["accepted"].as_u64().unwrap() > 10_000);
+}
+
+#[test]
+fn a_property_is_found_by_another_name_of_bool_and_by_a_constant() {
+    let (code, record) = attack(
+        &puzzles(),
+        &["signed_amount.rue", "named_properties.rue", "--runs", "300"],
+    );
+    assert_eq!(
+        statuses(&record)[3..],
+        [
+            "amount_is_an_amount=not_broken",
+            "PAYS_THE_AMOUNT=not_broken"
+        ]
+    );
+    assert_eq!(code, Some(0));
+    let accepted = record["accepted"].as_u64().unwrap();
+    assert!(accepted > 0);
+    assert_eq!(record["property_checks"]["PAYS_THE_AMOUNT"], accepted);
+}
+
+#[test]
+fn a_deep_output_is_refused_without_a_crash() {
+    // Forty pairs deep for every step: some of the 300 solutions ask for a thousand steps
+    let (code, record) = attack_export("limits.rue", "deep_output", &["--runs", "300"]);
+    assert_eq!(code, Some(0), "{record}");
+    assert!(refused(&record, "the output is too large") > 0, "{record}");
+    assert!(record["accepted"].as_u64().unwrap() > 0);
+
+    // An atom of 128,000 bytes in thousands of places is one atom to the program, and far too
+    // many bytes to read
+    let (code, record) = attack_export("limits.rue", "large_output", &["--runs", "100"]);
+    assert_eq!(code, Some(0), "{record}");
+    assert!(refused(&record, "the output is too large") > 0, "{record}");
+    assert!(record["accepted"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn the_total_cost_counts_the_runs_that_fail() {
+    let (code, record) = attack_export(
+        "limits.rue",
+        "burns_cost",
+        &["--runs", "300", "--max-total-cost", "50000000"],
+    );
+    assert_eq!(record["out_of_cost"], true, "{record}");
+    assert_eq!(record["accepted"], 0);
+    // Every run fails after it has cost a few million
+    let runs = record["runs"].as_u64().unwrap();
+    assert!((2..100).contains(&runs), "{runs}");
+    assert_eq!(code, Some(3));
+
+    // Making a breaking solution smaller takes runs as well, and none is left for it here
+    let (code, record) = attack(&puzzles(), &["pays_twice.rue", "--max-total-cost", "1"]);
+    assert_eq!(status(&record, "overspend"), "broken");
+    assert_eq!(record["runs"], 1);
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn a_solution_or_a_file_that_looks_like_a_flag_replays() {
+    let dir = puzzles();
+
+    // The whole solution is a negative number, which is given as hex
+    let (code, record) = attack_export(
+        "limits.rue",
+        "delay",
+        &["limits_properties.rue", "--property", "not_negative"],
+    );
+    assert_eq!(code, Some(1));
+    let witness = &record["properties"][0]["witnesses"][0];
+    assert!(witness["arguments"].as_str().unwrap().starts_with('-'));
+    let hex = witness["arguments_hex"].as_str().unwrap();
+    assert_eq!(
+        witness["replay"].as_str().unwrap(),
+        format!("rue debug -x \"$(rue build -x limits.rue --export delay)\" {hex}")
+    );
+    let program = stdout(&run(
+        &dir,
+        &["build", "-x", "limits.rue", "--export", "delay"],
+    ));
+    let output = run(&dir, &["debug", "-x", program.trim(), hex]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output).trim(),
+        format!("({})", witness["conditions"][0].as_str().unwrap())
+    );
+
+    // A file whose name begins with a dash is given with its directory
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("attack_dash");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(puzzles().join("pays_twice.rue"), dir.join("-dash.rue")).unwrap();
+    let output = run(
+        &dir,
+        &[
+            "attack",
+            "--runs",
+            "200",
+            "--format",
+            "json",
+            "--",
+            "-dash.rue",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let record: Value = serde_json::from_str(stdout(&output).trim()).unwrap();
+    let witness = &record["properties"][1]["witnesses"][0];
+    let arguments = witness["arguments"].as_str().unwrap();
+    assert_eq!(
+        witness["replay"].as_str().unwrap(),
+        format!("rue debug \"$(rue build ./-dash.rue)\" '{arguments}'")
+    );
+    let program = stdout(&run(&dir, &["build", "./-dash.rue"]));
+    let output = run(&dir, &["debug", program.trim(), arguments]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+#[test]
+fn an_example_that_is_not_accepted_is_in_the_record() {
+    let dir = puzzles();
+    let args = ["signed_amount.rue", "not_an_example.rue", "--runs", "300"];
+
+    let mut json = vec!["attack"];
+    json.extend(args);
+    json.extend(["--format", "json"]);
+    let output = run(&dir, &json);
+    assert_eq!(output.status.code(), Some(0));
+    let record: Value = serde_json::from_str(stdout(&output).trim()).unwrap();
+    assert_eq!(
+        record["examples_refused"],
+        serde_json::json!([{
+            "example": "`TOO_SHORT`",
+            "reason": "it has fewer arguments than the curried parameters",
+        }])
+    );
+    // Standard error has JSON lines and nothing else
+    for line in stderr(&output).lines() {
+        assert!(line.starts_with('{'), "{line}");
+    }
+
+    let mut human = vec!["attack"];
+    human.extend(args);
+    let output = run(&dir, &human);
+    assert!(
+        stderr(&output).contains(
+            "Warning: the example `TOO_SHORT` isn't accepted: it has fewer arguments than the curried parameters"
+        ),
+        "{}",
+        stderr(&output)
+    );
 }
 
 /// The part of `tests/variants/corpus.yaml` that these tests read.

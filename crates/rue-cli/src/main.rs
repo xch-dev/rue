@@ -239,7 +239,8 @@ pub mod exit_code {
     /// The call was wrong: bad flags, no project found, a `Rue.toml` pinned to another compiler
     /// version, an unknown export, or an invalid program or solution.
     pub const WRONG_CALL: u8 = 2;
-    /// A budget ran out: a program exceeded its `--max-cost`.
+    /// A budget ran out: a program exceeded its `--max-cost`, or `rue attack` broke nothing and
+    /// checked one of its properties on no spend at all.
     pub const BUDGET_RAN_OUT: u8 = 3;
 }
 
