@@ -200,7 +200,18 @@ impl FileTree {
         path: &Path,
         cache: &mut HashMap<SourceKind, String>,
     ) -> Result<Self, Error> {
-        Ok(Self::try_from_path(ctx, path, cache)?
+        Self::load_path_with_directory_links(ctx, path, cache, |_| {})
+    }
+
+    /// Like [`Self::load_path`], calling `visit` for each directory symlink. Also reports a
+    /// dangling link before returning the error, so a watcher can detect its target reappearing.
+    pub fn load_path_with_directory_links(
+        ctx: &mut Compiler,
+        path: &Path,
+        cache: &mut HashMap<SourceKind, String>,
+        mut visit: impl FnMut(&Path),
+    ) -> Result<Self, Error> {
+        Ok(Self::try_from_path(ctx, path, cache, &mut visit)?
             .ok_or(io::Error::other("Invalid file extension"))?)
     }
 
@@ -208,6 +219,7 @@ impl FileTree {
         ctx: &mut Compiler,
         path: &Path,
         cache: &mut HashMap<SourceKind, String>,
+        visit: &mut impl FnMut(&Path),
     ) -> Result<Option<Self>, Error> {
         let file_name = path
             .file_name()
@@ -218,7 +230,18 @@ impl FileTree {
             .to_string_lossy()
             .to_string();
 
-        if fs::metadata(path)?.is_file() {
+        let metadata = fs::symlink_metadata(path)?;
+        let metadata = if metadata.is_symlink() {
+            let target = fs::metadata(path);
+            if !target.as_ref().is_ok_and(fs::Metadata::is_file) {
+                visit(path);
+            }
+            target?
+        } else {
+            metadata
+        };
+
+        if metadata.is_file() {
             if !file_name.ends_with(".rue") {
                 return Ok(None);
             }
@@ -259,7 +282,7 @@ impl FileTree {
             paths.sort();
 
             for path in paths {
-                let tree = Self::try_from_path(ctx, &path, cache)?;
+                let tree = Self::try_from_path(ctx, &path, cache, visit)?;
                 children.extend(tree);
             }
 

@@ -31,6 +31,9 @@ pub struct Tracked {
     path: PathBuf,
     /// The files whose diagnostics were published.
     files: HashSet<SourceKind>,
+    /// Directory symlinks relative to the entrypoint, which can be reached through different
+    /// aliases between loads. A link is tracked even if no files remain under it.
+    links: HashSet<PathBuf>,
 }
 
 /// The project that a file belongs to.
@@ -87,6 +90,7 @@ impl FoundProject {
 struct Compiled {
     key: PathBuf,
     path: PathBuf,
+    links: HashSet<PathBuf>,
     diagnostics: Diagnostics,
     /// The compile, which answers queries about the project's files.
     cache: Option<(Cache, Vec<Source>)>,
@@ -102,6 +106,7 @@ impl Compiled {
         Self {
             path: key.clone(),
             key,
+            links: HashSet::new(),
             diagnostics: Diagnostics::new(),
             cache: None,
             removed: true,
@@ -149,8 +154,19 @@ impl State {
                 if !watched.is_empty()
                     && let Ok(project) = found.project
                 {
-                    let root = project.entrypoint.canonicalize().ok();
-                    entrypoints.push((key, tracked, project.entrypoint, root));
+                    // A watcher can report the target directly, with no ancestor inside
+                    // the project. Resolve links once per batch in case they were retargeted.
+                    let targets = tracked
+                        .links
+                        .iter()
+                        .filter_map(|link| project.entrypoint.join(link).canonicalize().ok());
+                    let roots = project
+                        .entrypoint
+                        .canonicalize()
+                        .into_iter()
+                        .chain(targets)
+                        .collect::<Vec<_>>();
+                    entrypoints.push((key, tracked, project.entrypoint, roots));
                 }
                 continue;
             }
@@ -204,9 +220,9 @@ impl State {
                     .filter_map(|parent| parent.canonicalize().ok())
                     .collect::<Vec<_>>()
             });
-            let matches = entrypoints.iter().filter(|(_, _, entrypoint, root)| {
+            let matches = entrypoints.iter().filter(|(_, _, entrypoint, roots)| {
                 client_path.starts_with(entrypoint)
-                    || root.as_ref().is_some_and(|root| {
+                    || roots.iter().any(|root| {
                         path.starts_with(root)
                             || (*client_path != path
                                 && parents.iter().any(|parent| parent.starts_with(root)))
@@ -354,6 +370,7 @@ impl State {
                 return Compiled {
                     key: found.key.clone(),
                     path: found.path.clone(),
+                    links: HashSet::new(),
                     diagnostics: invalid_manifest_diagnostics(&found.path, error),
                     cache: None,
                     removed: false,
@@ -371,9 +388,23 @@ impl State {
         self.shared.inject_panic(Task::Compile);
         self.shared.wait_at_gate();
 
+        let mut links = HashSet::new();
+        let tree = FileTree::load_path_with_directory_links(
+            &mut ctx,
+            &project.entrypoint,
+            &mut sources,
+            |path| {
+                if let Ok(link) = path.strip_prefix(&project.entrypoint)
+                    && !link.as_os_str().is_empty()
+                {
+                    links.insert(link.to_path_buf());
+                }
+            },
+        );
+
         // If the project can't be compiled (for example, because its entrypoint was deleted), only
         // the manifest's diagnostics are reported, and those of its files are cleared
-        if let Ok(tree) = FileTree::load_path(&mut ctx, &project.entrypoint, &mut sources) {
+        if let Ok(tree) = tree {
             if cancellable {
                 let files = tree
                     .all_files()
@@ -396,6 +427,7 @@ impl State {
                 return Compiled {
                     key: found.key.clone(),
                     path: found.path.clone(),
+                    links,
                     diagnostics: Diagnostics::new(),
                     cache: None,
                     removed: false,
@@ -433,6 +465,16 @@ impl State {
             if let Some(source) = files.first().cloned() {
                 cache = Some((Cache::new(ctx, tree, source, &project.entrypoint), files));
             }
+        } else if let Some(previous) = self.published.get(&found.key) {
+            // A failed load can stop before reaching other links. Keep only those
+            // still present under this entrypoint until a complete walk replaces them.
+            links.extend(
+                previous
+                    .links
+                    .iter()
+                    .filter(|link| project.entrypoint.join(link).is_symlink())
+                    .cloned(),
+            );
         }
 
         // Always include the manifest, so that its diagnostics are cleared once they're fixed
@@ -445,6 +487,7 @@ impl State {
         Compiled {
             key: found.key.clone(),
             path: found.path.clone(),
+            links,
             diagnostics,
             cache,
             removed: false,
@@ -461,6 +504,7 @@ impl State {
             key,
             path,
             mut diagnostics,
+            links,
             cache,
             removed,
             cancelled: _,
@@ -470,7 +514,8 @@ impl State {
         let previous = self.published.shift_remove(&key);
         if !removed {
             let files = diagnostics.keys().cloned().collect();
-            self.published.insert(key.clone(), Tracked { path, files });
+            self.published
+                .insert(key.clone(), Tracked { path, files, links });
         }
 
         let removed = previous

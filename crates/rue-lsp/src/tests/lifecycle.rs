@@ -1080,8 +1080,7 @@ async fn test_watched_dot_rue_file() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn test_recreated_file_in_symlinked_inner_project() {
+async fn symlinked_inner_project() -> (TempProject, Client) {
     let project = TempProject::with_manifest(
         None,
         &[
@@ -1107,7 +1106,15 @@ async fn test_recreated_file_in_symlinked_inner_project() {
         .await;
     client.open(&project.uri("outer/main.rue"), SOURCE).await;
     client.sync().await;
+    (project, client)
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_recreated_file_in_symlinked_inner_project() {
+    let (project, mut client) = symlinked_inner_project().await;
     for path in [
+        "shared/scratch.rue",
         "outer/sub/inner/scratch.rue",
         "alias/sub/inner/scratch.rue",
         "sub_alias/inner/scratch.rue",
@@ -1132,6 +1139,101 @@ async fn test_recreated_file_in_symlinked_inner_project() {
             "{path}: {created:?}"
         );
         assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_recreated_directory_symlink_target() {
+    let (project, mut client) = symlinked_inner_project().await;
+    // Loading can stop at another dangling link before it even reaches sub/inner.
+    project.write("shared/empty/marker", "");
+    project.symlink("outer/first", "../shared/empty");
+    client
+        .watched(&[(&project.uri("outer/Rue.toml"), CHANGED)])
+        .await;
+    client.sync().await;
+    let scratch = project.uri("shared/scratch.rue");
+    let hover = client.hover(&scratch, 0, 4).await;
+    assert_ne!(hover, Value::Null);
+
+    // This reload finds the same project through a different alias.
+    project.remove("shared");
+    client
+        .watched(&[
+            (&project.uri("alias/Rue.toml"), CHANGED),
+            (&scratch, DELETED),
+        ])
+        .await;
+    client.sync().await;
+    assert_eq!(client.hover(&scratch, 0, 4).await, Value::Null);
+
+    project.write("shared/empty/marker", "");
+    project.write("shared/scratch.rue", OTHER);
+    client.watched(&[(&scratch, CREATED)]).await;
+    let created = project.published(&client.sync().await);
+    assert!(
+        created.contains(&"shared/scratch.rue: [2, 1]".to_string()),
+        "{created:?}"
+    );
+    assert_eq!(client.hover(&scratch, 0, 4).await, hover);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_new_directory_link_before_its_target_exists() {
+    let (project, mut client) = symlinked_inner_project().await;
+    project.symlink("outer/another", "../other");
+    client
+        .watched(&[(&project.uri("outer/Rue.toml"), CHANGED)])
+        .await;
+    client.sync().await;
+
+    let scratch = project.uri("other/scratch.rue");
+    project.write("other/scratch.rue", OTHER);
+    client.watched(&[(&scratch, CREATED)]).await;
+    client.sync().await;
+    assert_ne!(client.hover(&scratch, 0, 4).await, Value::Null);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_watched_targets_follow_directory_symlink_changes() {
+    let (project, mut client) = symlinked_inner_project().await;
+
+    // The first event after the switch can come from the new target.
+    project.remove("outer/sub/inner");
+    project.write("other/scratch.rue", OTHER);
+    project.symlink("outer/sub/inner", "../../other");
+    let scratch = project.uri("other/scratch.rue");
+    client.watched(&[(&scratch, CREATED)]).await;
+    let changed = project.published(&client.sync().await);
+    assert!(
+        changed.contains(&"shared/scratch.rue: []".to_string()),
+        "{changed:?}"
+    );
+    assert!(
+        changed.contains(&"other/scratch.rue: [2, 1]".to_string()),
+        "{changed:?}"
+    );
+
+    // Even an empty target should still be watched.
+    project.remove("other/scratch.rue");
+    client.watched(&[(&scratch, DELETED)]).await;
+    client.sync().await;
+    project.write("other/scratch.rue", OTHER);
+    client.watched(&[(&scratch, CREATED)]).await;
+    client.sync().await;
+    assert_ne!(client.hover(&scratch, 0, 4).await, Value::Null);
+
+    // Neither a former target nor a removed link should trigger unrelated compiles.
+    project.remove("outer/sub/inner");
+    let compiles = client.compiles();
+    for path in ["shared/new.rue", "other/new.rue"] {
+        project.write(path, OTHER);
+        client.watched(&[(&project.uri(path), CREATED)]).await;
+        client.sync().await;
+        assert_eq!(client.compiles(), compiles);
     }
 }
 
