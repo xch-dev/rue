@@ -509,6 +509,21 @@
 //! doesn't cover; a helper that's reached by several calls is judged for each; past 64 paths a
 //! value's alternatives are split into one per entry, which no assertion of another entry ties.
 //!
+//! ## Coins that continue a lineage
+//!
+//! Every recreation that's recognized, whatever its amount is, is also given to
+//! [`super::singleton_parity`], which asks another question of it: whether a layer that wraps the
+//! odd output of its inner puzzle, as a singleton does, limits that to one coin in a spend, and
+//! requires its own amount to be odd. Three things are recorded for it here. The values from the
+//! solution that are asserted to be the coin's amount as they are, on every path that outputs the
+//! recreation: the same must-sets as above, with a flow of its own for each such value, since a
+//! value that the asserted amount is only built from says nothing about its parity. Whether the
+//! recreation's amount comes out of a call that can't be seen into, so the coin is one that an
+//! inner puzzle creates. And whether the puzzle checks where its coin comes from: an
+//! `AssertMyParentId`, or the parent of the `coinid` that an `AssertMyCoinId` asserts, that's built
+//! from a `#[curried]` value. Counting the coins and reading the checks is that module's own pass
+//! over the entrypoint, which has its own step budget and its own limits.
+//!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
 //!   branches of an `if` it controls) isn't tracked, only the data that flows into the fields
@@ -730,6 +745,7 @@ use rue_types::{AtomRestriction, DISCRIMINANT_FIELD, FieldShape, Type, TypeId, T
 
 use id_arena::Id;
 
+use super::singleton_parity::{SingletonParity, singleton_parities};
 use crate::{
     BinaryOp, Block, Database, FieldKind, FunctionKind, FunctionSymbol, Hir, HirId, Statement,
     StructInitializer, Symbol, SymbolId, UnaryOp, control_may_return,
@@ -777,11 +793,14 @@ const CONCURRENT_ASSERTIONS: &[i64] = &[64, 65];
 
 /// The opcode of `CreateCoin`, whose first argument is the new coin's puzzle hash and whose
 /// second is its amount.
-const CREATE_COIN: i64 = 51;
+pub(super) const CREATE_COIN: i64 = 51;
 
 /// The opcode of `AssertMyCoinId`: an id that's built with `coinid` says what the coin's puzzle
 /// hash and amount are.
 const ASSERT_MY_COIN_ID: i64 = 70;
+
+/// `AssertMyParentId`: asserts the id of the coin that created the spent coin.
+const ASSERT_MY_PARENT_ID: i64 = 71;
 
 /// The opcode of `AssertMyPuzzleHash`.
 const ASSERT_MY_PUZZLE_HASH: i64 = 72;
@@ -803,7 +822,7 @@ const AGGSIG_UNSAFE: i64 = 49;
 const FIRST_ARGUMENT: [TypePath; 2] = [TypePath::Rest, TypePath::First];
 
 /// Where an opcode reads its second argument: a signature's message.
-const SECOND_ARGUMENT: [TypePath; 3] = [TypePath::Rest, TypePath::Rest, TypePath::First];
+pub(super) const SECOND_ARGUMENT: [TypePath; 3] = [TypePath::Rest, TypePath::Rest, TypePath::First];
 
 /// A field of an output condition that solution data reaches without a signature covering it or
 /// an assertion pinning it to the coin.
@@ -918,11 +937,40 @@ pub struct UncheckedRecreate {
     pub srcloc: SrcLoc,
 }
 
+/// A `CreateCoin` that recreates the coin, whatever its amount is: what `singleton_parity` counts
+/// (see [`super::singleton_parity`]).
+#[derive(Debug, Clone)]
+pub(super) struct Recreation {
+    /// The struct initializer.
+    pub(super) hir: HirId,
+    /// The name of the condition variant, such as `CreateCoin`.
+    pub(super) condition: String,
+    pub(super) kind: RecreateKind,
+    pub(super) srcloc: SrcLoc,
+    /// The values from the solution that are asserted to be the amount that the coin holds, as
+    /// they are, on every path that outputs it: each entrypoint parameter and the path from it
+    /// to the value. Unlike what ties an amount for `unchecked_recreate`, a value that the
+    /// asserted amount is only built from isn't one: `AssertMyAmount { amount: claimed + 1 }`
+    /// says nothing about whether `claimed` is odd.
+    pub(super) own_amounts: Vec<(SymbolId, Vec<String>)>,
+    /// Whether an amount with no solution data in it is asserted on every path that outputs it,
+    /// so the puzzle knows what the coin holds without being told.
+    pub(super) known_amount: bool,
+    /// Whether the amount is, on some path, one that comes out of a call that can't be seen
+    /// into: the coin is one that an inner puzzle creates, which the puzzle wraps.
+    pub(super) wraps: bool,
+}
+
 /// The findings of one walk over an entrypoint: the malleable conditions, the conditions
-/// passed through, the unbound announcements and the unchecked recreations, so the lints that
-/// report them share the analysis.
+/// passed through, the unbound announcements, the unchecked recreations and the broken parity
+/// rules, so the lints that report them share the analysis.
 #[derive(Debug, Clone, Default)]
 pub struct SolutionFlows {
+    pub parity: Vec<SingletonParity>,
+    /// A step budget ran out in a function that computes the parity of a `CreateCoin`'s amount,
+    /// so `parity` may be incomplete: the budget of the parity analysis itself, or that of the
+    /// walk that finds the coins that are recreated.
+    pub parity_budget_exceeded: bool,
     pub recreate: Vec<UncheckedRecreate>,
     pub unbound: Vec<UnboundAnnouncement>,
     pub malleable: Vec<MalleableCondition>,
@@ -1474,7 +1522,7 @@ fn is_atom_typed(db: &Database, hir: HirId) -> bool {
 
 /// The type of a node, or if none was recorded, such as for a field that's written as only its name
 /// (`Pay { amount }`), the type of what it refers to.
-fn value_type(db: &Database, hir: HirId) -> Option<TypeId> {
+pub(super) fn value_type(db: &Database, hir: HirId) -> Option<TypeId> {
     db.hir_type(hir).or_else(|| match db.hir(hir) {
         Hir::Reference(symbol) => match db.symbol(*symbol) {
             Symbol::Parameter(parameter) => Some(parameter.ty),
@@ -2167,7 +2215,7 @@ fn slot_shape(slots: &Slots, path: &[TypePath], name: &str) -> Rc<Shape> {
 }
 
 /// Where each field of a struct type is laid out.
-fn field_paths(db: &Database, ty: TypeId) -> HashMap<String, Vec<TypePath>> {
+pub(super) fn field_paths(db: &Database, ty: TypeId) -> HashMap<String, Vec<TypePath>> {
     let mut current = ty;
     for _ in 0..FIELDS_DEPTH {
         match db.ty(current) {
@@ -3227,7 +3275,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         &coverage,
         function.body,
     );
-    let recreate = unchecked_recreates(
+    let (recreate, recreations, lineage) = unchecked_recreates(
         db,
         &asserted,
         &elements,
@@ -3488,7 +3536,11 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
             })
         })
         .collect();
+    let (parity, parity_budget_exceeded) =
+        singleton_parities(db, entrypoint, &recreations, lineage, budget_exceeded);
     SolutionFlows {
+        parity,
+        parity_budget_exceeded,
         recreate,
         unbound,
         malleable,
@@ -3705,7 +3757,7 @@ fn unchecked_recreates(
     children: &[Vec<usize>],
     entrypoint: SymbolId,
     body: HirId,
-) -> Vec<UncheckedRecreate> {
+) -> (Vec<UncheckedRecreate>, Vec<Recreation>, bool) {
     // Inside of another condition's fields, or of a struct that's an item of the list without
     // being a condition, it's data
     let mut classified_of: HashMap<HirId, Option<Classified>> = HashMap::new();
@@ -3795,6 +3847,44 @@ fn unchecked_recreates(
         common
     };
 
+    // The value from the solution that an asserted amount is, as it is, whichever path it takes:
+    // a flow of its own for each, for `singleton_parity`, which asks whether the amount that the
+    // coin holds is odd. What the amount is only built from says nothing about that.
+    let mut exact_roots: Vec<(SymbolId, Vec<String>)> = Vec::new();
+    let mut exact_flow = |paths: &[Alternative]| -> Option<Flow> {
+        let mut root: Option<(SymbolId, Vec<String>)> = None;
+        for path in paths {
+            if !path.pure || path.chosen_elsewhere() || path.taint.len() != 1 {
+                return None;
+            }
+            let entry = path.taint.iter().next()?;
+            if !entry.loop_root.is_empty() || path.is_inexact(entry) {
+                return None;
+            }
+            let found = (entry.parameter, shown_path(&entry.path));
+            if root.as_ref().is_some_and(|root| *root != found) {
+                return None;
+            }
+            root = Some(found);
+        }
+        let root = root?;
+        let index = exact_roots
+            .iter()
+            .position(|known| *known == root)
+            .unwrap_or_else(|| {
+                exact_roots.push(root);
+                exact_roots.len() - 1
+            });
+        Some((
+            entrypoint,
+            vec!["(exact amount)".to_string(), index.to_string()],
+            Vec::new(),
+        ))
+    };
+    // Whether the puzzle checks where its coin comes from: an `AssertMyParentId`, or the parent
+    // of the `coinid` that an `AssertMyCoinId` asserts, that's built from a `#[curried]` value.
+    let mut lineage = false;
+
     // What asserts the coin's own amount in each region, and the values that are pinned to its
     // own puzzle hash, with the region that pins them.
     let mut amount_entries: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
@@ -3816,6 +3906,24 @@ fn unchecked_recreates(
         {
             continue;
         }
+        // The id of a coin that's built with `coinid` holds the puzzle's own hash whether or not
+        // the puzzle checks its parent, so there it's the parent that counts
+        let origin = match (opcode, &record.coin) {
+            (ASSERT_MY_COIN_ID, Some(coin)) => Some(&coin.parent),
+            (ASSERT_MY_COIN_ID | ASSERT_MY_PARENT_ID, _) => Some(&record.paths),
+            _ => None,
+        };
+        if origin.is_some_and(|paths| paths.iter().any(|path| path.curried || path.reads_curried)) {
+            lineage = true;
+        }
+        let exact = match opcode {
+            ASSERT_MY_AMOUNT => exact_flow(&record.paths),
+            ASSERT_MY_COIN_ID => record
+                .coin
+                .as_ref()
+                .and_then(|coin| exact_flow(&coin.amount)),
+            _ => None,
+        };
         // An amount that comes from somewhere the analysis can't see, with no solution data that
         // it could be told by, says nothing: it isn't one that the puzzle knows by itself
         // The value that's asserted is the amount that the coin holds, even then: what's built
@@ -3858,6 +3966,7 @@ fn unchecked_recreates(
         };
         let mut amount = amount.unwrap_or_default();
         amount.extend(identity.map(same_value));
+        amount.extend(exact);
         // What a fold may drop doesn't tie the amount of a coin that it keeps, and neither does
         // what's passed to a recursive call, which may not output it, nor what's only walked
         // for what it uses, which isn't in true output position (as for the pins of the
@@ -3964,6 +4073,7 @@ fn unchecked_recreates(
     }
 
     let mut recreate: Vec<UncheckedRecreate> = Vec::new();
+    let mut recreations: Vec<Recreation> = Vec::new();
     let mut seen = HashSet::new();
     for (_, indices) in instances {
         let first = &asserted[indices[0]];
@@ -4078,6 +4188,40 @@ fn unchecked_recreates(
         let Some(srcloc) = srcloc else {
             continue;
         };
+        // Every recreation is one for `singleton_parity`, whatever its amount is. One that's
+        // walked more than once, such as through a helper that's called twice, keeps what's
+        // asserted on every walk.
+        let own_amounts: Vec<(SymbolId, Vec<String>)> = exact_roots
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                let flow: Flow = (
+                    entrypoint,
+                    vec!["(exact amount)".to_string(), index.to_string()],
+                    Vec::new(),
+                );
+                holds(first.region, &flow)
+            })
+            .map(|(_, root)| root.clone())
+            .collect();
+        let wraps = amount.paths.iter().any(Alternative::chosen_elsewhere);
+        match recreations.iter_mut().find(|other| other.hir == first.hir) {
+            Some(other) => {
+                other.own_amounts.retain(|root| own_amounts.contains(root));
+                other.known_amount &= known;
+                other.wraps |= wraps;
+                other.kind = other.kind.max(kind);
+            }
+            None => recreations.push(Recreation {
+                hir: first.hir,
+                condition: classified.variant.clone(),
+                kind,
+                srcloc: srcloc.clone(),
+                own_amounts,
+                known_amount: known,
+                wraps,
+            }),
+        }
         if fixed || same || untied.is_empty() {
             continue;
         }
@@ -4109,7 +4253,7 @@ fn unchecked_recreates(
                 .collect::<Vec<_>>(),
         )
     });
-    recreate
+    (recreate, recreations, lineage)
 }
 
 /// What a struct initializer constructs, once classified: its variant name without the enum's
@@ -4524,7 +4668,7 @@ fn classify(db: &mut Database, hir: HirId) -> Option<(String, TypeId)> {
 
 /// The opcode of an enum variant: the value of its `{discriminant}` field's type, which is what
 /// the chain sees — so classification by opcode can't be spoofed by a variant's name.
-fn variant_opcode(db: &mut Database, variant_type: TypeId) -> Option<i64> {
+pub(super) fn variant_opcode(db: &mut Database, variant_type: TypeId) -> Option<i64> {
     let semantic = rue_types::unwrap_semantic(db.types_mut(), variant_type, true);
     let struct_ = match db.ty(semantic) {
         Type::Struct(struct_) => struct_.clone(),
@@ -5289,7 +5433,7 @@ impl Part {
 }
 
 /// Whether the function is the standard library's `tree_hash`, not one that shadows it.
-fn is_std_tree_hash(db: &Database, function: &FunctionSymbol) -> bool {
+pub(super) fn is_std_tree_hash(db: &Database, function: &FunctionSymbol) -> bool {
     function
         .name
         .as_ref()
@@ -5324,6 +5468,8 @@ fn returned_values(db: &Database, hir: HirId, values: &mut Vec<HirId>) {
 /// each is on each path of each `coinid`, and whether the amount comes from somewhere the analysis
 /// can't see.
 struct Coin {
+    /// What the parent is on each path, for whether the puzzle checks where its coin comes from.
+    parent: Vec<Alternative>,
     puzzle: Vec<Alternative>,
     amount: Vec<Alternative>,
     unknown_amount: bool,
@@ -5770,6 +5916,7 @@ impl Walker<'_> {
             return None;
         }
         let mut coin = Coin {
+            parent: Vec::new(),
             puzzle: Vec::new(),
             amount: Vec::new(),
             unknown_amount: false,
@@ -5777,10 +5924,12 @@ impl Walker<'_> {
         };
         let mut identities: Vec<Option<u64>> = Vec::new();
         for (id, id_env, _) in &ids {
-            let Hir::CoinId(_, puzzle, amount) = self.db.hir(*id).clone() else {
+            let Hir::CoinId(parent, puzzle, amount) = self.db.hir(*id).clone() else {
                 return None;
             };
             identities.push(self.identity(amount, id_env, &mut steps));
+            let parent = self.value_of(parent, id_env, FIELDS_DEPTH);
+            coin.parent.extend(parent.paths());
             let puzzle = self.value_of(puzzle, id_env, FIELDS_DEPTH);
             let amount = self.value_of(amount, id_env, FIELDS_DEPTH);
             coin.unknown_amount |= amount.unknown;

@@ -21,9 +21,9 @@ mod unresolved;
 mod value;
 
 pub use analysis::{
-    FailureAnalysis, MalleableCondition, PassthroughCondition, PassthroughSource, RecreateKind,
-    SolutionFlows, UnboundAnnouncement, UnboundPart, UncheckedRecreate, malleable_conditions,
-    solution_flows,
+    FailureAnalysis, MalleableCondition, ParityRule, PassthroughCondition, PassthroughSource,
+    RecreateKind, SingletonParity, SolutionFlows, UnboundAnnouncement, UnboundPart,
+    UncheckedRecreate, malleable_conditions, solution_flows,
 };
 pub use builtin_docs::*;
 pub use builtins::*;

@@ -66,6 +66,7 @@
 
 mod evaluation;
 mod may_fail;
+mod singleton_parity;
 mod solution_taint;
 
 use std::{
@@ -81,6 +82,7 @@ use crate::{
 
 pub(crate) use evaluation::*;
 pub(crate) use may_fail::*;
+pub use singleton_parity::{ParityRule, SingletonParity};
 pub use solution_taint::*;
 
 /// What the checks need to know about how the HIR is lowered.
