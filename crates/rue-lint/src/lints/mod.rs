@@ -23,6 +23,7 @@ mod prelude;
 mod recursion;
 mod returns;
 mod shadowing;
+mod singleton_parity;
 mod solution;
 mod statements;
 mod struct_spreads;
@@ -114,6 +115,10 @@ pub(crate) const INPUT_PASSES: &[InputPass] = &[
     InputPass {
         lints: unchecked_recreate::LINTS,
         run: unchecked_recreate::check,
+    },
+    InputPass {
+        lints: singleton_parity::LINTS,
+        run: singleton_parity::check,
     },
 ];
 

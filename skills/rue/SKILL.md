@@ -138,6 +138,12 @@ fn main() -> Any {
   signature doesn't: whoever signs can claim an amount the coin doesn't hold. A coin that creates
   itself again computes the new amount from an amount it asserts with `AssertMyAmount`, or with
   `AssertMyCoinId` over a `coinid`. The `unchecked_recreate` lint flags a recreation that doesn't.
+- **A singleton is one coin because of three rules together.** A layer that wraps the odd output
+  of its inner puzzle has to wrap only an odd output, raise on a second one, and assert its own
+  amount and that it's odd — otherwise an even coin with the full puzzle hash, which is left
+  unwrapped, can be spent as the singleton too. Use `std::singleton` and the shape of
+  `examples/puzzles/singleton.rue`; the `singleton_parity` lint flags a layer that lacks the
+  second or the third rule.
 - **Declared types on solution values are not checked at run time.** A `main(solution: MyType)`
   trusts the caller, and a guard that only repeats the declared type (`assert amount is Int` on
   an `Int`) compiles to nothing — the declaration is trusted. Make the check real by casting

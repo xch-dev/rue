@@ -260,6 +260,7 @@ lints! {
     PassthroughConditions("passthrough_conditions", Warn, "Conditions from the solution or an inner puzzle that are output as they are, so whoever provides the solution, or the inner puzzle, can output any condition, including ones the puzzle is meant to control"),
     UnboundAnnouncement("unbound_announcement", Warn, "Announcements and concurrent spends asserted without binding them to a coin id or puzzle hash that whoever provides the solution can't choose, so an announcement they make themselves, or one made for another spend, satisfies the assertion"),
     UncheckedRecreate("unchecked_recreate", Warn, "Coins that are recreated with an amount that isn't fixed by the puzzle, without an `AssertMyAmount` or an `AssertMyCoinId` built with `coinid` on every path that recreates them, so the new coin's amount isn't tied to the amount that the coin holds and whoever provides the solution can claim any amount"),
+    SingletonParity("singleton_parity", Warn, "Coins that continue a lineage with the odd output of an inner puzzle, as a singleton does, where nothing limits them to one in a spend, or where the coin's own amount isn't asserted and required to be odd, so two coins can claim the same lineage"),
 }
 
 impl Lint {
@@ -403,6 +404,7 @@ lint_groups! {
         PassthroughConditions,
         UnboundAnnouncement,
         UncheckedRecreate,
+        SingletonParity,
     ]),
 }
 

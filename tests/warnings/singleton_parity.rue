@@ -1,0 +1,1501 @@
+#![warn(singleton_parity)]
+// The inner puzzle's solution is unsigned in every case here, which `malleable_condition` would
+// report each time, and some cases don't use every parameter of the signature that they share.
+#![allow(malleable_condition, unused_parameter)]
+
+// Cases that are reported are marked "Reported"; the snapshot records each warning. A singleton
+// is a coin with a lineage: each spend creates the one coin that continues it. The layer that
+// does this runs an inner puzzle and wraps a coin that the inner puzzle creates in its own puzzle
+// hash. Which one is decided by the amount: the odd output is the next singleton, and even
+// outputs are left as they are. Three rules make that a single coin: only an odd output is
+// wrapped, there's at most one of them in a spend, and the coin's own amount is asserted and odd.
+// Without the last one, an even coin with the full puzzle hash, which the inner puzzle can create
+// and which is left as it is, could be spent as the singleton too.
+//
+// The lint looks at each `CreateCoin` that recreates the coin in a puzzle with a parity rule, and
+// reports it when nothing limits it to one in a spend ("at most one"), or when the coin's own
+// amount isn't asserted and required to be odd on every path that creates it ("own amount").
+
+struct Layer {
+    mod_hash: Bytes32,
+    launcher_id: Bytes32,
+}
+
+struct Proof {
+    parent_parent: Bytes32,
+    parent_inner: Bytes32,
+    parent_amount: Int,
+}
+
+struct Vault {
+    mod_hash: Bytes32,
+    owner: PublicKey,
+}
+
+struct Morphed {
+    conditions: List<Condition>,
+    found: Bool,
+}
+
+enum Mine {
+    Make = 51 { puzzle_hash: Bytes32, amount: Int },
+    AssertMyAmount = 1 { amount: Int },
+    Own = 73 { amount: Int },
+    Parent = 71 { parent_id: Bytes32 },
+}
+
+inline fn layer_hash(layer: Layer, inner: Bytes32) -> Bytes32 {
+    curry_tree_hash(layer.mod_hash, [tree_hash(layer), inner])
+}
+
+inline fn vault_hash(vault: Vault) -> Bytes32 {
+    curry_tree_hash(vault.mod_hash, [tree_hash(vault)])
+}
+
+// The id of the coin's parent, which has the layer's puzzle: the puzzle checks its lineage.
+inline fn parent(layer: Layer, proof: Proof) -> Bytes32 {
+    coinid(proof.parent_parent, layer_hash(layer, proof.parent_inner), proof.parent_amount)
+}
+
+fn is_odd(value: Int) -> Bool {
+    value & 1 != 0
+}
+
+// Raises if the value is even.
+fn checked(value: Int) -> Bool {
+    assert value % 2 == 1;
+    true
+}
+
+inline fn ignore(value: Bool) -> Int {
+    1
+}
+
+// The first odd output, found by a function that calls itself and creates nothing.
+fn find_odd(conditions: List<Condition>) -> CreateCoin {
+    assert !(conditions is nil);
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        return condition;
+    }
+    find_odd(conditions.rest)
+}
+
+// The first condition that the function accepts, which has to be a coin.
+fn pick(conditions: List<Condition>, wanted: fn(condition: Condition) -> Bool) -> CreateCoin {
+    assert !(conditions is nil);
+    let condition = conditions.first;
+    if wanted(condition) {
+        return unchecked_cast::<CreateCoin>(condition);
+    }
+    pick(conditions.rest, wanted)
+}
+
+// The one output of the inner puzzle, which has to be an odd coin.
+fn odd_output(conditions: List<Condition>) -> CreateCoin {
+    assert !(conditions is nil);
+    let first = conditions.first;
+    assert first is CreateCoin && first.amount % 2 == 1;
+    first
+}
+
+// Wraps the one odd output: the flag is asserted to be false before the coin is created, and
+// passed on as `true` from there.
+fn morph(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        assert found;
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        assert !found;
+        let rest = morph(layer, conditions.rest, true);
+        if condition.amount == -113 {
+            return rest;
+        }
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...rest,
+        ];
+    }
+    [condition, ...morph(layer, conditions.rest, found)]
+}
+
+// Not reported: all three rules, as in the singleton top layer.
+fn main(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+// ---- At most one coin continues the lineage ----
+
+fn morph_no_assert(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        let rest = morph_no_assert(layer, conditions.rest, true);
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...rest,
+        ];
+    }
+    [condition, ...morph_no_assert(layer, conditions.rest, found)]
+}
+
+// Reported (at most one): the assert that there's no odd output yet is dropped, so every odd
+// output is wrapped.
+export fn no_assert(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_no_assert(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+fn morph_not_set(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        assert !found;
+        let rest = morph_not_set(layer, conditions.rest, found);
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...rest,
+        ];
+    }
+    [condition, ...morph_not_set(layer, conditions.rest, found)]
+}
+
+// Reported (at most one): the flag is passed on as it is, so it's never set.
+export fn flag_not_set(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_not_set(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+fn morph_lenient(
+    layer: Layer,
+    conditions: List<Condition>,
+    found: Bool,
+    lenient: Bool,
+) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        assert !found | lenient;
+        let rest = morph_lenient(layer, conditions.rest, true, lenient);
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...rest,
+        ];
+    }
+    [condition, ...morph_lenient(layer, conditions.rest, found, lenient)]
+}
+
+// Reported (at most one): the assert holds whenever its other operand does.
+export fn flag_or(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    lenient: Bool,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_lenient(layer, inner_puzzle(...inner_solution), false, lenient),
+    ]
+}
+
+fn morph_reset(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        assert !found;
+        let rest = morph_reset(layer, conditions.rest, true);
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...rest,
+        ];
+    }
+    if condition is Remark {
+        return morph_reset(layer, conditions.rest, false);
+    }
+    [condition, ...morph_reset(layer, conditions.rest, found)]
+}
+
+// Reported (at most one): another path passes the flag on as `false`.
+export fn flag_reset(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_reset(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+fn morph_other_flag(
+    layer: Layer,
+    conditions: List<Condition>,
+    other: Bool,
+    found: Bool,
+) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        assert !found;
+        let rest = morph_other_flag(layer, conditions.rest, true, found);
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...rest,
+        ];
+    }
+    [condition, ...morph_other_flag(layer, conditions.rest, other, found)]
+}
+
+// Reported (at most one): `true` is passed for another parameter than the one that's asserted.
+export fn wrong_flag(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_other_flag(layer, inner_puzzle(...inner_solution), false, false),
+    ]
+}
+
+fn morph_melt_only(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        let rest = morph_melt_only(layer, conditions.rest, true);
+        if condition.amount == -113 {
+            assert !found;
+            return rest;
+        }
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...rest,
+        ];
+    }
+    [condition, ...morph_melt_only(layer, conditions.rest, found)]
+}
+
+// Reported (at most one): the flag is only asserted on the path that melts the coin.
+export fn melt_only(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_melt_only(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+// Reported (at most one): a loop wraps every odd output.
+export fn looped(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...for condition in inner_puzzle(...inner_solution) {
+            if condition is CreateCoin && condition.amount % 2 == 1 {
+                CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) }
+            } else {
+                condition
+            }
+        },
+    ]
+}
+
+fn morph_twice(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        assert !found;
+        let rest = morph_twice(layer, conditions.rest, true);
+        let hash = layer_hash(layer, condition.puzzle_hash);
+        return [
+            CreateCoin { ...condition, puzzle_hash: hash },
+            CreateCoin { puzzle_hash: hash, amount: condition.amount + 2 },
+            ...rest,
+        ];
+    }
+    [condition, ...morph_twice(layer, conditions.rest, found)]
+}
+
+// Reported (at most one), both coins: the odd output is wrapped, and a second coin with the same
+// puzzle hash is created next to it.
+export fn twice(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_twice(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+fn morph_two(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        assert !found;
+        let rest = morph_two(layer, conditions.rest, true);
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...rest,
+        ];
+    }
+    [condition, ...morph_two(layer, conditions.rest, found)]
+}
+
+// Reported (at most one): the helper is called for two lists, each with a flag of its own.
+export fn two_lists(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    more: Any,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_two(layer, inner_puzzle(...inner_solution), false),
+        ...morph_two(layer, inner_puzzle(...more), false),
+    ]
+}
+
+fn morph_a(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        assert !found;
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...morph_b(layer, conditions.rest, true),
+        ];
+    }
+    [condition, ...morph_b(layer, conditions.rest, found)]
+}
+
+fn morph_b(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    morph_a(layer, conditions, found & false)
+}
+
+// Reported (at most one): the function reaches itself through another one, which drops the flag.
+// A function that does this is reported whatever the other one passes.
+export fn through_another(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_a(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+fn morph_tree(layer: Layer, conditions: Any, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    if conditions is (Any, Any) && !(conditions.first is Bytes) {
+        return [
+            ...morph_tree(layer, conditions.first, found),
+            ...morph_tree(layer, conditions.rest, found),
+        ];
+    }
+    let condition = unchecked_cast::<Condition>(conditions);
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        assert !found;
+        return [CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) }];
+    }
+    [condition]
+}
+
+// Reported (at most one): the function calls itself twice on one path, and each call can create
+// the coin.
+export fn tree(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_tree(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+fn morph_by_helper(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && is_odd(condition.amount) {
+        let rest = morph_by_helper(layer, conditions.rest, true);
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...rest,
+        ];
+    }
+    [condition, ...morph_by_helper(layer, conditions.rest, found)]
+}
+
+// Reported (at most one): the parity is computed by a helper, which is a parity rule all the same.
+export fn parity_in_a_helper(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_by_helper(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+fn morph_cast_bit(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && unchecked_cast::<Bool>(condition.amount & 1) {
+        let rest = morph_cast_bit(layer, conditions.rest, true);
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...rest,
+        ];
+    }
+    [condition, ...morph_cast_bit(layer, conditions.rest, found)]
+}
+
+// Reported (at most one): so is a parity bit that's cast to a `Bool`.
+export fn cast_bit(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_cast_bit(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+// Reported (at most one): the layer checks that its own amount is odd, and then wraps every coin
+// that the inner puzzle creates.
+export fn odd_wraps_all(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...for condition in inner_puzzle(...inner_solution) {
+            if condition is CreateCoin {
+                CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) }
+            } else {
+                condition
+            }
+        },
+    ]
+}
+
+fn count_odd(conditions: List<Condition>) -> Int {
+    if conditions is nil {
+        return 0;
+    }
+    let condition = conditions.first;
+    let rest = count_odd(conditions.rest);
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        rest + 1
+    } else {
+        rest
+    }
+}
+
+// Reported (at most one), though there's only one: the odd outputs are counted first, and a
+// count isn't followed (a known limit).
+export fn counted(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    let conditions = inner_puzzle(...inner_solution);
+    assert count_odd(conditions) == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...for condition in conditions {
+            if condition is CreateCoin && condition.amount % 2 == 1 {
+                CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) }
+            } else {
+                condition
+            }
+        },
+    ]
+}
+
+// Reported (at most one), though there's only one: the flag is in the state of a fold, which
+// isn't followed either (a known limit).
+export fn fold_flag(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    let state = for condition in inner_puzzle(...inner_solution)
+        fold rest = (Morphed { conditions: nil, found: false })
+    {
+        if condition is CreateCoin && condition.amount % 2 == 1 {
+            assert !rest.found;
+            Morphed {
+                conditions: [
+                    CreateCoin {
+                        ...condition,
+                        puzzle_hash: layer_hash(layer, condition.puzzle_hash),
+                    },
+                    ...rest.conditions,
+                ],
+                found: true,
+            }
+        } else {
+            Morphed { conditions: [condition, ...rest.conditions], found: rest.found }
+        }
+    };
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...state.conditions,
+    ]
+}
+
+fn morph_raise(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount & 1 != 0 {
+        if found {
+            raise "two odd outputs";
+        }
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...morph_raise(layer, conditions.rest, true),
+        ];
+    }
+    [condition, ...morph_raise(layer, conditions.rest, found)]
+}
+
+// Not reported: the same rule with an `if` that raises, and `& 1`.
+export fn flag_raise(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_raise(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+fn morph_else(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount & 1 == 1 {
+        if !found {
+            [
+                CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+                ...morph_else(layer, conditions.rest, true),
+            ]
+        } else {
+            raise "two odd outputs";
+        }
+    } else {
+        [condition, ...morph_else(layer, conditions.rest, found)]
+    }
+}
+
+// Not reported: the flag is the condition of the `if` around the coin.
+export fn flag_else(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_else(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+fn morph_bound(layer: Layer, conditions: List<Condition>, found: Bool) -> List<Condition> {
+    if conditions is nil {
+        return nil;
+    }
+    let condition = conditions.first;
+    let seen = found;
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        assert !seen;
+        let rest = morph_bound(layer, conditions.rest, true);
+        return [
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) },
+            ...rest,
+        ];
+    }
+    [condition, ...morph_bound(layer, conditions.rest, seen)]
+}
+
+// Not reported: the flag is bound to another name before it's asserted and passed on.
+export fn flag_bound(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_bound(layer, inner_puzzle(...inner_solution), false),
+    ]
+}
+
+fn morph_kept(layer: Layer, conditions: List<Condition>, odd: CreateCoin | nil) -> List<Condition> {
+    if conditions is nil {
+        assert odd is CreateCoin;
+        return [CreateCoin { ...odd, puzzle_hash: layer_hash(layer, odd.puzzle_hash) }];
+    }
+    let condition = conditions.first;
+    if condition is CreateCoin && condition.amount & 1 != 0 {
+        assert odd is nil;
+        return morph_kept(layer, conditions.rest, condition);
+    }
+    [condition, ...morph_kept(layer, conditions.rest, odd)]
+}
+
+// Not reported: the odd output is kept in a parameter and wrapped by the last call, as in the NFT
+// state layer.
+export fn kept(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...morph_kept(layer, inner_puzzle(...inner_solution), nil),
+    ]
+}
+
+// Not reported: the helper is called in each branch of an `if`, so once on any path.
+export fn either_list(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    first: Bool,
+    more: Any,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    let conditions = if first {
+        morph(layer, inner_puzzle(...inner_solution), false)
+    } else {
+        morph(layer, inner_puzzle(...more), false)
+    };
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...conditions,
+    ]
+}
+
+// ---- The coin's own amount is asserted and odd ----
+
+// Reported (own amount): asserted, but never checked to be odd.
+export fn unchecked(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): the check holds whenever its other operand does.
+export fn swapped(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    lenient: Bool,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert (my_amount % 2 == 1) | lenient;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): checked to be odd, but nothing asserts it, so it's only what the
+// solution says.
+export fn unasserted(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): another value is checked than the one that's asserted.
+export fn another(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    claimed: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert claimed % 2 == 1;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): only checked when the solution says so.
+export fn one_branch(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    check: Bool,
+    inner_solution: Any,
+) -> List<Condition> {
+    if check {
+        assert my_amount % 2 == 1;
+    }
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): required to be even.
+export fn even(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 0;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): what's asserted is built from the value that's checked, which says
+// nothing about its parity.
+export fn built_from(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount + 1 },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): asserted on one path only.
+export fn asserted_on_one_path(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    skip: Bool,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    let mine: List<Condition> = if skip {
+        nil
+    } else {
+        [AssertMyAmount { amount: my_amount }]
+    };
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        ...mine,
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): an id from the solution says nothing about the amount.
+export fn bare_coin_id(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    my_id: Bytes32,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): the check is the right operand of `||`, which isn't evaluated when the
+// left one is true.
+export fn lazy_or(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    skip: Bool,
+    inner_solution: Any,
+) -> List<Condition> {
+    let passed = skip || checked(my_amount);
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        Remark { rest: passed },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): the check is an argument that an `inline fn` never evaluates.
+export fn inline_ignored(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    let one = ignore(checked(my_amount));
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        Remark { rest: one },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): the check is in a function that's never called.
+export fn never_called(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    let check = fn() => checked(my_amount);
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        Remark { rest: tree_hash(check) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): the path that returns early creates the coin without the check.
+export fn returned_early(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    early: Bool,
+    inner_solution: Any,
+) -> List<Condition> {
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    if early {
+        return [
+            AssertMyAmount { amount: my_amount },
+            AssertMyParentId { parent_id: parent(layer, proof) },
+            CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+        ];
+    }
+    assert my_amount % 2 == 1;
+    [AssertMyAmount { amount: my_amount }, AssertMyParentId { parent_id: parent(layer, proof) }]
+}
+
+// Reported (own amount), though it's odd: only a comparison of the parity with 0 or 1 by `==` or
+// `!=` is read (a known limit).
+export fn greater(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount & 1 > 0;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount), as `Make`: conditions are recognized by their opcodes, so a variant
+// that's named `AssertMyAmount` with another opcode asserts nothing.
+export fn by_opcode(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Mine> {
+    assert my_amount % 2 == 1;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        Mine::AssertMyAmount { amount: my_amount },
+        Mine::Parent { parent_id: parent(layer, proof) },
+        Mine::Make { puzzle_hash: layer_hash(layer, coin.puzzle_hash), amount: coin.amount },
+    ]
+}
+
+// Reported (own amount): the odd output is found by a helper that calls itself. The helper
+// creates nothing, and its parity rule is the layer's all the same.
+export fn found_by_a_helper(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    let coin = find_odd(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Reported (own amount): the parity rule is in a function that's given to the helper that picks
+// the coin.
+export fn picked_by_a_function(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    let coin = pick(
+        inner_puzzle(...inner_solution),
+        fn(condition: Condition) => condition is CreateCoin && condition.amount % 2 == 1,
+    );
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Not reported: the same helper, with the own amount asserted and odd.
+export fn found_and_checked(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    let coin = find_odd(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Not reported: the same with the variant that has the opcode.
+export fn by_opcode_asserted(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Mine> {
+    assert my_amount % 2 == 1;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        Mine::Own { amount: my_amount },
+        Mine::Parent { parent_id: parent(layer, proof) },
+        Mine::Make { puzzle_hash: layer_hash(layer, coin.puzzle_hash), amount: coin.amount },
+    ]
+}
+
+// Not reported: asserted and odd, and one coin is created without a loop.
+export fn single(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Not reported: the check is the condition of an `if` whose other branch raises.
+export fn other_branch_raises(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    if my_amount % 2 == 1 {
+        let coin = odd_output(inner_puzzle(...inner_solution));
+        [
+            AssertMyAmount { amount: my_amount },
+            AssertMyParentId { parent_id: parent(layer, proof) },
+            CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+        ]
+    } else {
+        raise "even";
+    }
+}
+
+// Not reported: `!(.. == 0)`.
+export fn not_even(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert !(my_amount % 2 == 0);
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Not reported: the check is in a helper that's called.
+export fn in_a_helper(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert is_odd(my_amount);
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Not reported: the check is bound, and combined with `&&`, which requires both operands.
+export fn bound(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    ready: Bool,
+    inner_solution: Any,
+) -> List<Condition> {
+    let odd = my_amount % 2 == 1;
+    assert ready && odd;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Not reported: `&` evaluates both of its operands.
+export fn eager(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    check: Bool,
+    inner_solution: Any,
+) -> List<Condition> {
+    let passed = check & checked(my_amount);
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        Remark { rest: passed },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Not reported: asserted by an `AssertMyCoinId` whose id is built with `coinid`.
+export fn coin_id(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    my_inner: Bytes32,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert my_amount % 2 == 1;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyCoinId {
+            coin_id: coinid(parent(layer, proof), layer_hash(layer, my_inner), my_amount),
+        },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Not reported: the amount is a field of a struct from the solution.
+export fn field(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert proof.parent_amount % 2 == 1;
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: proof.parent_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Not reported: an amount that the puzzle knows without the solution. Whether it's odd isn't
+// checked (a known limit).
+export fn known(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: 1 },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Not reported: the check comes after the conditions are built, on the same path.
+export fn checked_after(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    let conditions = [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ];
+    assert my_amount % 2 == 1;
+    conditions
+}
+
+// Not reported: a layer that doesn't check where its coin comes from, and has no rule about its
+// own amount, lives inside of a singleton, which has the rule. The NFT state layer is one.
+export fn inside(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    morph(layer, inner_puzzle(...inner_solution), false)
+}
+
+// ---- Puzzles without a parity rule ----
+
+// Not reported: a layer with no parity rule wraps every coin by design, as a CAT does.
+export fn wraps_all(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...for condition in inner_puzzle(...inner_solution) {
+            if condition is CreateCoin {
+                CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) }
+            } else {
+                condition
+            }
+        },
+    ]
+}
+
+// Not reported: the parity of a value that isn't an amount, such as a merkle path, is no parity
+// rule.
+export fn merkle(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    path: Int,
+    leaf: Bytes32,
+    sibling: Bytes32,
+    inner_solution: Any,
+) -> List<Condition> {
+    let root = if path & 1 != 0 {
+        sha256(sibling + leaf)
+    } else {
+        sha256(leaf + sibling)
+    };
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        Remark { rest: root },
+        ...for condition in inner_puzzle(...inner_solution) {
+            if condition is CreateCoin {
+                CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) }
+            } else {
+                condition
+            }
+        },
+    ]
+}
+
+// Not reported: a vault that only takes even amounts creates the one coin that it computes. The
+// parity of its own amount isn't about which coin of an inner puzzle is wrapped.
+export fn even_vault(
+    #[curried] vault: Vault,
+    my_amount: Int,
+    withdrawal: Int,
+    destination: Bytes32,
+) -> List<Condition> {
+    assert my_amount % 2 == 0;
+    [
+        AggSigMe { public_key: vault.owner, message: tree_hash([withdrawal, destination]) },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: vault_hash(vault), amount: my_amount - withdrawal },
+        CreateCoin { puzzle_hash: destination, amount: withdrawal },
+    ]
+}
+
+// Not reported: an inner puzzle that checks the parity of the coins it's told to create recreates
+// nothing.
+export fn checks_outputs(
+    #[curried] owner: PublicKey,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash(conditions) },
+        ...for condition in conditions {
+            assert !(condition is CreateCoin && condition.amount % 2 == 0);
+            condition
+        },
+    ]
+}
+
+// Not reported, though every odd output is wrapped: a puzzle whose parameters aren't marked
+// `#[curried]` isn't known to recreate its coin (a known limit, as for `unchecked_recreate`).
+export fn unmarked(
+    layer: Layer,
+    inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    inner_solution: Any,
+) -> List<Condition> {
+    for condition in inner_puzzle(...inner_solution) {
+        if condition is CreateCoin && condition.amount % 2 == 1 {
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) }
+        } else {
+            condition
+        }
+    }
+}
+
+// Not reported: the lint is allowed where the coin is created.
+export fn allowed(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    inner_solution: Any,
+) -> List<Condition> {
+    for condition in inner_puzzle(...inner_solution) {
+        if condition is CreateCoin && condition.amount % 2 == 1 {
+            #[allow(singleton_parity)]
+            let wrapped = CreateCoin {
+                ...condition,
+                puzzle_hash: layer_hash(layer, condition.puzzle_hash),
+            };
+            wrapped
+        } else {
+            condition
+        }
+    }
+}
+
+// Not reported: tests aren't entrypoints.
+test fn wraps_every_odd_output() -> List<Condition> {
+    let layer = Layer { mod_hash: sha256("layer"), launcher_id: sha256("launcher") };
+    for condition in [CreateCoin { puzzle_hash: sha256("inner"), amount: 1 } as Condition] {
+        if condition is CreateCoin && condition.amount % 2 == 1 {
+            CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) }
+        } else {
+            condition
+        }
+    }
+}

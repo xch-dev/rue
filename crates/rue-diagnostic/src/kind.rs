@@ -1300,6 +1300,7 @@ mod tests {
             "passthrough_conditions",
             "unbound_announcement",
             "unchecked_recreate",
+            "singleton_parity",
         ];
 
         let all_names: Vec<&str> = Lint::ALL.iter().map(|lint| lint.name()).collect();
