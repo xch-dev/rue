@@ -33,6 +33,7 @@ mod unchecked_recreate;
 mod unchecked_shape;
 mod unions;
 mod unreachable;
+mod unsigned_fee;
 mod unused;
 mod unused_fields;
 
@@ -119,6 +120,10 @@ pub(crate) const INPUT_PASSES: &[InputPass] = &[
     InputPass {
         lints: singleton_parity::LINTS,
         run: singleton_parity::check,
+    },
+    InputPass {
+        lints: unsigned_fee::LINTS,
+        run: unsigned_fee::check,
     },
 ];
 

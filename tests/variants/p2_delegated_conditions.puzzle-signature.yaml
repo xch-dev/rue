@@ -1,0 +1,8 @@
+program: (a (q 4 (c (q . 44) (c 5 (c (a 2 (c 2 11)) ()))) 11) (c (q 2 (i (l 3) (q 11 (q . 2) (a 2 (c 2 5)) (a 2 (c 2 7))) (q 11 (q . 1) 3)) 1) 1))
+debug_program: (a (q 2 (q 4 2 23) (c (c (q . 44) (c 5 (c (a 2 (c 2 11)) ()))) 1)) (c (q 2 (i (not (l 3)) (q 11 (concat (q . 1) 3)) (q 11 (concat (concat (q . 2) (a 2 (c 2 (f 3)))) (a 2 (c 2 (r 3)))))) 1) 1))
+byte_cost: 1428000
+clvm_error: path into atom
+diagnostics:
+- |-
+  This `AggSigPuzzle` covers only the coin's puzzle hash, and nothing that's output with it on every path says what the coin holds, so the fee isn't part of what's signed: the same signature spends another coin with the same puzzle, and if that coin holds more, the difference is a fee that whoever relays the spend can take at p2_delegated_conditions.puzzle-signature.rue:2:19
+    note: Sign with `AggSigMe`, or with a variant that appends the amount (`AggSigAmount`, `AggSigPuzzleAmount`, `AggSigParentAmount`); or assert the amount with `AssertMyAmount` and put it in the signed message; or create a coin with what's left, with an amount that's computed from the asserted one; or allow `unsigned_fee` if every coin that the signature is valid for holds the same amount

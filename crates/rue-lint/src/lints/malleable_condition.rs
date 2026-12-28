@@ -11,7 +11,9 @@
 //! `AggSigMe` message and a `CreateCoin` puzzle hash is covered in both. Anything else is
 //! **malleable**: a relayer can change it and the spend still succeeds, with different effects —
 //! the classic case is an unsigned `CreateCoin` amount, which a relayer can redirect to a coin
-//! they control.
+//! they control. A fee that the solution chooses is the same case: its amount is in a
+//! `ReserveFee`, in what's subtracted from a `CreateCoin`, or in both. The other half of a fee,
+//! a signature that doesn't cover the amount that the coin holds, is the `unsigned_fee` lint's.
 //!
 //! The analysis ([`rue_hir::malleable_conditions`]) tracks solution data through expressions,
 //! bindings, casts, field accesses, calls to functions whose bodies are visible and the standard
@@ -113,9 +115,11 @@ pub(crate) fn check(cx: &mut LintContext<'_>, input: &LintInput<'_>) {
                     "`{subject}` comes from the solution and is passed to a call this analysis cannot see into (an if-selected or computed callee), so it may reach an output condition that no trusted signature covers and no assertion pins to the coin"
                 )
             } else {
-                // The harm is spelled out for an amount, where it's redirecting value; for other
-                // fields the generic wording applies.
-                let harm = if finding.field == "amount" {
+                // The harm is spelled out for an amount, where it's redirecting value, and for
+                // the amount of a fee; for other fields the generic wording applies.
+                let harm = if finding.field == "amount" && finding.condition == "ReserveFee" {
+                    " — for a fee, lowering what the spend reserves, so that a spend that's added to it can take what was left for the fee"
+                } else if finding.field == "amount" {
                     " — for an amount, redirecting value to a coin they control"
                 } else {
                     ""

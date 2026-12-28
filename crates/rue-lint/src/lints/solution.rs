@@ -1,6 +1,6 @@
 //! Shared helpers for the lints that analyze the functions the solution's arguments bind to
 //! (`unchecked_shape`, `malleable_condition`, `passthrough_conditions`, `unbound_announcement`,
-//! `unchecked_recreate` and `singleton_parity`).
+//! `unchecked_recreate`, `singleton_parity` and `unsigned_fee`).
 
 use std::collections::HashSet;
 

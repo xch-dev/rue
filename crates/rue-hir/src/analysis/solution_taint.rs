@@ -529,6 +529,96 @@
 //! from a `#[curried]` value. Counting the coins and reading the checks is that module's own pass
 //! over the entrypoint, which has its own step budget and its own limits.
 //!
+//! ## Signatures that don't say what the coin holds
+//!
+//! A spend's fee isn't written in any condition: it's the amount that the coin holds, minus the
+//! amounts of the coins that the spend creates. The malleable findings are about the second of
+//! those, what someone who relays the spend can change in what's output. This is about the
+//! first. Whoever signs a spend agrees to its fee only if what's signed says what the coin
+//! holds, and four of the eight `AggSig*` conditions don't: `AggSigPuzzle` appends the coin's
+//! puzzle hash to the message, `AggSigParent` its parent, `AggSigParentPuzzle` both, and
+//! `AggSigUnsafe` nothing. The same signature is as valid for another coin with that puzzle
+//! hash, with that parent, or of any puzzle that asks for it, with the same solution and so
+//! with the same outputs. If that coin holds more, the difference is a fee that nobody signed
+//! for, which whoever relays the spend takes with a spend of their own that's added to it. The
+//! other four (`AggSigMe`, which appends the coin's id, and the three that append the amount)
+//! say it themselves.
+//!
+//! Every signature of the first four that's built by a struct initializer in output position
+//! is reported by the `unsigned_fee` lint (`unsigned_fees`), whatever its key and its message
+//! are and wherever it may be output, unless something that's output on every path that
+//! outputs it says what the coin holds:
+//!
+//! - **a signature that does**, by a key that the solution doesn't choose (the rule for a
+//!   trusted key above): the spend can't be moved to a coin with another amount unless that key
+//!   signs again;
+//! - **an assertion of an amount that the puzzle fixes**: an `AssertMyAmount`, or an
+//!   `AssertMyCoinId`, of a value that holds no solution data on any path, and that reads no
+//!   parameter but the entrypoint's `#[curried]` ones where it's computed, through bindings,
+//!   constants and the bodies of the functions that it calls (`reachable_symbols`). That's
+//!   stricter than the solution data in the value: the condition of an `if` that picks between
+//!   two constants leaves none in it, and still lets the solution choose. For an id that's
+//!   written as a `coinid`, it's the amount in it that's looked at (`written_amount`). A value
+//!   that reads a `#[curried]` parameter is only fixed for a coin with the same curried values,
+//!   which `AggSigPuzzle` and `AggSigParentPuzzle` require of the other coin and the other two
+//!   don't: the same puzzle with another balance curried in asks for the same signature;
+//! - **an assertion of an amount that's signed**: such an assertion of a value from the
+//!   solution as it is, on every path that it takes (a parameter or a part of one, exactly),
+//!   that's covered by a signature of any of the eight kinds whose key is trusted, by the same
+//!   prefix rule and the same must analysis as the bindings of the malleable findings. Here
+//!   `AggSigUnsafe` counts: its signer is told the amount, whichever coin it's replayed on. An
+//!   amount that's computed (`a + b`) isn't looked into, even if all of it is signed;
+//! - **a coin that's created with what's left**: a `CreateCoin` whose amount is built by
+//!   arithmetic from the very value that an `AssertMyAmount` or the `coinid` of an
+//!   `AssertMyCoinId` asserts, on every path that it takes (`Asserted::built_from`, as for the
+//!   coins that are recreated), or that holds on every path the value from the solution that's
+//!   asserted as it is. If the coin holds more, that goes to the new coin, so nothing more goes
+//!   to the fee. This is what a signature for every coin of a puzzle is for: one that sweeps
+//!   them, or pays out and returns the change. A value that the asserted amount is only
+//!   computed from doesn't count: with `a + b` asserted, `a - spent` is the same when the coin
+//!   holds more.
+//!
+//! Each of the four is a binding of one flow in the region that it's built in, so what's said
+//! on every path through a region is one more must-set over the same regions, and an assertion
+//! in one branch of an `if`, in a loop that may not run, or in what a fold or a recursion may
+//! drop (`Asserted::kept`) says nothing on the other paths. Only a struct in true output
+//! position says something; a signature is reported wherever it may be output.
+//!
+//! The lint isn't about replay as such: a signature that's valid for another coin with the same
+//! amount moves nothing to the fee, and an author who signs with `AggSigPuzzle` chooses a
+//! signature for every coin of the puzzle.
+//!
+//! Known limits, on top of the general ones below. Silent where there may be harm: an amount
+//! that's computed from the asserted one is taken for what's left however it's computed, and
+//! whatever else it's computed from, so `my_amount * 0`, `my_amount % 2`, a hash or a length of
+//! it, and a comparison of it that's cast to a number all count, though none of them grows
+//! with what the coin holds (an `if` on it that picks between two constants doesn't count); a signature that's
+//! valid for a coin of another puzzle (`AggSigUnsafe`, `AggSigParent`) is only judged for this
+//! puzzle's own conditions, since the other puzzle isn't seen; a signature that's built by a
+//! cast or as a raw pair, passed through from the solution or returned by an inner puzzle isn't
+//! examined, and neither is one that's built inside of a function that the puzzle gives to a
+//! callee from outside of it; a recursive function's calls after the first aren't examined, so
+//! a `#[curried]` parameter of the entrypoint that it's called again with another value for
+//! still counts as fixed; and an entrypoint whose return type lists no condition element is
+//! skipped.
+//!
+//! Extra warnings on safe code: a signature is reported even where nothing is created next to
+//! it, such as in a puzzle that only signs for a layer around it, and where the conditions that
+//! it signs assert the coin's id themselves, which the puzzle doesn't require of them; checks
+//! inside of the program (`assert my_amount == 1`) aren't seen; an amount that's fixed, but
+//! passed to a helper that builds the assertion, or computed by a function that takes
+//! parameters, isn't known to be fixed, since a parameter of a helper holds whatever it's
+//! called with; a fixed amount in a `coinid` that's reached through a helper isn't either; an
+//! asserted amount that's computed from signed values isn't known to be signed; a value that's
+//! read by another layout than it's asserted in isn't known to be the asserted one, even where
+//! both read the same place; what the walk
+//! doesn't recognize as signed isn't signed here either, such as a value that's cast to `Any`
+//! where it's hashed (`tree_hash((my_amount as Any, payment))`); a
+//! signature for this coin that every run of a recursion ends with, in its base case, isn't
+//! seen to be output on every path, and neither is one in a loop that always runs; a key
+//! that comes out of a call that can't be seen into isn't trusted; and what an inner puzzle
+//! signs, asserts or creates isn't known.
+//!
 //! Known limits, all over- or under-approximations in one direction or the other:
 //! - Data flow only, not control flow: which conditions a solution value *selects* (the
 //!   branches of an `if` it controls) isn't tracked, only the data that flows into the fields
@@ -824,6 +914,21 @@ const AGGSIG_OPCODES: &[i64] = &[43, 44, 45, 46, 47, 48, 49, 50];
 /// The opcode of `AggSigUnsafe`, which commits to no coin data and so never binds.
 const AGGSIG_UNSAFE: i64 = 49;
 
+/// The opcodes of the `AggSig*` conditions whose signed message ends with the coin's amount or
+/// with its id, which holds the amount: `AggSigAmount`, `AggSigPuzzleAmount`,
+/// `AggSigParentAmount` and `AggSigMe`. Whoever signs one says what the coin holds.
+const AMOUNT_SIGNATURES: &[i64] = &[45, 46, 47, 50];
+
+/// The opcodes of the `AggSig*` conditions that say nothing about the coin's amount:
+/// `AggSigParent`, `AggSigPuzzle`, `AggSigParentPuzzle` and `AggSigUnsafe`. The same signature
+/// is valid for another coin that holds more (see "Signatures that don't say what the coin
+/// holds" in the module docs).
+const AMOUNT_BLIND_SIGNATURES: &[i64] = &[43, 44, 48, 49];
+
+/// Those of them that are only valid for a coin with the same puzzle hash, and so with the
+/// same curried values: `AggSigPuzzle` and `AggSigParentPuzzle`.
+const PUZZLE_SIGNATURES: &[i64] = &[44, 48];
+
 /// Where an opcode reads its first argument: a signature's public key, or what's asserted.
 const FIRST_ARGUMENT: [TypePath; 2] = [TypePath::Rest, TypePath::First];
 
@@ -943,6 +1048,18 @@ pub struct UncheckedRecreate {
     pub srcloc: SrcLoc,
 }
 
+/// A signature that doesn't say what the coin holds, output on some path with nothing else that
+/// does: the finding that the `unsigned_fee` lint reports.
+#[derive(Debug, Clone)]
+pub struct UnsignedFee {
+    /// The name of the condition variant, such as `AggSigPuzzle`.
+    pub condition: String,
+    /// The condition's opcode: 43, 44, 48 or 49.
+    pub opcode: i64,
+    /// Where the condition is constructed.
+    pub srcloc: SrcLoc,
+}
+
 /// A `CreateCoin` that recreates the coin, whatever its amount is: what `singleton_parity` counts
 /// (see [`super::singleton_parity`]).
 #[derive(Debug, Clone)]
@@ -1045,10 +1162,15 @@ fn note_position(
 }
 
 /// The findings of one walk over an entrypoint: the malleable conditions, the conditions
-/// passed through, the unbound announcements, the unchecked recreations and the broken parity
-/// rules, so the lints that report them share the analysis.
+/// passed through, the unbound announcements, the unchecked recreations, the broken parity
+/// rules and the signatures that don't say what the coin holds, so the lints that report them
+/// share the analysis.
 #[derive(Debug, Clone, Default)]
 pub struct SolutionFlows {
+    pub fee: Vec<UnsignedFee>,
+    /// The step budget ran out in a function that builds a signature that doesn't say what the
+    /// coin holds, so `fee` may be incomplete.
+    pub fee_budget_exceeded: bool,
     pub parity: Vec<SingletonParity>,
     /// A step budget ran out in a function that computes the parity of a `CreateCoin`'s amount,
     /// so `parity` may be incomplete: the budget of the parity analysis itself, or that of the
@@ -3361,7 +3483,7 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         &coverage,
         function.body,
     );
-    let (recreate, recreations, lineage) = unchecked_recreates(
+    let (recreate, recreations, lineage, must_amount) = unchecked_recreates(
         db,
         &asserted,
         &elements,
@@ -3625,7 +3747,24 @@ pub fn solution_flows(db: &mut Database, function: SymbolId) -> SolutionFlows {
         .collect();
     let (parity, parity_budget_exceeded) =
         singleton_parities(db, entrypoint, &recreations, lineage, budget_exceeded);
+    let fee = unsigned_fees(
+        db,
+        &asserted,
+        &elements,
+        elements_overflow,
+        &mut cache,
+        &regions,
+        &children,
+        &must_amount,
+        &curried,
+        entrypoint,
+        function.body,
+    );
+    // A walk that stopped early may not have reached a signature that the function builds
+    let fee_budget_exceeded = budget_exceeded && builds_amount_blind_signature(db, function.body);
     SolutionFlows {
+        fee,
+        fee_budget_exceeded,
         parity,
         parity_budget_exceeded,
         recreate,
@@ -3845,7 +3984,12 @@ fn unchecked_recreates(
     positions_of: &HashMap<SymbolId, HashMap<Vec<String>, Option<Vec<TypePath>>>>,
     entrypoint: SymbolId,
     body: HirId,
-) -> (Vec<UncheckedRecreate>, Vec<Recreation>, bool) {
+) -> (
+    Vec<UncheckedRecreate>,
+    Vec<Recreation>,
+    bool,
+    Vec<Option<Flows>>,
+) {
     // Inside of another condition's fields, or of a struct that's an item of the list without
     // being a condition, it's data
     let mut classified_of: HashMap<HirId, Option<Classified>> = HashMap::new();
@@ -3879,18 +4023,12 @@ fn unchecked_recreates(
 
     // An assertion that isn't about a value from the solution (`AssertMyAmount { amount: 1 }`)
     // counts too, so it's a flow of its own: the entrypoint with a path that no parameter has.
-    let asserts_amount: Flow = (entrypoint, vec!["(own amount)".to_string()], Vec::new());
+    let asserts_amount: Flow = own_amount_flow(entrypoint);
     let flow_of =
         |entry: &Entry| -> Flow { (entry.parameter, entry.path.clone(), entry.loop_root.clone()) };
     // An assertion also asserts the value itself, whatever it's built from (see
     // `Walker::identity`): a flow of its own, like the one above.
-    let same_value = |identity: u64| -> Flow {
-        (
-            entrypoint,
-            vec!["(same value)".to_string(), format!("{identity:016x}")],
-            Vec::new(),
-        )
-    };
+    let same_value = |identity: u64| -> Flow { same_value_flow(entrypoint, identity) };
     // Whether the puzzle is told the value on some path, by the solution or by what's curried,
     // rather than computing it from constants alone. A constant is the same value wherever it's
     // used, named or not, so an amount that's built from one isn't thereby built from what the
@@ -4393,7 +4531,504 @@ fn unchecked_recreates(
                 .collect::<Vec<_>>(),
         )
     });
-    (recreate, recreations, lineage)
+    (recreate, recreations, lineage, must_amount)
+}
+
+/// The flow of an assertion of the coin's amount that holds no solution data: the entrypoint
+/// with a path that no parameter has (see `unchecked_recreates`).
+fn own_amount_flow(entrypoint: SymbolId) -> Flow {
+    (entrypoint, vec!["(own amount)".to_string()], Vec::new())
+}
+
+/// The flow of the very value that an assertion of the coin's amount asserts (see
+/// `Walker::identity`).
+fn same_value_flow(entrypoint: SymbolId, identity: u64) -> Flow {
+    (
+        entrypoint,
+        vec!["(same value)".to_string(), format!("{identity:016x}")],
+        Vec::new(),
+    )
+}
+
+/// The node that says what the coin holds in what an `AssertMyCoinId` asserts: the amount of a
+/// `coinid` that the value is written as, through bindings, constants and casts, or else the
+/// value itself.
+fn written_amount(db: &Database, value: HirId) -> HirId {
+    let mut hir = value;
+    for _ in 0..CALLEE_DEPTH {
+        match db.hir(hir) {
+            Hir::Reference(symbol) => match db.symbol(*symbol) {
+                Symbol::Binding(binding) => hir = binding.value.hir,
+                Symbol::Constant(constant) => hir = constant.value.hir,
+                _ => return value,
+            },
+            Hir::Cast(inner) => hir = *inner,
+            Hir::CoinId(_, _, amount) => return *amount,
+            _ => return value,
+        }
+    }
+    value
+}
+
+/// Whether a struct initializer of a signature that doesn't say what the coin holds can be
+/// reached from a node: the question that `unsigned_fee` asks only comes up where one is built.
+fn builds_amount_blind_signature(db: &mut Database, root: HirId) -> bool {
+    let mut structs: Vec<HirId> = Vec::new();
+    let mut visited: HashSet<HirId> = HashSet::new();
+    let mut stack = vec![root];
+    while let Some(hir) = stack.pop() {
+        if !visited.insert(hir) {
+            continue;
+        }
+        let node = db.hir(hir);
+        match node {
+            Hir::Reference(symbol) => match db.symbol(*symbol) {
+                Symbol::Binding(binding) => stack.push(binding.value.hir),
+                Symbol::Constant(constant) => stack.push(constant.value.hir),
+                Symbol::Function(function) => stack.push(function.body),
+                _ => {}
+            },
+            Hir::Lambda(symbol) | Hir::Program(symbol) => {
+                if let Symbol::Function(function) = db.symbol(*symbol) {
+                    stack.push(function.body);
+                }
+            }
+            Hir::Block(block) => {
+                for statement in &block.statements {
+                    if let Statement::Let(symbol, _) = statement
+                        && let Symbol::Binding(binding) = db.symbol(*symbol)
+                    {
+                        stack.push(binding.value.hir);
+                    }
+                }
+            }
+            Hir::Struct(_) => structs.push(hir),
+            _ => {}
+        }
+        stack.extend(node.children());
+    }
+    structs.into_iter().any(|hir| {
+        classify(db, hir)
+            .and_then(|(_, ty)| variant_opcode(db, ty))
+            .is_some_and(|opcode| AMOUNT_BLIND_SIGNATURES.contains(&opcode))
+    })
+}
+
+/// The signatures that don't say what the coin holds, and that are output on some path with
+/// nothing else that does, from the fields recorded for every struct in output position (see
+/// `Asserted` and "Signatures that don't say what the coin holds" in the module docs).
+///
+/// Four things say what the coin holds, each a binding of one flow in the region that it's
+/// built in, so the must analysis that `malleable_condition` has for its bindings says which of
+/// them are output on every path that outputs a signature:
+///
+/// - a signature whose message ends with the amount or the coin's id, by a key that the solution
+///   doesn't choose;
+/// - an assertion of the coin's amount, or of its id, whose value holds no solution data: the
+///   puzzle knows what the coin holds. If the value is built from a `#[curried]` value, that's
+///   only so for a coin with the same curried values, which `AggSigParent` and `AggSigUnsafe`
+///   don't require;
+/// - such an assertion whose value is all covered by a signature, of any kind, by a key that the
+///   solution doesn't choose: whoever signs is told the amount;
+/// - a `CreateCoin` whose amount is built from the asserted amount on every path that it takes:
+///   it's created with what's left, so nothing more goes to the fee if the coin holds more.
+#[allow(clippy::too_many_arguments)]
+fn unsigned_fees(
+    db: &mut Database,
+    asserted: &[Asserted],
+    elements: &[TypeId],
+    elements_overflow: bool,
+    cache: &mut HashMap<HirId, Option<Classified>>,
+    regions: &[Region],
+    children: &[Vec<usize>],
+    must_amount: &[Option<Flows>],
+    curried: &HashSet<SymbolId>,
+    entrypoint: SymbolId,
+    body: HirId,
+) -> Vec<UnsignedFee> {
+    let mut classified_of: HashMap<HirId, Option<Classified>> = HashMap::new();
+    for record in asserted {
+        classified_of
+            .entry(record.hir)
+            .or_insert_with(|| classify_struct(db, record.hir, elements, elements_overflow, cache));
+    }
+    let opcode_of = |record: &Asserted| {
+        classified_of[&record.hir]
+            .as_ref()
+            .filter(|classified| classified.is_condition)
+            .and_then(|classified| classified.opcode)
+    };
+    // Nearly every puzzle signs with `AggSigMe`, or not at all: nothing to judge
+    if !asserted
+        .iter()
+        .any(|record| opcode_of(record).is_some_and(|op| AMOUNT_BLIND_SIGNATURES.contains(&op)))
+    {
+        return Vec::new();
+    }
+    // Inside of another condition's fields, or of a struct that's an item of the list without
+    // being a condition, it's data
+    let data: Vec<bool> = asserted
+        .iter()
+        .map(|record| {
+            record.enclosing.iter().any(|&(enclosing, item)| {
+                classify_struct(db, enclosing, elements, elements_overflow, cache)
+                    .is_some_and(|classified| classified.is_condition || (item && !record.given))
+            })
+        })
+        .collect();
+    // The records of each walk of a struct
+    let mut instances: Vec<Vec<usize>> = Vec::new();
+    let mut instance_index: HashMap<usize, usize> = HashMap::new();
+    for (index, record) in asserted.iter().enumerate() {
+        let slot = *instance_index.entry(record.instance).or_insert_with(|| {
+            instances.push(Vec::new());
+            instances.len() - 1
+        });
+        instances[slot].push(index);
+    }
+    // Whether a struct is one that's output wherever its region is: in true output position (as
+    // for `binding_allowed`), and not what a fold or a recursion may drop, or what's only passed
+    // to a recursive call. Only that says something on every path through the region.
+    let output = |indices: &[usize]| {
+        indices.iter().all(|&index| {
+            let record = &asserted[index];
+            record.structure && record.kept && !record.from_cut && !data[index]
+        }) && !region_raises(asserted[indices[0]].region, regions)
+    };
+    // The record of the field that's laid out in exactly the slot that the opcode reads
+    let argument = |classified: &Classified, indices: &[usize], slot: &[TypePath]| {
+        let name = classified.field_at(slot)?;
+        indices
+            .iter()
+            .map(|&index| &asserted[index])
+            .find(|record| !record.synthetic && record.field == name)
+    };
+    // A signature is by a key that the solution doesn't choose when nothing from the solution,
+    // and nothing that the analysis can't see, is in the slot of the key, in a field that the
+    // slot is a part of, or in a spread, which can put anything there
+    let trusted = |classified: &Classified, indices: &[usize]| {
+        classified.field_at(&FIRST_ARGUMENT).is_some()
+            && !indices.iter().any(|&index| {
+                let record = &asserted[index];
+                (classified.holds(&record.field, &FIRST_ARGUMENT) || record.field == "(spread)")
+                    && (!record.whole.taint.is_empty() || record.unknown)
+            })
+    };
+
+    let must_sets = |entries: &[Vec<Flow>], noarg: &[Vec<Flow>]| -> Vec<Option<Flows>> {
+        let mut must_noarg: Vec<Option<Flows>> = vec![None; regions.len()];
+        for region in 0..regions.len() {
+            must_of(region, regions, children, noarg, &mut must_noarg, None);
+        }
+        let mut must: Vec<Option<Flows>> = vec![None; regions.len()];
+        for region in 0..regions.len() {
+            must_of(
+                region,
+                regions,
+                children,
+                entries,
+                &mut must,
+                Some(&must_noarg),
+            );
+        }
+        must
+    };
+
+    // What's signed, by any kind of signature: the solution data that's structurally in the
+    // message of one whose key is trusted
+    let mut signed_entries: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    let mut signed_noarg: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    for indices in &instances {
+        let first = &asserted[indices[0]];
+        let Some(classified) = &classified_of[&first.hir] else {
+            continue;
+        };
+        if !classified.is_condition
+            || !classified
+                .opcode
+                .is_some_and(|op| AGGSIG_OPCODES.contains(&op))
+            || !output(indices)
+            || !trusted(classified, indices)
+        {
+            continue;
+        }
+        let Some(message) = argument(classified, indices, &SECOND_ARGUMENT) else {
+            continue;
+        };
+        let flows = message
+            .whole
+            .taint
+            .iter()
+            .filter(|entry| entry.structural)
+            .map(|entry| (entry.parameter, entry.path.clone(), entry.loop_root.clone()));
+        for flow in flows {
+            if !message.via_arg {
+                signed_noarg[message.region].push(flow.clone());
+            }
+            signed_entries[message.region].push(flow);
+        }
+    }
+    let must_signed = must_sets(&signed_entries, &signed_noarg);
+    let no_cut_bindings: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    let signed_coverage = Coverage {
+        regions,
+        must: &must_signed,
+        cut_bindings: &no_cut_bindings,
+    };
+    // The values from the solution that are asserted to be the coin's amount as they are: the
+    // same one on every path that the asserted value takes
+    let mut own_entries: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    let mut own_noarg: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    for indices in &instances {
+        let first = &asserted[indices[0]];
+        let Some(classified) = &classified_of[&first.hir] else {
+            continue;
+        };
+        if !classified.is_condition
+            || !matches!(
+                classified.opcode,
+                Some(ASSERT_MY_AMOUNT | ASSERT_MY_COIN_ID)
+            )
+            || !output(indices)
+        {
+            continue;
+        }
+        let Some(record) = argument(classified, indices, &FIRST_ARGUMENT) else {
+            continue;
+        };
+        let (paths, unknown) = match (classified.opcode, &record.coin) {
+            (Some(ASSERT_MY_COIN_ID), Some(coin)) => (&coin.amount, coin.unknown_amount),
+            (Some(ASSERT_MY_COIN_ID), None) => continue,
+            _ => (&record.paths, record.unknown),
+        };
+        let mut exact: Option<&Entry> = None;
+        let is_exact = !unknown
+            && paths.iter().all(|path| {
+                let Some(entry) = path.taint.iter().next() else {
+                    return false;
+                };
+                let same = exact.is_none_or(|known| known == entry);
+                exact = Some(entry);
+                same && path.pure
+                    && !path.chosen_elsewhere()
+                    && path.taint.len() == 1
+                    && entry.loop_root.is_empty()
+                    && !path.is_inexact(entry)
+            });
+        if let (true, Some(entry)) = (is_exact, exact) {
+            let flow: Flow = (entry.parameter, entry.path.clone(), Vec::new());
+            if !record.via_arg {
+                own_noarg[record.region].push(flow.clone());
+            }
+            own_entries[record.region].push(flow);
+        }
+    }
+    let must_own = must_sets(&own_entries, &own_noarg);
+    let own_coverage = Coverage {
+        regions,
+        must: &must_own,
+        cut_bindings: &no_cut_bindings,
+    };
+    let holds = |must: &[Option<Flows>], mut region: usize, flow: &Flow| loop {
+        if must[region]
+            .as_ref()
+            .is_some_and(|flows| flows.contains(flow))
+        {
+            return true;
+        }
+        match regions[region].parent {
+            Some(parent) => region = parent,
+            None => return false,
+        }
+    };
+
+    // What says what the coin holds, for any coin that the signature is valid for, and for one
+    // with the same curried values only
+    let said: Flow = (entrypoint, vec!["(amount said)".to_string()], Vec::new());
+    let said_here: Flow = (
+        entrypoint,
+        vec!["(amount said for this puzzle)".to_string()],
+        Vec::new(),
+    );
+    let mut said_entries: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    let mut said_noarg: Vec<Vec<Flow>> = vec![Vec::new(); regions.len()];
+    for indices in &instances {
+        let first = &asserted[indices[0]];
+        let Some(classified) = &classified_of[&first.hir] else {
+            continue;
+        };
+        let Some(opcode) = classified.opcode else {
+            continue;
+        };
+        if !classified.is_condition || !output(indices) {
+            continue;
+        }
+        let flow = if AMOUNT_SIGNATURES.contains(&opcode) {
+            trusted(classified, indices).then(|| said.clone())
+        } else if opcode == ASSERT_MY_AMOUNT || opcode == ASSERT_MY_COIN_ID {
+            let Some(record) = argument(classified, indices, &FIRST_ARGUMENT) else {
+                continue;
+            };
+            // The amount of an id that's built with `coinid` on every path, or the id itself
+            let (paths, unknown) = match (opcode, &record.coin) {
+                (ASSERT_MY_COIN_ID, Some(coin)) => (&coin.amount, coin.unknown_amount),
+                _ => (&record.paths, record.unknown),
+            };
+            // What the value can depend on, by what's written: every parameter that's read
+            // where it's computed, also by the condition of an `if` that picks it, which leaves
+            // no solution data in it. A parameter of a helper holds whatever it's called with.
+            let reads = match db.hir(record.hir) {
+                Hir::Struct(initializer) => initializer
+                    .fields
+                    .iter()
+                    .find(|field| field.name == record.field)
+                    .map(|field| {
+                        // Only the amount of an id, where the value is one
+                        let node = if opcode == ASSERT_MY_COIN_ID {
+                            written_amount(db, field.value)
+                        } else {
+                            field.value
+                        };
+                        reachable_symbols(db, node, &[]).1
+                    }),
+                _ => None,
+            };
+            let fixed = !unknown
+                && paths
+                    .iter()
+                    .all(|path| path.taint.is_empty() && !path.chosen_elsewhere())
+                && reads
+                    .as_ref()
+                    .is_some_and(|reads| reads.iter().all(|read| curried.contains(read)));
+            // A value from the solution as it is, on every path, that whoever signs is told
+            let is_signed = !unknown
+                && paths.iter().all(|path| {
+                    path.pure
+                        && !path.chosen_elsewhere()
+                        && path.taint.len() == 1
+                        && path.taint.iter().all(|entry| {
+                            !path.is_inexact(entry)
+                                && bound_at(
+                                    record.region,
+                                    entry.parameter,
+                                    &entry.path,
+                                    &entry.loop_root,
+                                    &signed_coverage,
+                                    false,
+                                )
+                        })
+                });
+            if fixed {
+                let constant = reads.is_some_and(|reads| reads.is_empty());
+                Some(if constant {
+                    said.clone()
+                } else {
+                    said_here.clone()
+                })
+            } else {
+                is_signed.then(|| said.clone())
+            }
+        } else if opcode == CREATE_COIN {
+            let Some(amount) = argument(classified, indices, &SECOND_ARGUMENT) else {
+                continue;
+            };
+            // Built from the very value that's asserted, by arithmetic, on every path that it
+            // takes: what's asserted can be computed (`let total = a + b`)
+            let same = amount.built_from.iter().any(|&identity| {
+                holds(
+                    must_amount,
+                    amount.region,
+                    &same_value_flow(entrypoint, identity),
+                )
+            });
+            // Or it holds, on every path, the value from the solution that's asserted as it is,
+            // which can be written twice (`claim.amount`). A value that the asserted amount is
+            // only computed from isn't one: with `a + b` asserted, `a - spent` stays the same
+            // when the coin holds more.
+            let held = amount.paths.iter().all(|path| {
+                !path.chosen_elsewhere()
+                    && path.taint.iter().any(|entry| {
+                        !path.is_inexact(entry)
+                            && bound_at(
+                                amount.region,
+                                entry.parameter,
+                                &entry.path,
+                                &entry.loop_root,
+                                &own_coverage,
+                                false,
+                            )
+                    })
+            });
+            (same || held).then(|| said.clone())
+        } else {
+            None
+        };
+        if let Some(flow) = flow {
+            if !first.via_arg {
+                said_noarg[first.region].push(flow.clone());
+            }
+            said_entries[first.region].push(flow);
+        }
+    }
+    let must_said = must_sets(&said_entries, &said_noarg);
+
+    let mut fees: Vec<UnsignedFee> = Vec::new();
+    let mut seen = HashSet::new();
+    for indices in &instances {
+        let first = &asserted[indices[0]];
+        let Some(classified) = &classified_of[&first.hir] else {
+            continue;
+        };
+        let Some(opcode) = classified.opcode else {
+            continue;
+        };
+        // Wherever it may be output: also what a fold may drop, and what a call is given
+        if !classified.is_condition
+            || !AMOUNT_BLIND_SIGNATURES.contains(&opcode)
+            || data[indices[0]]
+            || region_raises(first.region, regions)
+        {
+            continue;
+        }
+        if holds(&must_said, first.region, &said)
+            || (PUZZLE_SIGNATURES.contains(&opcode) && holds(&must_said, first.region, &said_here))
+        {
+            continue;
+        }
+        let own_srcloc = db.hir_srcloc(first.hir).cloned();
+        let srcloc = match own_srcloc {
+            Some(srcloc) if matches!(srcloc.source.kind, SourceKind::File(_)) => Some(srcloc),
+            own_srcloc => first
+                .fallback_srcloc
+                .clone()
+                .or(own_srcloc)
+                .or_else(|| db.hir_srcloc(body).cloned()),
+        };
+        let Some(srcloc) = srcloc else {
+            continue;
+        };
+        if !seen.insert((
+            format!("{:?}", srcloc.source.kind),
+            srcloc.span.start,
+            opcode,
+        )) {
+            continue;
+        }
+        fees.push(UnsignedFee {
+            condition: classified.variant.clone(),
+            opcode,
+            srcloc,
+        });
+    }
+    // Reported in source order, so the diagnostics don't depend on hash iteration order
+    fees.sort_by_key(|finding| {
+        (
+            format!("{:?}", finding.srcloc.source.kind),
+            finding.srcloc.span.start,
+            finding.opcode,
+        )
+    });
+    fees
 }
 
 /// What a struct initializer constructs, once classified: its variant name without the enum's

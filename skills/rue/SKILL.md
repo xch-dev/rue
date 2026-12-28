@@ -144,6 +144,14 @@ fn main() -> Any {
   unwrapped, can be spent as the singleton too. Use `std::singleton` and the shape of
   `examples/puzzles/singleton.rue`; the `singleton_parity` lint flags a layer that lacks the
   second or the third rule.
+- **A signature covers the fee only if it covers what the coin holds.** The fee isn't written
+  anywhere: it's the coin's amount minus the coins that are created. `AggSigMe` signs for one
+  coin. `AggSigPuzzle`, `AggSigParent`, `AggSigParentPuzzle` and `AggSigUnsafe` sign for every
+  coin with that puzzle or that parent, or for any coin at all, whatever it holds, so the same
+  signature spends one that holds more and the difference is a fee that anyone can take. With
+  one of those four, assert the amount and sign it too, or create a coin with what's left
+  (`my_amount - spent`). The `unsigned_fee` lint flags one that does neither; a fee that the
+  solution chooses and nothing signs is reported by `malleable_condition`.
 - **Declared types on solution values are not checked at run time.** A `main(solution: MyType)`
   trusts the caller, and a guard that only repeats the declared type (`assert amount is Int` on
   an `Int`) compiles to nothing — the declaration is trusted. Make the check real by casting

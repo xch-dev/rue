@@ -46,6 +46,12 @@ variants:
     reason: "the signed message is the hash of an empty list instead of the conditions, so the signature doesn't pin them"
     check: passthrough_conditions
     diagnostic: "is output as conditions as it is"
+  - name: p2_delegated_conditions.puzzle-signature
+    base: examples/puzzles/p2_delegated_conditions
+    kind: broken
+    reason: "the conditions are signed with AggSigPuzzle instead of AggSigMe, so the signature covers the puzzle hash and not the coin: it spends every coin with this puzzle with the same conditions, and what such a coin holds beyond the coins that they create becomes a fee"
+    check: unsigned_fee
+    diagnostic: "says what the coin holds"
   - name: partial_offer.harmless-rename
     base: examples/puzzles/partial_offer
     kind: harmless
