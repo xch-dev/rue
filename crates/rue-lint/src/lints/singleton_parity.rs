@@ -38,20 +38,31 @@
 //! are recreated and what's asserted, and counts and reads conditions in a pass of its own.
 //!
 //! Known limits (see the analysis's module docs): a layer whose parity rule isn't recognized
-//! (a parity that's computed in another way than `% 2` or `& 1`, with a modulus that's a
-//! parameter, by a function that the layer is given as a value, or of an amount that isn't read
-//! as the field of a `CreateCoin`) isn't judged; an odd output that's left unwrapped isn't found,
+//! isn't judged, unless it also computes the parity of its own amount. That's a parity that's
+//! computed in another way than `% 2` or `& 1` (`divmod`, `% 4`, a modulus that's a parameter
+//! or that's computed, such as `1 + 1`), by a function that the layer is given as a value, or
+//! of an amount that isn't read as the field of a `CreateCoin` where the parity is computed
+//! (one that's negated, chosen by an `if`, read back from a tuple, or returned by a helper that
+//! does more than bind values and return it). An odd output that's left unwrapped isn't found,
 //! and neither is a spend without any odd output; an own amount that the puzzle knows without
 //! the solution isn't checked to be odd; a layer that neither checks its parent nor computes the
 //! parity of an amount that it asserts isn't asked for the own amount; and everything that
-//! `unchecked_recreate` doesn't recognize as a recreation isn't seen here either. A limit that's
-//! kept in another way than the two shapes (a count that's compared at the end, a flag in a
-//! struct or in the state of a fold, a function that reaches itself through another one) is
-//! reported, and so are a coin that's built and dropped, a parity that's compared in another way
+//! `unchecked_recreate` doesn't recognize as a recreation isn't seen here either.
+//!
+//! Reported though nothing is wrong: a limit that's kept in another way than the two shapes (a
+//! count that's compared at the end, a flag in a struct or in the state of a fold, a function
+//! that reaches itself through another one, a flag that's compared with `true` or passed on as
+//! a named constant), a coin that's built and dropped, a parity that's compared in another way
 //! than with 0 or 1 by `==` or `!=`, a check of the own amount that's inside of a function that
-//! calls itself or only evaluated some of the time, an own amount that's read through an `as`
-//! cast to another layout, and a helper that checks and asserts its argument where it's called
-//! once for each of two amounts.
+//! calls itself, only evaluated some of the time, written with a unary plus, deeper than 32
+//! levels into a condition, or read from a struct update (`State { ...state, counter }`) instead
+//! of from `state`, an own amount that's read through a cast to another layout or that an `if`
+//! chooses, and a helper that checks and asserts its argument where it's called once for each
+//! of two amounts.
+//!
+//! When the analysis runs out of its step budget, the lint says that the function wasn't
+//! judged, unless nothing that the function reaches could be a parity rule: no parity is
+//! computed, or no `CreateCoin`'s amount is read and no coin of an inner puzzle is wrapped.
 
 use std::collections::HashSet;
 

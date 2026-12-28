@@ -1495,6 +1495,12 @@ struct Boxed {
     value: Int,
 }
 
+struct State {
+    counter: Int,
+    owner: Bytes32,
+    my_amount: Int,
+}
+
 const TWO: Int = 2;
 const ONE: Int = 1;
 
@@ -1520,6 +1526,10 @@ fn odd_boxed(boxed: Boxed) -> Bool {
 
 fn amount_of(coin: CreateCoin) -> Int {
     coin.amount
+}
+
+fn amount_returned(coin: CreateCoin) -> Int {
+    return coin.amount;
 }
 
 fn modulo(value: Int, modulus: Int) -> Int {
@@ -1842,6 +1852,27 @@ export fn struct_for_helper_other(
         AssertMyAmount { amount: my_amount },
         AssertMyParentId { parent_id: parent(layer, proof) },
         CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+    ]
+}
+
+// Not reported: the amount is a field of a struct from the solution, which the puzzle also
+// updates. The update takes the amount over from the struct (`...state`), and it's still the
+// field of the solution's struct that's checked and asserted.
+export fn state_announce(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    state: State,
+    inner_solution: Any,
+) -> List<Condition> {
+    assert state.my_amount % 2 == 1;
+    let next = State { ...state, counter: state.counter + 1 };
+    let coin = odd_output(inner_puzzle(...inner_solution));
+    [
+        AssertMyAmount { amount: state.my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        CreateCoin { ...coin, puzzle_hash: layer_hash(layer, coin.puzzle_hash) },
+        CreatePuzzleAnnouncement { message: tree_hash(next) },
     ]
 }
 
@@ -2179,7 +2210,10 @@ export fn many_paths_one_checks(
     ]
 }
 
-// Reported (at most one): the parity rule is written with named constants.
+// The layers below wrap every odd output and don't check their own amount, so the parity of
+// the coin's amount is their only parity rule: they're judged if it's recognized as one.
+
+// Reported (at most one, own amount): the parity rule is written with named constants.
 export fn rule_by_constants(
     #[curried] layer: Layer,
     #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
@@ -2187,7 +2221,6 @@ export fn rule_by_constants(
     my_amount: Int,
     inner_solution: Any,
 ) -> List<Condition> {
-    assert my_amount % 2 == 1;
     [
         AssertMyAmount { amount: my_amount },
         AssertMyParentId { parent_id: parent(layer, proof) },
@@ -2201,7 +2234,7 @@ export fn rule_by_constants(
     ]
 }
 
-// Reported (at most one): the amount is read by a helper.
+// Reported (at most one, own amount): the amount is read by a helper.
 export fn rule_by_helper(
     #[curried] layer: Layer,
     #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
@@ -2209,7 +2242,6 @@ export fn rule_by_helper(
     my_amount: Int,
     inner_solution: Any,
 ) -> List<Condition> {
-    assert my_amount % 2 == 1;
     [
         AssertMyAmount { amount: my_amount },
         AssertMyParentId { parent_id: parent(layer, proof) },
@@ -2223,7 +2255,28 @@ export fn rule_by_helper(
     ]
 }
 
-// Reported (at most one): the amount is given to a helper in a struct.
+// Reported (at most one, own amount): the helper returns the amount with a `return`.
+export fn rule_by_returning_helper(
+    #[curried] layer: Layer,
+    #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    proof: Proof,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    [
+        AssertMyAmount { amount: my_amount },
+        AssertMyParentId { parent_id: parent(layer, proof) },
+        ...for condition in inner_puzzle(...inner_solution) {
+            if condition is CreateCoin && amount_returned(condition) % 2 == 1 {
+                CreateCoin { ...condition, puzzle_hash: layer_hash(layer, condition.puzzle_hash) }
+            } else {
+                condition
+            }
+        },
+    ]
+}
+
+// Reported (at most one, own amount): the amount is given to a helper in a struct.
 export fn rule_by_struct(
     #[curried] layer: Layer,
     #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
@@ -2231,7 +2284,6 @@ export fn rule_by_struct(
     my_amount: Int,
     inner_solution: Any,
 ) -> List<Condition> {
-    assert my_amount % 2 == 1;
     [
         AssertMyAmount { amount: my_amount },
         AssertMyParentId { parent_id: parent(layer, proof) },
@@ -2245,7 +2297,7 @@ export fn rule_by_struct(
     ]
 }
 
-// Reported (at most one): the amount is read through `unchecked_cast`.
+// Reported (at most one, own amount): the amount is read through `unchecked_cast`.
 export fn rule_by_unchecked_cast(
     #[curried] layer: Layer,
     #[curried] inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
@@ -2253,7 +2305,6 @@ export fn rule_by_unchecked_cast(
     my_amount: Int,
     inner_solution: Any,
 ) -> List<Condition> {
-    assert my_amount % 2 == 1;
     [
         AssertMyAmount { amount: my_amount },
         AssertMyParentId { parent_id: parent(layer, proof) },

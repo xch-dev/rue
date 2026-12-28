@@ -25,9 +25,9 @@
 //! **Which layers are judged.** Only one with a parity rule: a path that builds the coin also
 //! computes the parity of a `CreateCoin`'s amount (`amount % 2` or `amount & 1`, of the field
 //! that's laid out where opcode 51 reads its amount, also in a helper that's given the amount,
-//! by itself or in a struct that's built for it, or through one that returns it), or the layer
-//! wraps a coin of its inner puzzle and computes the parity of the amount that it asserts to be
-//! its own. The 2 and the 1 can be literals, named constants or the atoms themselves
+//! by itself or in a struct that's built for it, or through one that returns it, as the value
+//! of its body or with a `return`, after no more than bindings), or the layer wraps a coin of
+//! its inner puzzle and computes the parity of the amount that it asserts to be its own. The 2 and the 1 can be literals, named constants or the atoms themselves
 //! (`0x01 as Int`). A layer with no parity rule, such as a CAT's, wraps every coin by design.
 //! The parity of anything else, such as a merkle path, is no rule.
 //!
@@ -75,52 +75,77 @@
 //! **Bounds.** 200,000 steps, where a node is one step and four pairs of paths are another:
 //! where one piece of code follows another, every path through the first is put together with
 //! every path through the second, which is what the pass spends its time on. Past the budget
-//! the lint says that the function wasn't judged. 256 paths are kept apart, and 4,096 pairs.
-//! Past either, the paths that build, assert and call the same are merged into one that
-//! requires what all of them do, which can only lose a check.
+//! the lint says that the function wasn't judged, if the puzzle can have a parity rule. The
+//! pass stopped where the budget ran out and doesn't know what comes after that, so this is
+//! asked of all the code that the entrypoint reaches, whichever path it's on: whether any of
+//! it computes a parity, and any of it reads the amount of a `CreateCoin`, or the puzzle wraps
+//! a coin of its inner puzzle (`Analysis::may_have_rule`). A puzzle with neither has nothing
+//! that would be judged. 256 paths are kept apart, and 4,096 pairs. Past either, the paths
+//! that build, assert and call the same are merged into one that requires what all of them do,
+//! which can only lose a check. Where the other walk's budget ran out instead, some
+//! recreations may be missing, and the lint says so if a parity of a `CreateCoin`'s amount or
+//! of a value that's read from a parameter is computed.
 //!
-//! Known limits. Silent where there may be harm: a parity that's computed in another way
-//! (`divmod`, a shift, a modulus that's a parameter of a helper), by a function that the layer
-//! is given as a value, or of an amount that isn't read as the field of a `CreateCoin`, makes no
-//! parity rule, so the layer isn't judged; an odd output that's left unwrapped (a layer that
-//! wraps the output of amount 1, say) isn't found; that an odd output exists at all isn't
-//! checked; an own amount that the puzzle knows without the solution isn't checked to be odd; a
-//! layer that neither checks its parent nor computes the parity of an amount that it asserts
-//! isn't asked for the own amount, though it may be meant to be the top layer; and what
+//! Known limits. Silent where there may be harm: a parity rule that isn't recognized, so that
+//! the layer isn't judged unless it also computes the parity of its own amount. That's a parity
+//! that's computed in another way (`divmod`, a shift, `% 4`, `& 3`, `amount / 2 * 2`, a modulus
+//! that's a parameter of a helper, or one that's computed: `1 + 1`, `const { 2 }`, a call), by a
+//! function that the layer is given as a value, or of an amount that isn't read as the field of
+//! a `CreateCoin` where the parity is computed: one that's negated, chosen by an `if`, read
+//! back from a tuple, returned by a helper that returns its argument or that does more than
+//! bind values before it returns, or given to a helper as the field of a struct that's built
+//! (`check(boxed.inner)`). Also silent: an odd output that's left unwrapped (a layer that wraps
+//! the output of amount 1, say) isn't found; that an odd output exists at all isn't checked; an
+//! own amount that the puzzle knows without the solution isn't checked to be odd; a layer that
+//! neither checks its parent nor computes the parity of an amount that it asserts isn't asked
+//! for the own amount, though it may be meant to be the top layer; and what
 //! `unchecked_recreate` doesn't recognize as a recreation (a puzzle without `#[curried]`
 //! markers, a `CreateCoin` that's built by a cast or in a function that's given to a callee from
-//! outside of the puzzle) isn't seen at all. Reported where there's none: the count is of the
-//! coins that are built, so one that's built and dropped counts, and so does a coin for another
-//! puzzle whose hash is computed from a `#[curried]` value; a limit that's kept in another way
-//! than the two shapes (a count that's compared at the end, a flag in a struct, a tuple or the
-//! state of a fold); a parity that's compared in another way (`value & 1 > 0`, a bit that's
-//! cast to `Bool`, a `match` on it); a check of the own amount inside of a function that calls
-//! itself, behind more than a few bindings, or on a path whose other branch returns before the
-//! coin is built by another `if` on the same condition (what one condition says about the next
-//! isn't followed); an asserted amount that an `if` chooses, that's read through an `as` cast
-//! to another layout, that's read by the same names in two layouts of one parameter, or that's
-//! asserted by an id that's hashed with `sha256` instead of `coinid`, none of which is known to
-//! be asserted as it is; two walks of one recreation that output the same assertion (a helper
-//! that checks and asserts its argument, called once for each amount), which aren't told apart,
-//! and an assertion that's built before the branches part, which counts for both; and a
-//! recreation that every path of this pass raises before, which is judged as built on a path
-//! that requires nothing. Two coins that are the same value aren't counted twice: the chain
-//! rejects a spend that creates one coin twice.
+//! outside of the puzzle) isn't seen at all.
+//!
+//! Reported where there's no harm: the count is of the coins that are built, so one that's
+//! built and dropped counts, and so does a coin for another puzzle whose hash is computed from a
+//! `#[curried]` value; a limit that's kept in another way than the two shapes (a count that's
+//! compared at the end, a flag in a struct, a tuple or the state of a fold, a flag that's
+//! asserted by `found != true`, or passed on as something else than `true` or itself: a named
+//! constant, `!false`, `found == true`, `found || false`); a parity that's compared in another
+//! way (`value & 1 > 0`, a bit that's cast to `Bool`, a `match` on it, a check that's compared
+//! with `true` by `!=`, a branch that's a named `Bool` constant where a literal `false` would
+//! be read); a check of the own amount inside of a function that calls itself, behind more than
+//! a few bindings, in a chain of more than 33 operands of `&&` (a condition is read 32 levels
+//! deep), of a value with a unary plus (`+my_amount`, which is also not read in the assertion),
+//! of a field that a struct update takes over from its base (`next.amount` where `next` is
+//! `State { ...state, counter }`: the field of `state` itself is read), or on a path whose
+//! other branch returns before the coin is built by another `if` on the same condition (what
+//! one condition says about the next isn't followed); an asserted amount, or its assertion,
+//! that an `if` chooses, that's built in a function that calls itself, that's read through a
+//! cast to another layout (`as`, or `unchecked_cast` of a tuple), that's read by the same names
+//! in two layouts of one parameter, or that's asserted by an id that's hashed with `sha256`
+//! instead of `coinid`, none of which is known to be asserted as it is; two walks of one
+//! recreation that output the same assertion (a helper that checks and asserts its argument,
+//! called once for each amount), which aren't told apart, and an assertion that's built before
+//! the branches part, which counts for both; a recreation that every path of this pass raises
+//! before, which is judged as built on a path that requires nothing, if the pass came by the
+//! parity of a `CreateCoin`'s amount before that; and a puzzle that runs out of budget, which
+//! is told that it wasn't judged though it has no parity rule, if it computes some parity and
+//! reads some `CreateCoin`'s amount or wraps a coin. Two coins that are the same value aren't
+//! counted twice: the chain rejects a spend that creates one coin twice.
 
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use num_bigint::BigInt;
 use rue_diagnostic::SrcLoc;
-use rue_types::TypePath;
+use rue_types::{TypeId, TypePath};
 
 use super::solution_taint::{
     CREATE_COIN, RecreateKind, Recreation, SECOND_ARGUMENT, field_paths, is_std_tree_hash,
     is_unchecked_cast, value_type, variant_opcode,
 };
 use crate::{
-    BinaryOp, Block, Database, FieldKind, FunctionCall, FunctionKind, FunctionSymbol, Hir, HirId,
-    Statement, Symbol, SymbolId, UnaryOp,
+    BinaryOp, Block, Database, FieldAccess, FieldKind, FunctionCall, FunctionKind, FunctionSymbol,
+    Hir, HirId, Statement, Symbol, SymbolId, UnaryOp,
 };
 
 /// How many nodes are evaluated before the analysis gives up.
@@ -176,6 +201,9 @@ type Place = (SymbolId, Vec<TypePath>);
 /// A place, as its index in `Analysis::places`: the paths hold sets of them, which are copied
 /// and compared all the time, and the steps into a wide struct are long.
 type Root = u32;
+
+/// Where each field of a struct type is laid out, by the name of the field.
+type FieldPaths = Rc<HashMap<String, Vec<TypePath>>>;
 
 /// What a function passes for one of its parameters when it calls itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -400,10 +428,24 @@ fn reduced(paths: Vec<Path>, cap: usize) -> Vec<Path> {
     vec![all]
 }
 
+/// The value of a block that only binds values: its body, or what its last statement returns.
+fn block_value(block: &Block) -> Option<HirId> {
+    let (value, bindings) = match (block.body, block.statements.split_last()) {
+        (Some(body), _) => (body, &block.statements[..]),
+        (None, Some((Statement::Return(value, _), bindings))) => (*value, bindings),
+        (None, _) => return None,
+    };
+    bindings
+        .iter()
+        .all(|statement| matches!(statement, Statement::Let(..)))
+        .then_some(value)
+}
+
 /// The recreations of a singleton-style layer that lack a rule, in source order, and whether a
 /// step budget ran out before they were all judged. `incomplete` says that the walk that finds
 /// the recreations ran out of its own: some may be missing, which matters if the function
-/// computes the parity of a `CreateCoin`'s amount at all.
+/// computes a parity that can be a rule at all, of a `CreateCoin`'s amount or of a value
+/// that's read from a parameter, which may be the own amount of a layer that wraps.
 pub(super) fn singleton_parities(
     db: &mut Database,
     entrypoint: SymbolId,
@@ -439,15 +481,21 @@ pub(super) fn singleton_parities(
         open_cycle: None,
         following: Vec::new(),
         coin_parity: false,
+        parity: false,
+        fields: RefCell::new(HashMap::new()),
         steps: 0,
         exceeded: false,
     };
     let paths = analysis.summary(entrypoint);
     if analysis.exceeded {
-        return (Vec::new(), true);
+        // The pass stopped where its budget ran out, so it doesn't know what the rest of the
+        // puzzle computes. That's only worth saying of a puzzle that can have a parity rule
+        let wraps = incomplete || recreations.iter().any(|recreation| recreation.wraps);
+        return (Vec::new(), analysis.may_have_rule(entrypoint, wraps));
     }
-    let coin_parity = analysis.coin_parity;
-    let incomplete = incomplete && coin_parity;
+    // A recreation that's missing may be one that the layer wraps, whose rule can be the parity
+    // of its own amount
+    let incomplete = incomplete && (analysis.coin_parity || analysis.parity);
 
     let mut findings: Vec<SingletonParity> = Vec::new();
     for (index, recreation) in recreations.iter().enumerate() {
@@ -457,8 +505,8 @@ pub(super) fn singleton_parities(
             .collect();
         // A recreation that the other walk outputs is built on some path. If this one found
         // none, every path that it follows raises before it gets there, or it lost the path, and
-        // nothing is known about the coin: it's judged as built once in a layer that has a parity
-        // rule, on a path that requires nothing
+        // nothing is known about the coin: it's judged as built once on a path that requires
+        // nothing, in a layer that has a parity rule if the pass came by one
         let unseen = Path {
             sites: vec![index],
             coin_parity: analysis.coin_parity,
@@ -592,6 +640,10 @@ struct Analysis<'a> {
     following: Vec<SymbolId>,
     /// Whether the parity of a `CreateCoin`'s amount is computed anywhere.
     coin_parity: bool,
+    /// Whether the parity of a value that's read from a parameter is computed anywhere.
+    parity: bool,
+    /// The layout of each struct type that was asked for (see `Analysis::field_paths`).
+    fields: RefCell<HashMap<TypeId, FieldPaths>>,
     steps: usize,
     exceeded: bool,
 }
@@ -635,6 +687,76 @@ impl Analysis<'_> {
         self.places.push(place.clone());
         self.roots.insert(place, root);
         root
+    }
+
+    /// Where each field of a struct type is laid out. The layout of a wide struct takes a while
+    /// to compute, and it's asked for at every read from a struct that's written out.
+    fn field_paths(&self, ty: TypeId) -> FieldPaths {
+        self.fields
+            .borrow_mut()
+            .entry(ty)
+            .or_insert_with(|| Rc::new(field_paths(self.db, ty)))
+            .clone()
+    }
+
+    /// Whether a puzzle can have a parity rule, for a pass that ran out of budget and so doesn't
+    /// know what the rest of the puzzle computes. A rule takes a parity that's computed
+    /// somewhere, and either the amount of a `CreateCoin` that's read somewhere, or a coin of an
+    /// inner puzzle that the layer wraps (`wraps`), whose rule can be the parity of the layer's
+    /// own amount. This looks at each node that the entrypoint reaches once, whichever path
+    /// it's on, so it finds every rule that the pass would have: where it finds none, nothing
+    /// would have been judged, and there's nothing to say.
+    fn may_have_rule(&mut self, entrypoint: SymbolId, wraps: bool) -> bool {
+        let mut parity = false;
+        let mut amount = wraps;
+        let mut symbols: HashSet<SymbolId> = HashSet::new();
+        let mut seen: HashSet<HirId> = HashSet::new();
+        let mut open: Vec<HirId> = Vec::new();
+        let mut referenced = vec![entrypoint];
+        loop {
+            // The body of a function and the value of a binding or a constant are stored in
+            // their symbols
+            for symbol in referenced.drain(..) {
+                if !symbols.insert(symbol) {
+                    continue;
+                }
+                match self.db.symbol(symbol) {
+                    Symbol::Function(function) => open.push(function.body),
+                    Symbol::Binding(binding) => open.push(binding.value.hir),
+                    Symbol::Constant(constant) => open.push(constant.value.hir),
+                    _ => {}
+                }
+            }
+            if parity && amount {
+                return true;
+            }
+            let Some(hir) = open.pop() else {
+                return false;
+            };
+            if !seen.insert(hir) {
+                continue;
+            }
+            let node = self.db.hir(hir).clone();
+            match &node {
+                Hir::Binary(op, left, right) => {
+                    parity |= self.parity_of(*op, *left, *right).is_some();
+                }
+                Hir::FieldAccess(access) => amount = amount || self.is_amount_field(access),
+                Hir::Reference(symbol) | Hir::Lambda(symbol) | Hir::Program(symbol) => {
+                    referenced.push(*symbol);
+                }
+                Hir::Block(block) => {
+                    referenced.extend(block.statements.iter().filter_map(
+                        |statement| match statement {
+                            Statement::Let(symbol, _) => Some(*symbol),
+                            _ => None,
+                        },
+                    ));
+                }
+                _ => {}
+            }
+            open.extend(node.children());
+        }
     }
 
     fn summarize(&self, symbol: SymbolId, function: &FunctionSymbol, raw: Vec<Path>) -> Vec<Path> {
@@ -819,6 +941,7 @@ impl Analysis<'_> {
                     if let Some(place) = self.root(value) {
                         let root = self.intern(place);
                         path.tested.insert(root);
+                        self.parity = true;
                     }
                     flow = self.then(flow, &Flow::of(path));
                 }
@@ -1265,7 +1388,7 @@ impl Analysis<'_> {
                 }
             }
             (Hir::Struct(initializer), _) => {
-                let paths = field_paths(self.db, initializer.ty);
+                let paths = self.field_paths(initializer.ty);
                 // A field with no steps to it is all of a struct that has no other
                 let alone = initializer.fields.len() == 1 && initializer.tail.is_none();
                 initializer.fields.iter().find_map(|field| {
@@ -1369,24 +1492,9 @@ impl Analysis<'_> {
                 }
                 _ => false,
             },
-            Hir::FieldAccess(access) => {
-                let Some(ty) = value_type(self.db, access.value) else {
-                    return false;
-                };
-                variant_opcode(self.db, ty) == Some(CREATE_COIN)
-                    && field_paths(self.db, ty)
-                        .get(&access.name)
-                        .is_some_and(|path| path[..] == SECOND_ARGUMENT)
-            }
-            Hir::Block(block)
-                if block
-                    .statements
-                    .iter()
-                    .all(|statement| matches!(statement, Statement::Let(..))) =>
-            {
-                block
-                    .body
-                    .is_some_and(|body| self.is_coin_amount(body, depth - 1))
+            Hir::FieldAccess(access) => self.is_amount_field(&access),
+            Hir::Block(block) => {
+                block_value(&block).is_some_and(|value| self.is_coin_amount(value, depth - 1))
             }
             Hir::FunctionCall(call) => {
                 if let Some(value) = self.recast(&call) {
@@ -1406,6 +1514,18 @@ impl Analysis<'_> {
             }
             _ => false,
         }
+    }
+
+    /// Whether a field access reads the amount of a `CreateCoin` (see `is_coin_amount`).
+    fn is_amount_field(&mut self, access: &FieldAccess) -> bool {
+        let Some(ty) = value_type(self.db, access.value) else {
+            return false;
+        };
+        variant_opcode(self.db, ty) == Some(CREATE_COIN)
+            && self
+                .field_paths(ty)
+                .get(&access.name)
+                .is_some_and(|path| path[..] == SECOND_ARGUMENT)
     }
 
     /// What holds where the condition is true (or false, for `!truth`): the values that are odd,
@@ -1428,23 +1548,10 @@ impl Analysis<'_> {
             Hir::Cast(inner) => self.implied(inner, truth, depth),
             Hir::Const(expr) => self.implied(expr.value, truth, depth),
             Hir::Bool(value) if value != truth => Facts::never(),
-            // A block that only binds values is what its body is, or what it returns
-            Hir::Block(block) => {
-                let (last, bindings) = match (block.body, block.statements.split_last()) {
-                    (Some(body), _) => (Some(body), &block.statements[..]),
-                    (None, Some((Statement::Return(value, _), bindings))) => {
-                        (Some(*value), bindings)
-                    }
-                    (None, _) => (None, &block.statements[..]),
-                };
-                let binds = bindings
-                    .iter()
-                    .all(|statement| matches!(statement, Statement::Let(..)));
-                match last {
-                    Some(last) if binds => self.implied(last, truth, depth),
-                    _ => Facts::default(),
-                }
-            }
+            Hir::Block(block) => match block_value(&block) {
+                Some(value) => self.implied(value, truth, depth),
+                None => Facts::default(),
+            },
             Hir::Reference(symbol) => match self.db.symbol(symbol) {
                 Symbol::Binding(binding) => {
                     let value = binding.value.hir;
