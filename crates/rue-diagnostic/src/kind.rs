@@ -222,6 +222,11 @@ pub enum DiagnosticKind {
     )]
     FunctionTypeCheck,
 
+    #[error(
+        "Cannot use a function here, since checking if `{0}` is `{1}` at runtime would check the function, and how a function is represented differs between debug and release builds"
+    )]
+    GenericFunctionTypeCheck(String, String),
+
     #[error("Cannot check if value is of generic type at runtime")]
     GenericTypeCheck,
 

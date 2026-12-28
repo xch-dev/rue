@@ -1,0 +1,26 @@
+diagnostics:
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `3` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:52:19
+    note: The value is checked here at generic_function_lambdas_errors.rue:52:43
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `3` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:55:19
+    note: The value is checked here at generic_function_lambdas_errors.rue:55:43
+- |-
+  Cannot use a function here, since checking if `Callback` is `3` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:60:19
+    note: The value is checked here at generic_function_lambdas_errors.rue:60:43
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `3` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:63:21
+    note: The value is checked here at generic_function_lambdas_errors.rue:28:5
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `3` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:64:19
+    note: The value is checked here at generic_function_lambdas_errors.rue:13:9
+- |-
+  Cannot use a function here, since checking if `Item` is `(3, Any)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:66:12
+    note: The value is checked here at generic_function_lambdas_errors.rue:33:5
+- |-
+  Cannot use a function here, since checking if `(fn() -> Int, fn() -> Int)` is `(fn() -> Int, 2)` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:67:21
+    note: The value is checked here at generic_function_lambdas_errors.rue:38:5
+- |-
+  Cannot use a function here, since checking if `fn() -> Int` is `1` at runtime would check the function, and how a function is represented differs between debug and release builds at generic_function_lambdas_errors.rue:68:20
+    note: The value is checked here at generic_function_lambdas_errors.rue:43:9
+    note: The value is checked here at generic_function_lambdas_errors.rue:44:9

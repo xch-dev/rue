@@ -283,3 +283,137 @@ fn waiting_element_lambdas_are_solved_for_together() {
         );
     }
 }
+
+/// Calls that are each in a lambda that's passed to the previous one, where both of a call's
+/// generics are made of both of the previous one's. The guard in the innermost lambda is only
+/// known to not check the function that's passed to `outer` from what the generics are.
+fn nested_generic_guards(count: usize) -> String {
+    let mut functions = String::new();
+    let mut body = format!("(value, k{}) is ((3, Any), Any)", count - 1);
+
+    for i in (0..count).rev() {
+        writeln!(
+            functions,
+            "fn call{i}<K, V>(call: (fn(k: K, v: V) -> Bool, (K, V))) -> Bool {{
+    call.first(call.rest.first, call.rest.rest)
+}}"
+        )
+        .unwrap();
+
+        let args = if i == 0 {
+            "((1, 2), 2)".to_string()
+        } else {
+            let outer = i - 1;
+            format!("((k{outer}, v{outer}), (v{outer}, k{outer}))")
+        };
+
+        body = format!("call{i}((fn(k{i}, v{i}) => {body}, {args}))");
+    }
+
+    format!(
+        "
+{functions}
+fn outer<U>(value: U) -> Bool {{
+    {body}
+}}
+
+fn main() -> Bool {{
+    outer(((1, 2), fn() => 1))
+}}
+"
+    )
+}
+
+/// The types of each call used to be substituted on their own, so that they didn't share the types
+/// of the previous call, and doubled in size for each one.
+#[test]
+fn nested_generic_guards_share_types() {
+    let steps = steps(&nested_generic_guards(16));
+    assert!(steps < 20_000, "took {steps} steps");
+}
+
+/// Calls of a function that calls itself with its generics in another order and as parts of larger
+/// types, so each of them can lead to very many instantiations.
+fn recursive_generic_guards(calls: usize) -> String {
+    let calls: Vec<_> = (0..calls)
+        .map(|i| format!("build(n, (1, {i}), (fn() => n, 1), (3, {i}))"))
+        .collect();
+
+    format!(
+        "
+fn build<A, B, C>(n: Int, a: A, b: B, c: C) -> Bool {{
+    if n > 0 {{
+        build(n - 1, (a, b), c, a) || build(n - 2, b, c, a)
+    }} else {{
+        ((a, b), c) is ((nil, nil), 0)
+    }}
+}}
+
+fn main(n: Int) -> Bool {{
+    {}
+}}
+",
+        calls.join(" || ")
+    )
+}
+
+/// The limits used to be for each call on its own, so 100 of these calls took 1.4 GB.
+#[test]
+fn recursive_generic_guards_are_limited_for_the_whole_program() {
+    let steps = steps(&recursive_generic_guards(100));
+    assert!(steps < 800_000, "took {steps} steps");
+}
+
+/// Functions that each call the next one from many places with the same generics.
+fn repeated_generic_calls(functions: usize, calls: usize) -> String {
+    let mut source = "fn call0<T>(value: T) -> Bool { value is (3, Any) }\n".to_string();
+
+    for i in 1..functions {
+        let calls = vec![format!("call{}(value)", i - 1); calls].join(" || ");
+        writeln!(source, "fn call{i}<T>(value: T) -> Bool {{ {calls} }}").unwrap();
+    }
+
+    let last = functions - 1;
+    let calls: Vec<_> = (0..calls)
+        .map(|i| format!("call{last}(({i}, fn() => {i}))"))
+        .collect();
+
+    writeln!(source, "fn main() -> Bool {{ {} }}", calls.join(" || ")).unwrap();
+    source
+}
+
+/// Each function used to be followed again for each call of it, so this took time that grew with
+/// the square of the calls in each function.
+#[test]
+fn repeated_generic_calls_are_followed_once() {
+    let steps = steps(&repeated_generic_calls(10, 60));
+    assert!(steps < 150_000, "took {steps} steps");
+}
+
+/// Each guard in a condition is on what the ones before it leave. That used to be recorded again for
+/// each of them, so it doubled for each guard, and 24 of them took gigabytes.
+#[test]
+fn conditions_with_generic_guards_are_linear() {
+    let join = |count: usize, operator: &str, guard: &dyn Fn(usize) -> String| {
+        (0..count).map(guard).collect::<Vec<_>>().join(operator)
+    };
+    let or = join(12, " || ", &|i| format!("value is {i}"));
+    let and = join(12, " && ", &|i| format!("!(value is {i})"));
+    let either = |i| format!("value is {i} || value is ({i}, 2)");
+    let chain = join(6, " else ", &|i| format!("if {} {{ {i} }}", either(i)));
+    let early = join(6, "\n", &|i| format!("if {} {{ return {i}; }}", either(i)));
+
+    let steps = steps(&format!(
+        "
+fn any<T>(value: T) -> Bool {{ {or} }}
+fn none<T>(value: T) -> Bool {{ {and} }}
+fn chain<T>(value: T) -> Int {{ {chain} else {{ 6 }} }}
+fn early<T>(value: T) -> Int {{ {early} 6 }}
+
+fn main(value: Bytes32) -> Bool {{
+    any(value) || none(value) || chain(value) == early(value)
+}}
+"
+    ));
+    assert!(steps < 9_000, "took {steps} steps");
+}

@@ -1,0 +1,78 @@
+// A lambda's parameter is a function where the call that it's passed to makes it one, whatever the
+// other calls of the same function do
+
+fn check_own<T>(check: (fn(value: T) -> Bool, T)) -> Bool {
+    check.first(check.rest)
+}
+
+// `A` is only a function once the call has gone around each of the others
+fn rotate<A, B, C, D, E>(count: Int, a: A, b: B, c: C, d: D, e: E) -> Bool {
+    if count > 0 {
+        rotate(count - 1, b, c, d, e, a)
+    } else {
+        a is 3
+    }
+}
+
+struct Item {
+    value: Int,
+}
+
+mod functions {
+    export struct Item {
+        value: fn() -> Int,
+    }
+}
+
+fn is_three<T>(value: T) -> Bool {
+    value is 3
+}
+
+// The types that a generic is instantiated as aren't confused if they have the same name
+fn starts_with_three<T>(value: T) -> Bool {
+    value is (3, Any)
+}
+
+// The type that's checked for can have the generic in it too
+fn second_is_two<T>(value: (T, T)) -> Bool {
+    value is (T, 2)
+}
+
+fn matches_literals<T>(value: T) -> Int {
+    match value {
+        1 => 10,
+        2 => 20,
+        _ => 30,
+    }
+}
+
+type Callback = fn() -> Int;
+
+fn main(number: Int) -> Bool {
+    let in_pair = check_own((fn(value) => value is 3, fn() => number));
+    let other_call = check_own((fn(value) => value is 3, number));
+    let both_nested = check_own((
+        fn(_f) => check_own((fn(value) => value is 3, fn() => number)),
+        fn() => number,
+    ));
+    let callback: Callback = fn() => number;
+    let both_aliased = check_own((
+        fn(_f) => check_own((fn(value) => value is 3, callback)),
+        callback,
+    ));
+    let passed_on = check_own((fn(value) => is_three(value), fn() => number));
+    let rotated = rotate(4, 1, 2, 3, 4, fn() => number);
+    let both = starts_with_three(Item { value: number })
+        && starts_with_three(functions::Item { value: fn() => 1 });
+    let in_target = second_is_two((fn() => 1, fn() => number));
+    let in_match = matches_literals(fn() => number) == 30;
+    in_target
+        && in_match
+        && in_pair
+        && other_call
+        && both_nested
+        && both_aliased
+        && passed_on
+        && rotated
+        && both
+}
