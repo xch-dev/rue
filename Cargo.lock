@@ -1952,8 +1952,11 @@ dependencies = [
  "clvmr",
  "env_logger",
  "expect-test",
+ "hex",
  "id-arena",
  "indexmap",
+ "num-bigint",
+ "num-traits",
  "rowan",
  "rue-ast",
  "rue-clvm",
@@ -1967,6 +1970,7 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "serde_json",
+ "sha2 0.11.2",
  "tempfile",
 ]
 
