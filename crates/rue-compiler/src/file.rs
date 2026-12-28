@@ -200,7 +200,18 @@ impl FileTree {
         path: &Path,
         cache: &mut HashMap<SourceKind, String>,
     ) -> Result<Self, Error> {
-        Ok(Self::try_from_path(ctx, path, cache)?
+        Self::load_path_with_directories(ctx, path, cache, |_| {})
+    }
+
+    /// Like [`Self::load_path`], calling `visit` for each directory before reading it, including
+    /// empty ones. The path is the one traversed, before resolving symlinks.
+    pub fn load_path_with_directories(
+        ctx: &mut Compiler,
+        path: &Path,
+        cache: &mut HashMap<SourceKind, String>,
+        mut visit: impl FnMut(&Path),
+    ) -> Result<Self, Error> {
+        Ok(Self::try_from_path(ctx, path, cache, &mut visit)?
             .ok_or(io::Error::other("Invalid file extension"))?)
     }
 
@@ -208,6 +219,7 @@ impl FileTree {
         ctx: &mut Compiler,
         path: &Path,
         cache: &mut HashMap<SourceKind, String>,
+        visit: &mut impl FnMut(&Path),
     ) -> Result<Option<Self>, Error> {
         let file_name = path
             .file_name()
@@ -250,6 +262,8 @@ impl FileTree {
 
             let mut children = Vec::new();
 
+            visit(path);
+
             // The order that a directory's entries are listed in depends on the file system, so
             // they're sorted to compile them (and report their diagnostics) in the same order
             let mut paths = fs::read_dir(path)?
@@ -259,7 +273,7 @@ impl FileTree {
             paths.sort();
 
             for path in paths {
-                let tree = Self::try_from_path(ctx, &path, cache)?;
+                let tree = Self::try_from_path(ctx, &path, cache, visit)?;
                 children.extend(tree);
             }
 
