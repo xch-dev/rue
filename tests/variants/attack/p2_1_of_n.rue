@@ -1,0 +1,19 @@
+// Examples for attacking `p2_1_of_n`: the tree of its tests, with the puzzle `1` on the left and
+// a quoted list of conditions on the right.
+inline const RIGHT_PUZZLE: (1, List<ReserveFee>) = (1, [ReserveFee { amount: 5 }]);
+
+fn left_leaf() -> Bytes32 {
+    tree_hash_atom(tree_hash(1))
+}
+
+fn right_leaf() -> Bytes32 {
+    tree_hash_atom(tree_hash(RIGHT_PUZZLE))
+}
+
+fn root() -> Bytes32 {
+    tree_hash_pair(left_leaf(), right_leaf())
+}
+
+export fn runs_the_right_puzzle() -> Any {
+    [root(), (1, [left_leaf()]), RIGHT_PUZZLE, nil]
+}

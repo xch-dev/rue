@@ -1,0 +1,8 @@
+// The signature covers the amount, so nothing of the spend is left to the solution.
+fn main(
+    #[curried] public_key: PublicKey,
+    #[curried] owner: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    [AggSigMe { public_key, message: tree_hash(amount) }, CreateCoin { puzzle_hash: owner, amount }]
+}

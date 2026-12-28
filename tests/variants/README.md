@@ -21,6 +21,10 @@ variants:
     check: attack                   # the phase-1 check that must refuse this variant
     proof: rejects_a_ring_announcement  # optional, see below
     diagnostic: "is output as conditions as it is"  # optional, see below
+    attack:                         # optional, for `check: attack`, see below
+      property: malleable
+      file: attack/p2_1_of_n.rue
+      curried: 1
 ```
 
 - **`kind: harmless`** — the edit changes nothing observable. The runner asserts the variant
@@ -44,7 +48,17 @@ variants:
   phase's check. `diagnostic` optionally names text that a diagnostic of the variant contains and
   no diagnostic of the base puzzle contains: the runner asserts exactly that, which demonstrates
   the named check flags the variant and not the base. A `harmless` or `marker` variant has neither
-  a `check`, a `proof` nor a `diagnostic`.
+  a `check`, a `proof`, a `diagnostic` nor an `attack`.
+
+  `attack` says how `rue attack` refuses a variant whose check is `attack`: the `property` that
+  the variant breaks (`malleable`, `overspend`, `unsigned`, or one from the file), the `file` of
+  properties and examples that's given to it, from `attack/` here, and how many of the first
+  parameters are `curried` where the puzzle doesn't mark them. The test
+  `crates/rue-cli/tests/attack.rs` runs it on the variant, which must break the property, and
+  on the base puzzle and its harmless variants, which must not. This runner only checks that
+  the entry makes sense. Four of the `check: attack` variants (of `cat` and `partial_offer`)
+  don't say how yet: a spend that those puzzles accept has to name the puzzle's own hash, which a
+  file of examples can't compute.
 
 ## Adding a variant
 
@@ -59,10 +73,10 @@ file/entry matching is skipped, since the filter also selects the snapshot jobs)
 
 ## Using the corpus
 
-- **Checks from later phases**: when a check (phase 1's `rue attack`, taint analysis, security lints)
-  lands, it runs against every `kind: broken` variant and must refuse each one, naming the entry's
-  `reason`; every `kind: harmless` variant must be accepted. The runner already pins the runtime
-  half of that contract via `proof`.
+- **Checks from later phases**: when a check (taint analysis, security lints) lands, it runs
+  against every `kind: broken` variant and must refuse each one, naming the entry's `reason`;
+  every `kind: harmless` variant must be accepted. The runner already pins the runtime half of
+  that contract via `proof`, and `rue attack` is run as the `attack` entries say.
 - **Scoring agents and the skill**: the same files grade tasks automatically — "write this
   puzzle from its description" (compare the program to the base snapshot), "find the bug" (the
   agent's answer must name the planted `reason` of a broken variant), "lower the cost" (the

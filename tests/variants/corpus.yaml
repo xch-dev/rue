@@ -7,6 +7,11 @@
 # its diagnostics up to source locations. `kind: marker` variants (an annotation such as
 # `#[curried]`) must compile and produce the base puzzle's exact program; their diagnostics may
 # differ — that is the marker's purpose.
+# A `check: attack` variant can say how `rue attack` refuses it, under `attack`: the `property`
+# that the variant breaks and its base and the base's harmless variants don't, the `file` of
+# properties and examples that's given to it (relative to this directory), and how many of the
+# first parameters are `curried` where the puzzle doesn't mark them. The test
+# `crates/rue-cli/tests/attack.rs` runs it.
 variants:
 
   - name: cat.harmless-rename
@@ -81,11 +86,15 @@ variants:
     kind: broken
     reason: "the last payout's amount condition is swapped: the last payout gets this_amount and the others the remainder"
     check: attack
+    attack:
+      property: overspend
   - name: royalty_split.dropped-share-check
     base: examples/puzzles/royalty_split
     kind: broken
     reason: "the share-sum check is inverted, so payouts whose shares don't add up are accepted"
     check: attack
+    attack:
+      property: malleable
   - name: singleton.curried-marker
     base: examples/puzzles/singleton
     kind: marker
@@ -105,6 +114,9 @@ variants:
     kind: broken
     reason: "the assert that an odd output recreates or melts the singleton is dropped, so a plain spend is allowed"
     check: attack
+    attack:
+      property: recreated_or_melted
+      file: attack/singleton.rue
     proof: rejects_no_odd_output
   - name: singleton.swapped-validity
     base: examples/puzzles/singleton
@@ -144,12 +156,20 @@ variants:
     kind: broken
     reason: "the merkle proof check is dropped, so any puzzle can be executed, even one that isn't in the tree"
     check: attack
+    attack:
+      property: malleable
+      file: attack/p2_1_of_n.rue
+      curried: 1
     proof: rejects_the_wrong_path
   - name: p2_1_of_n.swapped-merkle-check
     base: tests/chia_puzzles/p2_1_of_n
     kind: broken
     reason: "the merkle proof check is inverted (== becomes !=), so only puzzles that aren't in the tree can be executed"
     check: attack
+    attack:
+      property: malleable
+      file: attack/p2_1_of_n.rue
+      curried: 1
     proof: rejects_the_wrong_path
   - name: p2_parent.harmless-rename
     base: tests/chia_puzzles/p2_parent
@@ -160,12 +180,20 @@ variants:
     kind: broken
     reason: "the AssertMyParentId condition is dropped, so the spend isn't bound to the claimed parent (invalid amounts no longer fail the coin id)"
     check: attack
+    attack:
+      property: malleable
+      file: attack/p2_parent.rue
+      curried: 1
     proof: rejects_a_negative_amount
   - name: p2_parent.skipped-morpher
     base: tests/chia_puzzles/p2_parent
     kind: broken
     reason: "the parent's inner puzzle hash isn't morphed, so a parent without the outer puzzle is accepted"
     check: attack
+    attack:
+      property: parent_is_morphed
+      file: attack/p2_parent.rue
+      curried: 1
   - name: p2_singleton_aggregator.dropped-amount-assert
     base: tests/chia_puzzles/p2_singleton_aggregator
     kind: broken

@@ -1748,6 +1748,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rue-attack"
+version = "0.13.1"
+dependencies = [
+ "clvm-utils",
+ "clvmr",
+ "rue-hir",
+ "rue-lir",
+ "rue-types",
+ "sha2 0.11.2",
+]
+
+[[package]]
 name = "rue-cli"
 version = "0.13.1"
 dependencies = [
@@ -1761,6 +1773,7 @@ dependencies = [
  "glob",
  "hex",
  "rowan",
+ "rue-attack",
  "rue-clvm",
  "rue-compiler",
  "rue-diagnostic",
@@ -1770,6 +1783,8 @@ dependencies = [
  "rue-lsp",
  "rue-options",
  "rue-types",
+ "serde",
+ "serde-saphyr",
  "serde_json",
  "sha2 0.11.2",
  "tempfile",

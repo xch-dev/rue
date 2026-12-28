@@ -27,6 +27,7 @@ use rue_diagnostic::{
 use rue_lir::{ClvmTarget, DebugDialect};
 use rue_options::{CompilerOptions, Manifest, Project, find_project};
 
+mod attack;
 mod compact;
 mod fmt;
 mod query;
@@ -49,6 +50,10 @@ pub enum Command {
     Test(TestArgs),
     /// Run a compiled program with a solution, and print its output
     Debug(DebugArgs),
+    /// Search for solutions that make a puzzle break a property: one of the built-in ones
+    /// (`malleable`, `overspend`, `unsigned`), or one from a property file. Prints each breaking
+    /// solution, the conditions that it produced, and a `rue debug` command that replays it
+    Attack(attack::AttackArgs),
     /// Format source files, or check that they're formatted
     Fmt(FmtArgs),
     /// List every lint and lint group, along with each lint's default level
@@ -570,6 +575,7 @@ impl Command {
             Command::Build(args) => args.format.format,
             Command::Check(args) => args.format.format,
             Command::Test(args) => args.format.format,
+            Command::Attack(args) => args.format.format,
             Command::Info(args) => args.format.format,
             Command::Type(args) => args.format.format,
             Command::Eval(args) => args.format.format,
@@ -589,6 +595,7 @@ fn run(args: Command) -> Result<()> {
             println!("{}", debug(&args)?);
             Ok(())
         }
+        Command::Attack(ref args) => attack::attack(args),
         Command::Fmt(args) => format(&args),
         Command::Lints => {
             lints();

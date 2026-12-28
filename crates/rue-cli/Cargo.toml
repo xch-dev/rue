@@ -28,6 +28,7 @@ rue-lir = { workspace = true }
 rue-lsp = { workspace = true }
 rue-hir = { workspace = true }
 rue-types = { workspace = true }
+rue-attack = { workspace = true }
 rowan = { workspace = true }
 clvmr = { workspace = true, features = ["pre-eval"] }
 chialisp = { workspace = true }
@@ -44,5 +45,7 @@ walkdir = { workspace = true }
 
 [dev-dependencies]
 expect-test = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde-saphyr = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }

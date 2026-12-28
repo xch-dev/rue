@@ -141,6 +141,25 @@ struct VariantEntry {
     /// contains: demonstrates that the named check flags the variant and not the base.
     #[serde(default)]
     diagnostic: Option<String>,
+    /// How `rue attack` refuses a variant whose check is `attack`.
+    #[serde(default)]
+    attack: Option<AttackEntry>,
+}
+
+/// How `rue attack` refuses a variant: what `crates/rue-cli/tests/attack.rs` runs. Here it's only
+/// checked to be well formed, since this runner doesn't search.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttackEntry {
+    /// The property that the variant breaks, and the base puzzle and its harmless variants
+    /// don't: a built-in one, or one from `file`.
+    property: String,
+    /// A file of properties and examples, relative to the variants directory.
+    #[serde(default)]
+    file: Option<String>,
+    /// How many of the first parameters are curried, where the puzzle doesn't mark them.
+    #[serde(default)]
+    curried: Option<usize>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -510,8 +529,12 @@ fn check_variant(
 
     match entry.kind.as_str() {
         "harmless" => {
-            if entry.check.is_some() || entry.proof.is_some() || entry.diagnostic.is_some() {
-                fail("a harmless variant has no check, proof or diagnostic".to_string());
+            if entry.check.is_some()
+                || entry.proof.is_some()
+                || entry.diagnostic.is_some()
+                || entry.attack.is_some()
+            {
+                fail("a harmless variant has no check, proof, diagnostic or attack".to_string());
             }
 
             let variant = read_snapshot(&variant_yaml)?;
@@ -540,8 +563,12 @@ fn check_variant(
             // An annotation variant, such as one marking parameters `#[curried]`: the marker
             // never changes the compiled program, but it can change diagnostics — that is its
             // purpose — so only the program is compared.
-            if entry.check.is_some() || entry.proof.is_some() || entry.diagnostic.is_some() {
-                fail("a marker variant has no check, proof or diagnostic".to_string());
+            if entry.check.is_some()
+                || entry.proof.is_some()
+                || entry.diagnostic.is_some()
+                || entry.attack.is_some()
+            {
+                fail("a marker variant has no check, proof, diagnostic or attack".to_string());
             }
 
             let variant = read_snapshot(&variant_yaml)?;
@@ -567,6 +594,28 @@ fn check_variant(
                 fail("a broken variant still compiles, but has no program".to_string());
             } else if variant.main.program == base.main.program {
                 fail("a broken variant's program is the same as the base puzzle's".to_string());
+            }
+
+            // How `rue attack` refuses the variant is run by the CLI's tests, which search. Here
+            // it only has to make sense: it's for the `attack` check, it names a property, and
+            // its file exists.
+            if let Some(attack) = &entry.attack {
+                if entry.check.as_deref() != Some("attack") {
+                    fail(
+                        "only a variant whose check is `attack` says how it's attacked".to_string(),
+                    );
+                }
+                if attack.property.is_empty() {
+                    fail("the property that the attack breaks is empty".to_string());
+                }
+                if attack.curried == Some(0) {
+                    fail("`curried: 0` says nothing: leave it out".to_string());
+                }
+                if let Some(file) = &attack.file
+                    && !dir.join(file).try_exists()?
+                {
+                    fail(format!("the attack's file `{file}` doesn't exist"));
+                }
             }
 
             // The named check must flag the variant and not the base: some diagnostic of the
