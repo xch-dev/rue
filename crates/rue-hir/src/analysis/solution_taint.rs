@@ -7403,11 +7403,14 @@ impl Walker<'_> {
             .filter(|name| initializer.fields.iter().all(|field| field.name != *name))
             .collect();
         names.sort();
+        let base_paths = value_type(self.db, base)
+            .map(|ty| field_paths(self.db, ty))
+            .unwrap_or_default();
         names
             .into_iter()
             .map(|name| {
-                // Where the fields that are taken over are isn't followed here
-                let positions = (&self.positions_of, None);
+                let steps = base_paths.get(&name).map(|path| &path[..]);
+                let positions = (&self.positions_of, steps);
                 let field_value = read_field(&base_value, &name, is_struct, true, positions);
                 (name, field_value)
             })

@@ -461,7 +461,7 @@ pub(super) fn singleton_parities(
         // rule, on a path that requires nothing
         let unseen = Path {
             sites: vec![index],
-            coin_parity: true,
+            coin_parity: analysis.coin_parity,
             ..Path::default()
         };
         if building.is_empty() {
