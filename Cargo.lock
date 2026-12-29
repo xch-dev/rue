@@ -1841,6 +1841,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rue-equiv"
+version = "0.13.1"
+dependencies = [
+ "clvm-utils",
+ "clvmr",
+ "rue-attack",
+ "rue-hir",
+ "rue-lir",
+ "rue-types",
+]
+
+[[package]]
 name = "rue-formatter"
 version = "0.13.1"
 dependencies = [
@@ -1977,9 +1989,11 @@ dependencies = [
  "indexmap",
  "rowan",
  "rue-ast",
+ "rue-attack",
  "rue-clvm",
  "rue-compiler",
  "rue-diagnostic",
+ "rue-equiv",
  "rue-formatter",
  "rue-hir",
  "rue-lir",

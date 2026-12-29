@@ -176,7 +176,7 @@ impl Target {
     }
 
     /// The solution with a value for each parameter that isn't curried.
-    fn solution(&self, mut values: Vec<Value>) -> Value {
+    pub fn solution(&self, mut values: Vec<Value>) -> Value {
         let end = if self.spread {
             values.pop().unwrap_or_else(Value::nil)
         } else {

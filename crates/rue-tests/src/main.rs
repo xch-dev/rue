@@ -17,11 +17,14 @@ use clvm_utils::tree_hash;
 use clvmr::error::EvalErr;
 use clvmr::{Allocator, ChiaDialect, NodePtr, run_program, serde::node_to_bytes};
 use indexmap::IndexMap;
+use rue_attack::Target;
 use rue_clvm::{assemble_for, disassemble_program_for, disassemble_value};
 use rue_compiler::normalize_path;
 use rue_compiler::{CompiledTest, Compiler, Error, FileTree};
 use rue_diagnostic::{Diagnostic, DiagnosticSeverity, SourceKind};
+use rue_equiv::{CompareConfig, Entrypoint, compare};
 use rue_formatter::{FormatError, FormatOptions, format_source};
+use rue_hir::{Hir, Symbol, SymbolId};
 use rue_lir::{COST_PER_BYTE, ClvmTarget, DebugDialect};
 use rue_options::CompilerOptions;
 use serde::{Deserialize, Serialize};
@@ -891,6 +894,15 @@ fn collect_test_files(
             continue;
         }
 
+        // The equiv allow-list isn't a snapshot test
+        if path
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|dir| dir == "equiv")
+        {
+            continue;
+        }
+
         let mut is_dir = false;
 
         if !entry
@@ -917,6 +929,10 @@ fn collect_test_files(
 
     for (name, path) in directories {
         if directories_to_exclude.contains(&name) {
+            continue;
+        }
+        // The equiv directory holds the allow-list, not test files
+        if name == "equiv" {
             continue;
         }
         collect_test_files(&path, filter_arg, jobs)?;
@@ -1125,6 +1141,24 @@ fn handle_test_file(
 
     handle_test_case(&mut allocator, target, &mut file.main, main, debug_main)?;
 
+    // Phase 2.1: compare debug and release builds on generated solutions
+    if codegen && !update {
+        check_equiv(
+            name,
+            &mut ctx,
+            &mut debug_ctx,
+            &unit,
+            &debug_unit,
+            kind.as_ref(),
+            &base_path,
+            &mut allocator,
+            main,
+            debug_main,
+            failed,
+            log,
+        )?;
+    }
+
     file.puzzle_hashes = BTreeMap::new();
 
     if is_dir && codegen {
@@ -1220,6 +1254,214 @@ fn main_programs(
     let [main, debug_main] = if too_deep { [None, None] } else { programs };
 
     Ok((main, debug_main))
+}
+
+/// Phase 2.1: compares the debug and release builds of `main` and each export with parameters
+/// on generated solutions. A difference that isn't documented fails the test.
+#[allow(clippy::too_many_arguments)]
+fn check_equiv(
+    test_name: &str,
+    ctx: &mut Compiler,
+    debug_ctx: &mut Compiler,
+    unit: &FileTree,
+    debug_unit: &FileTree,
+    kind: Option<&SourceKind>,
+    base_path: &Path,
+    allocator: &mut Allocator,
+    main: Option<NodePtr>,
+    debug_main: Option<NodePtr>,
+    failed: &mut bool,
+    log: &mut String,
+) -> Result<()> {
+    let Some(kind) = kind else {
+        return Ok(());
+    };
+
+    // Load the allow-list of known differences
+    let allowed = load_equiv_allow_list(base_path);
+
+    let flags = ctx.target().flags();
+    let mut entrypoints = Vec::new();
+
+    // Find the main symbol
+    let Some(tree) = unit.find(kind) else {
+        return Ok(());
+    };
+    let scope = ctx.module(tree.module).scope;
+
+    // Main entrypoint (already compiled by the caller)
+    if let (Some(release_ptr), Some(debug_ptr)) = (main, debug_main)
+        && let Some(main_symbol) = ctx.scope(scope).symbol("main")
+        && let Some(function) = entrypoint_function(ctx, main_symbol)
+    {
+        let release_bytes = node_to_bytes(allocator, release_ptr)?;
+        let debug_bytes = node_to_bytes(allocator, debug_ptr)?;
+
+        if let Some(target) = Target::new(ctx, function, debug_bytes.clone(), flags) {
+            let curried = target.curried();
+            if target.parameters.len() > curried {
+                entrypoints.push(Entrypoint {
+                    name: "main".to_string(),
+                    reference_program: debug_bytes,
+                    other_program: release_bytes,
+                    target,
+                });
+            }
+        }
+    }
+
+    // Export entrypoints with parameters. Exports aren't compiled by the snapshot runner, so
+    // compile them here. A `LoweringTooDeep` error skips the export, as it does for `main`.
+    let release_exports = match unit.exports(ctx, allocator, Some(kind), None, base_path) {
+        Ok(exports) => exports,
+        Err(Error::LoweringTooDeep { .. }) => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    let debug_exports = match debug_unit.exports(debug_ctx, allocator, Some(kind), None, base_path)
+    {
+        Ok(exports) => exports,
+        Err(Error::LoweringTooDeep { .. }) => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+
+    for release_export in &release_exports {
+        let Some(debug_export) = debug_exports.iter().find(|e| e.name == release_export.name)
+        else {
+            continue;
+        };
+
+        let Some(function) = entrypoint_function(ctx, release_export.symbol) else {
+            continue;
+        };
+
+        let release_bytes = node_to_bytes(allocator, release_export.ptr)?;
+        let debug_bytes = node_to_bytes(allocator, debug_export.ptr)?;
+
+        if let Some(target) = Target::new(ctx, function, debug_bytes.clone(), flags) {
+            let curried = target.curried();
+            if target.parameters.len() > curried {
+                entrypoints.push(Entrypoint {
+                    name: format!("export:{}", release_export.name),
+                    reference_program: debug_bytes,
+                    other_program: release_bytes,
+                    target,
+                });
+            }
+        }
+    }
+
+    if entrypoints.is_empty() {
+        return Ok(());
+    }
+
+    let config = CompareConfig {
+        seed: 0,
+        typed_runs: 64,
+        malformed_runs: 64,
+        max_cost: 11_000_000_000,
+        max_total_cost: 100_000_000_000,
+    };
+
+    let report = compare(&config, &entrypoints)?;
+
+    // Report differences
+    for ep_report in &report.entrypoints {
+        if ep_report.has_unexplained_difference() {
+            let entrypoint_key = format!("{}:{}", test_name, ep_report.name);
+            if allowed.contains(&entrypoint_key) {
+                writeln!(
+                    log,
+                    "  equiv: {} has {} known difference(s) (allowed)",
+                    ep_report.name,
+                    ep_report.typed.different + ep_report.malformed.different
+                )?;
+            } else {
+                *failed = true;
+                writeln!(
+                    log,
+                    "  equiv: {} has {} unexplained difference(s)",
+                    ep_report.name,
+                    ep_report.typed.different + ep_report.malformed.different
+                )?;
+                for diff in &ep_report.differences {
+                    writeln!(log, "    solution: {:?}", diff.solution)?;
+                    writeln!(log, "    debug:  {:?}", diff.reference)?;
+                    writeln!(log, "    release: {:?}", diff.other)?;
+                }
+            }
+        }
+
+        // Report entrypoints that never accepted a typed solution
+        if ep_report.typed.accepted == 0 && ep_report.typed.total() > 0 {
+            writeln!(
+                log,
+                "  equiv: {} accepted no typed solution ({} typed, {} malformed runs)",
+                ep_report.name,
+                ep_report.typed.total(),
+                ep_report.malformed.total()
+            )?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Loads the allow-list of known debug/release differences from `tests/equiv/allow.yaml`.
+/// Returns a set of `"<test>:<entrypoint>"` keys.
+fn load_equiv_allow_list(base_path: &Path) -> HashSet<String> {
+    #[derive(Deserialize)]
+    struct AllowFile {
+        #[serde(default)]
+        allow: Vec<AllowEntry>,
+    }
+
+    #[derive(Deserialize)]
+    struct AllowEntry {
+        name: String,
+        #[allow(dead_code)]
+        reason: String,
+    }
+
+    // Walk up from base_path to find the repo root (the directory containing tests/equiv/)
+    let mut dir = base_path;
+    loop {
+        let path = dir.join("tests/equiv/allow.yaml");
+        if let Ok(text) = fs::read_to_string(&path) {
+            let Ok(parsed) = serde_saphyr::from_str::<AllowFile>(&text) else {
+                return HashSet::new();
+            };
+            return parsed.allow.into_iter().map(|e| e.name).collect();
+        }
+        let Some(parent) = dir.parent() else {
+            return HashSet::new();
+        };
+        if parent == dir {
+            return HashSet::new();
+        }
+        dir = parent;
+    }
+}
+
+/// Finds the function that an entrypoint symbol refers to, looking through constants.
+fn entrypoint_function(ctx: &Compiler, symbol: SymbolId) -> Option<SymbolId> {
+    let mut seen = HashSet::from([symbol]);
+    let mut current = symbol;
+    loop {
+        match ctx.symbol(current) {
+            Symbol::Function(_) => return Some(current),
+            Symbol::Constant(constant) => {
+                let value = ctx.without_casts(constant.value.hir);
+                let (Hir::Reference(next) | Hir::Lambda(next)) = ctx.hir(value) else {
+                    return None;
+                };
+                if !seen.insert(*next) {
+                    return None;
+                }
+                current = *next;
+            }
+            _ => return None,
+        }
+    }
 }
 
 /// The release and debug compilers for a snapshot, with the target it sets by hand.

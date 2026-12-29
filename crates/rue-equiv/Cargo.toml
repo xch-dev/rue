@@ -1,0 +1,24 @@
+[package]
+name = "rue-equiv"
+version = "0.13.1"
+edition = "2024"
+rust-version = { workspace = true }
+license = "Apache-2.0"
+description = "Checks that two builds of a Rue program behave the same on generated solutions."
+authors = ["Brandon Haggstrom <me@rigidnetwork.com>"]
+homepage = "https://github.com/xch-dev/rue"
+repository = "https://github.com/xch-dev/rue"
+readme = { workspace = true }
+keywords = { workspace = true }
+categories = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+rue-attack = { workspace = true }
+rue-hir = { workspace = true }
+rue-types = { workspace = true }
+rue-lir = { workspace = true }
+clvmr = { workspace = true }
+clvm-utils = { workspace = true }
