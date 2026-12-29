@@ -151,6 +151,40 @@ fn a_puzzle_that_signs_what_it_outputs_is_not_broken() {
 }
 
 #[test]
+fn a_key_of_the_solution_is_the_attackers_unless_an_example_has_another() {
+    // Every solution that the search makes up signs with a key of the attacker's own, so no
+    // spend needs a signature that the attacker can't make, and nothing is reported
+    let dir = puzzles();
+    let (code, record) = attack(&dir, &["solution_key.rue", "--runs", "2000"]);
+    assert_eq!(
+        statuses(&record),
+        [
+            "malleable=not_broken",
+            "overspend=not_broken",
+            "unsigned=not_applicable"
+        ],
+        "{record}"
+    );
+    assert!(record["accepted"].as_u64().unwrap() > 0);
+    assert_eq!(code, Some(0));
+
+    // The key of an example is the owner's (here the key of the secret key 1): its spend
+    // needs a signature, and the same coin is spent without one
+    let example = format!(
+        "(0x{} 0x97f1d3a73197d7942695638c4fa9ac0fc3688c4f9774b905a14e3a3f171bac586c55e83ff97a1aeffb3af00adb22c6bb)",
+        "33".repeat(32)
+    );
+    let (code, record) = attack(
+        &dir,
+        &["solution_key.rue", "--runs", "2000", "--solution", &example],
+    );
+    assert_eq!(status(&record, "unsigned"), "broken", "{record}");
+    assert_eq!(status(&record, "malleable"), "not_broken", "{record}");
+    assert!(record["examples_refused"].as_array().unwrap().is_empty());
+    assert_eq!(code, Some(1));
+}
+
+#[test]
 fn nothing_accepted_is_a_budget_that_ran_out() {
     let dir = puzzles();
     let (code, record) = attack(&dir, &["locked.rue", "--runs", "500"]);
@@ -701,8 +735,10 @@ fn a_deep_output_is_refused_without_a_crash() {
 
 #[test]
 fn a_long_example_is_no_crash() {
-    // An example of 50,000 items, each of which the search changes and takes out again
-    let solution = format!("(({}))", vec!["0"; 50_000].join(" "));
+    // An example of 50,000 items, each of which the search changes and takes out again. On
+    // Windows a command line is 32,767 characters at most, so the example is shorter there
+    let items = if cfg!(windows) { 14_000 } else { 50_000 };
+    let solution = format!("(({}))", vec!["0"; items].join(" "));
     let (code, record) = attack_export(
         "limits.rue",
         "ignores_a_list",

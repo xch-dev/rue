@@ -49,12 +49,19 @@
 //! asserts. So two solutions that are accepted at different times, one before a deadline and
 //! one after it, are two solutions for the same coin, and `malleable` reports them. What two
 //! spends say about the time isn't compared either: one that asserts a birth and one that has
-//! to come before that birth are taken to be of the same coin.
+//! to come before that birth are taken to be of the same coin. And locks that leave no time
+//! can go unnoticed where one of them, or the birth, is in the upper half of its clock (from
+//! 2^31 blocks or 2^63 seconds), where a birth and a relative lock add up to more than the
+//! clock has.
 //!
 //! The signatures aren't verified, only compared, and a key is the attacker's only if it's one
 //! that the search made up. A key that the puzzle computes from the solution (the sum of two
 //! keys, a synthetic key) is taken to be someone else's, even where whoever provides the
 //! solution could sign for it: `unsigned` can report such a puzzle, and `overspend` can miss it.
+//! A key that the puzzle takes from the solution as it is, is one of the attacker's own in
+//! every solution that the search makes up. A puzzle that signs with such a key and with no
+//! other needs no signature that the attacker can't make, so `unsigned` isn't applicable to
+//! it, unless an example signs with another key: a key of an example is the owner's.
 //!
 //! A coin id that's asserted and can't be recomputed is taken to be the coin's. It's
 //! recomputed from the parent and the amount if both are asserted, by the same spend or by the
