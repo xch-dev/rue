@@ -40,7 +40,9 @@ source directory; a single `.rue` file can be built directly.
    different conditions), `overspend` (a spend that needs no signature creates more than it
    asserts the coin holds) and `unsigned` (a spend is accepted without the signature that
    another spend of the same coin needs). Two spends are of the same coin unless they assert
-   another id, parent, amount or birth. A second file adds your own: each exported function
+   another id, parent, amount or birth, and what a spend asserts about its own coin isn't a
+   difference between two spends of it (a birth also says that the coin has an age, which
+   is). A second file adds your own: each exported function
    with one to three parameters is a property, called with the conditions, the solution and the
    curried values of every accepted spend (`export fn name(conditions: List<Condition>,
    solution: .., curried: ..) -> Bool`), and every other export is an example spend (the

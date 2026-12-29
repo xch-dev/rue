@@ -1,7 +1,12 @@
 //! CLVM values as plain trees, which are easier to generate, change and compare than nodes in an
 //! allocator.
 
-use std::rc::Rc;
+use std::{
+    cmp::Ordering,
+    hash::{Hash, Hasher},
+    mem,
+    rc::Rc,
+};
 
 use clvmr::{Allocator, NodePtr, SExp, error::EvalErr};
 
@@ -20,6 +25,15 @@ struct Budget {
     bytes: usize,
 }
 
+/// How much of a value was read, whether all of it or as far as its limits go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Read {
+    /// Its atoms and pairs.
+    pub nodes: usize,
+    /// The bytes of its atoms.
+    pub bytes: usize,
+}
+
 /// The deepest that a value may be nested by its first parts: a list in a list in a list. A
 /// deeper output is treated like one that's too large. What walks a value loops over the rest of
 /// a pair and recurses on its first part, so this is what bounds the stack that it needs, and no
@@ -27,10 +41,110 @@ struct Budget {
 pub const MAX_NESTING: usize = 512;
 
 /// A CLVM value: an atom, or a pair of values.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+///
+/// Comparing, hashing and dropping a value are written out below instead of derived, because
+/// what's derived handles the rest of a pair by a call inside of the call for the pair: a list
+/// of 100,000 items then needs more stack than a thread may have.
+#[derive(Debug, Clone)]
 pub enum Value {
     Atom(Vec<u8>),
     Pair(Rc<Value>, Rc<Value>),
+}
+
+impl PartialEq for Value {
+    fn eq(&self, other: &Self) -> bool {
+        let (mut left, mut right) = (self, other);
+        loop {
+            match (left, right) {
+                (Self::Atom(left), Self::Atom(right)) => return left == right,
+                (Self::Pair(left_first, left_rest), Self::Pair(right_first, right_rest)) => {
+                    if left_first != right_first {
+                        return false;
+                    }
+                    // Two lists that were made from one share their ends
+                    if Rc::ptr_eq(left_rest, right_rest) {
+                        return true;
+                    }
+                    left = left_rest;
+                    right = right_rest;
+                }
+                _ => return false,
+            }
+        }
+    }
+}
+
+impl Eq for Value {}
+
+impl Hash for Value {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        let mut current = self;
+        loop {
+            match current {
+                Self::Atom(bytes) => {
+                    state.write_u8(0);
+                    bytes.hash(state);
+                    return;
+                }
+                Self::Pair(first, rest) => {
+                    state.write_u8(1);
+                    first.hash(state);
+                    current = rest;
+                }
+            }
+        }
+    }
+}
+
+impl Ord for Value {
+    /// An atom comes before a pair, atoms are in the order of their bytes, and pairs in the
+    /// order of their first parts and then of their rests.
+    fn cmp(&self, other: &Self) -> Ordering {
+        let (mut left, mut right) = (self, other);
+        loop {
+            match (left, right) {
+                (Self::Atom(left), Self::Atom(right)) => return left.cmp(right),
+                (Self::Atom(_), Self::Pair(..)) => return Ordering::Less,
+                (Self::Pair(..), Self::Atom(_)) => return Ordering::Greater,
+                (Self::Pair(left_first, left_rest), Self::Pair(right_first, right_rest)) => {
+                    let first = left_first.cmp(right_first);
+                    if first != Ordering::Equal {
+                        return first;
+                    }
+                    left = left_rest;
+                    right = right_rest;
+                }
+            }
+        }
+    }
+}
+
+impl PartialOrd for Value {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Drop for Value {
+    fn drop(&mut self) {
+        let Self::Pair(first, rest) = self else {
+            return;
+        };
+        // The rest is taken out of each pair before the pair is dropped, so that it's dropped
+        // here, in this loop. A pair can't be left without a rest, so it's left with its first
+        // part twice, which is the sign that there's nothing more to take
+        if Rc::ptr_eq(first, rest) {
+            return;
+        }
+        let mut next = mem::replace(rest, Rc::clone(first));
+        // A rest that something else holds as well stays
+        while let Some(mut value) = Rc::into_inner(next) {
+            let Self::Pair(first, rest) = &mut value else {
+                break;
+            };
+            next = mem::replace(rest, Rc::clone(first));
+        }
+    }
 }
 
 impl Value {
@@ -117,6 +231,81 @@ impl Value {
         deepest
     }
 
+    /// The part at the position, counting the value itself as 0, then its first part and
+    /// everything in it, then its rest: `None` if the value is made of fewer parts.
+    pub fn part(&self, position: usize) -> Option<&Self> {
+        let mut current = self;
+        let mut left = position;
+        // A loop, like every walk along the rest of a pair: a list can be as long as a value
+        // has nodes, and a call for every item would need more stack than there is
+        while left > 0 {
+            let Self::Pair(first, rest) = current else {
+                return None;
+            };
+            let first_size = first.size();
+            if left <= first_size {
+                current = first;
+                left -= 1;
+            } else {
+                current = rest;
+                left -= 1 + first_size;
+            }
+        }
+        Some(current)
+    }
+
+    /// The value with the part at the position replaced, or the value as it is if it has no
+    /// such part. Only the pairs on the way to the part are made again, and the rest is shared.
+    #[must_use]
+    pub fn with_part(&self, position: usize, with: Self) -> Self {
+        // The pairs on the way down, and whether the way goes on in the first part
+        let mut path: Vec<(&Rc<Self>, &Rc<Self>, bool)> = Vec::new();
+        let mut current = self;
+        let mut left = position;
+        while left > 0 {
+            let Self::Pair(first, rest) = current else {
+                return self.clone();
+            };
+            let first_size = first.size();
+            if left <= first_size {
+                path.push((first, rest, true));
+                current = first;
+                left -= 1;
+            } else {
+                path.push((first, rest, false));
+                current = rest;
+                left -= 1 + first_size;
+            }
+        }
+        path.into_iter()
+            .rev()
+            .fold(with, |part, (first, rest, in_first)| {
+                if in_first {
+                    Self::Pair(Rc::new(part), Rc::clone(rest))
+                } else {
+                    Self::Pair(Rc::clone(first), Rc::new(part))
+                }
+            })
+    }
+
+    /// Roughly how many bytes the value takes in memory: 64 for every atom and pair, and the
+    /// bytes of its atoms. Parts that it shares with another value count for both.
+    pub fn weight(&self) -> usize {
+        let mut weight = 0;
+        let mut stack = vec![self];
+        while let Some(value) = stack.pop() {
+            weight += 64;
+            match value {
+                Self::Atom(bytes) => weight += bytes.len(),
+                Self::Pair(first, rest) => {
+                    stack.push(first);
+                    stack.push(rest);
+                }
+            }
+        }
+        weight
+    }
+
     /// Every atom of the value.
     pub fn atoms(&self) -> Vec<&[u8]> {
         let mut atoms = Vec::new();
@@ -157,11 +346,22 @@ impl Value {
     /// atoms are more than [`MAX_BYTES`] bytes together, or it's nested deeper than
     /// [`MAX_NESTING`].
     pub fn from_node(allocator: &Allocator, node: NodePtr) -> Option<Self> {
+        Self::from_node_measured(allocator, node).0
+    }
+
+    /// The same, with how much was read: of a value that isn't read to its end, what was read
+    /// before that showed.
+    pub fn from_node_measured(allocator: &Allocator, node: NodePtr) -> (Option<Self>, Read) {
         let mut budget = Budget {
             nodes: MAX_NODES,
             bytes: MAX_BYTES,
         };
-        Self::read(allocator, node, &mut budget, MAX_NESTING)
+        let value = Self::read(allocator, node, &mut budget, MAX_NESTING);
+        let read = Read {
+            nodes: MAX_NODES - budget.nodes,
+            bytes: MAX_BYTES - budget.bytes,
+        };
+        (value, read)
     }
 
     fn read(
@@ -297,6 +497,94 @@ mod tests {
         );
         let three = allocator.new_pair(atom, two).unwrap();
         assert_eq!(Value::from_node(&allocator, three), None);
+    }
+
+    #[test]
+    fn a_part_is_found_and_replaced_by_its_position() {
+        // ((1 . 2) 3 4), whose parts are numbered in the order that they're written in
+        let value = Value::list([
+            Value::pair(Value::int(1), Value::int(2)),
+            Value::int(3),
+            Value::int(4),
+        ]);
+        assert_eq!(value.size(), 9);
+        assert_eq!(value.part(0), Some(&value));
+        assert_eq!(
+            value.part(1),
+            Some(&Value::pair(Value::int(1), Value::int(2)))
+        );
+        assert_eq!(value.part(2), Some(&Value::int(1)));
+        assert_eq!(value.part(3), Some(&Value::int(2)));
+        assert_eq!(
+            value.part(4),
+            Some(&Value::list([Value::int(3), Value::int(4)]))
+        );
+        assert_eq!(value.part(5), Some(&Value::int(3)));
+        assert_eq!(value.part(7), Some(&Value::int(4)));
+        assert_eq!(value.part(8), Some(&Value::nil()));
+        assert_eq!(value.part(9), None);
+
+        assert_eq!(value.with_part(0, Value::int(9)), Value::int(9));
+        assert_eq!(
+            value.with_part(3, Value::int(9)),
+            Value::list([
+                Value::pair(Value::int(1), Value::int(9)),
+                Value::int(3),
+                Value::int(4),
+            ])
+        );
+        assert_eq!(
+            value.with_part(8, Value::int(9)),
+            Value::list_with_end(
+                [
+                    Value::pair(Value::int(1), Value::int(2)),
+                    Value::int(3),
+                    Value::int(4),
+                ],
+                Value::int(9)
+            )
+        );
+        assert_eq!(value.with_part(9, Value::int(9)), value);
+        // Every part, in order, is every part
+        for position in 0..value.size() {
+            let part = value.part(position).unwrap().clone();
+            assert_eq!(value.with_part(position, part), value, "{position}");
+        }
+    }
+
+    #[test]
+    fn a_part_at_the_end_of_a_long_list_needs_no_more_stack() {
+        // As long a list as an output or an example can be
+        let list = Value::list((0..MAX_NODES / 2).map(|_| Value::nil()));
+        let last = list.size() - 1;
+        assert_eq!(list.part(last), Some(&Value::nil()));
+        let changed = list.with_part(last, Value::int(1));
+        assert_eq!(changed.part(last), Some(&Value::int(1)));
+        assert_eq!(changed.size(), list.size());
+        // Neither does taking it apart again, which a value that's dropped is
+        drop(changed);
+        drop(list);
+    }
+
+    #[test]
+    fn what_was_read_is_measured_also_of_a_value_that_is_too_large() {
+        let mut allocator = Allocator::new();
+        // (7 "abc"): two pairs and three atoms, of four bytes together
+        let value = Value::list([Value::int(7), Value::atom(*b"abc")]);
+        let node = value.to_node(&mut allocator).unwrap();
+        let (read_value, read) = Value::from_node_measured(&allocator, node);
+        assert_eq!(read_value.as_ref(), Some(&value));
+        assert_eq!(read, Read { nodes: 5, bytes: 4 });
+        assert_eq!(value.weight(), 5 * 64 + 4);
+
+        // A list of more atoms than may be read, which is read until that shows
+        let mut list = NodePtr::NIL;
+        for _ in 0..=MAX_NODES / 2 {
+            list = allocator.new_pair(NodePtr::NIL, list).unwrap();
+        }
+        let (read_value, read) = Value::from_node_measured(&allocator, list);
+        assert_eq!(read_value, None);
+        assert_eq!(read.nodes, MAX_NODES);
     }
 
     #[test]

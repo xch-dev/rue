@@ -1,7 +1,10 @@
 //! The search: run solutions, keep the ones that the chain would accept, and check the properties
 //! on those.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, HashMap, HashSet, hash_map::DefaultHasher},
+    hash::{Hash, Hasher},
+};
 
 use clvmr::{ClvmFlags, NodePtr, error::EvalErr};
 use rue_hir::{Database, Symbol, SymbolId};
@@ -29,6 +32,74 @@ const UNSIGNED: usize = 64;
 
 /// How many spends that need a signature are kept for it, in the same way.
 const SIGNED: usize = 256;
+
+/// How many bytes a search keeps of each kind at most, by [`Value::weight`]: the spends that
+/// later ones are compared with, by the signatures that they need, the spends that `unsigned`
+/// goes by, with and without a signature, and the solutions that are changed again. Together
+/// that's 256 MB. The numbers above bound how many are kept of a kind and not how large each
+/// is, and an output can be two hundred thousand nodes. Each kind has its own room, so that
+/// one doesn't leave another without any. The searches of 20,000 runs on this repository's
+/// puzzles keep 57 MB at most by that count, all kinds together. Once a kind has no room, a
+/// spend is still compared with the ones that are kept and isn't kept itself, which the
+/// report says.
+const KEEP_GROUPS: usize = 160 * 1024 * 1024;
+const KEEP_SIGNED: usize = 32 * 1024 * 1024;
+const KEEP_UNSIGNED: usize = 32 * 1024 * 1024;
+const KEEP_CORPUS: usize = 32 * 1024 * 1024;
+
+/// What keeping a spend or a solution takes apart from its values.
+const KEPT: usize = 256;
+
+/// The room that's left for what a search keeps of one kind.
+#[derive(Debug)]
+struct Room {
+    left: usize,
+    /// Whether something wasn't kept because there was no room for it.
+    full: bool,
+}
+
+impl Room {
+    fn new(bytes: usize) -> Self {
+        Self {
+            left: bytes,
+            full: false,
+        }
+    }
+
+    /// Takes the room that keeping the values takes, with whatever else is kept with them, or
+    /// says that there isn't that much left.
+    fn take(&mut self, values: &[&Value], other: usize) -> bool {
+        let weight = values
+            .iter()
+            .fold(KEPT + other, |weight, value| weight + value.weight());
+        if weight > self.left {
+            self.full = true;
+            return false;
+        }
+        self.left -= weight;
+        true
+    }
+
+    /// Takes the room for a value that replaces another one, which gives its own back.
+    fn replace(&mut self, old: &Value, new: &Value) -> bool {
+        let (old, new) = (old.weight(), new.weight());
+        if new > self.left + old {
+            self.full = true;
+            return false;
+        }
+        self.left = self.left + old - new;
+        true
+    }
+}
+
+/// The room for each kind of what a search keeps.
+#[derive(Debug)]
+struct Rooms {
+    groups: Room,
+    signed: Room,
+    unsigned: Room,
+    corpus: Room,
+}
 
 /// A parameter of the entrypoint.
 #[derive(Debug, Clone)]
@@ -174,8 +245,11 @@ pub struct Config {
     /// The most that one run may cost.
     pub max_cost: u64,
     /// The most that all runs together may cost, after which the search stops: what bounds the
-    /// time that it takes, whatever the puzzle does with a solution. A run that fails counts as
-    /// what it had cost by then.
+    /// time that it takes, whatever the puzzle does with a solution. Reading an output costs
+    /// as well, by its size ([`crate::READ_NODE_COST`]). A run that fails counts as what it
+    /// had cost when the operator that failed began, and for a signature or a pairing that
+    /// doesn't verify also as what that operator costs at least. What another operator did
+    /// before it failed doesn't count.
     pub max_total_cost: u64,
     /// Argument lists that the puzzle is known to accept, which the search starts from.
     pub examples: Vec<Value>,
@@ -236,6 +310,10 @@ pub struct Report {
     /// Whether the search stopped before it ran [`Config::runs`] solutions, because the runs
     /// together cost [`Config::max_total_cost`].
     pub out_of_cost: bool,
+    /// Whether a spend or a solution wasn't kept, because the search keeps no more than a
+    /// number of bytes. Such a spend was compared with the ones that were kept, and later ones
+    /// weren't compared with it.
+    pub out_of_room: bool,
 }
 
 impl Report {
@@ -285,7 +363,9 @@ struct Deployment {
     examples: Vec<Value>,
     /// Solutions that were accepted.
     corpus: Vec<Value>,
-    seen: HashSet<Value>,
+    /// The hash of every solution that was accepted: a solution can be large, and there can
+    /// be as many as there are runs.
+    seen: HashSet<u64>,
     /// The spends that were accepted, by the signatures that they need.
     groups: HashMap<Vec<Signature>, Vec<Kept>>,
     /// The accepted spends that need a signature: the first for everything that such spends
@@ -293,6 +373,8 @@ struct Deployment {
     signed: Vec<Of>,
     /// The same for the accepted spends that need none.
     unsigned: Vec<Of>,
+    /// Whether a spend was accepted that needs a signature, also one that isn't in `signed`.
+    needs_signature: bool,
 }
 
 impl Deployment {
@@ -300,7 +382,7 @@ impl Deployment {
     fn signed_for(&self, facts: &CoinFacts) -> Option<&Of> {
         self.signed
             .iter()
-            .find(|signed| signed.facts.agrees_with(facts))
+            .find(|signed| signed.facts.agrees_with(facts, &self.puzzle_hash))
     }
 }
 
@@ -314,6 +396,7 @@ struct Search<'a> {
     generator: Generator<'a>,
     attacker_keys: HashSet<Vec<u8>>,
     keys: Keys,
+    rooms: Rooms,
     report: Report,
     findings: HashMap<String, Finding>,
 }
@@ -363,6 +446,12 @@ pub fn attack(
         },
         attacker_keys: attacker_keys.into_iter().collect(),
         keys: Keys::default(),
+        rooms: Rooms {
+            groups: Room::new(KEEP_GROUPS),
+            signed: Room::new(KEEP_SIGNED),
+            unsigned: Room::new(KEEP_UNSIGNED),
+            corpus: Room::new(KEEP_CORPUS),
+        },
         runner,
         report: Report::default(),
         findings: HashMap::new(),
@@ -399,6 +488,14 @@ impl Search<'_> {
             self.finish_unsigned(deployment);
         }
 
+        let Rooms {
+            groups,
+            signed,
+            unsigned,
+            corpus,
+        } = &self.rooms;
+        self.report.out_of_room = groups.full || signed.full || unsigned.full || corpus.full;
+
         self.verdicts(&deployments);
     }
 
@@ -425,6 +522,7 @@ impl Search<'_> {
                 groups: HashMap::new(),
                 signed: Vec::new(),
                 unsigned: Vec::new(),
+                needs_signature: false,
             }
         };
 
@@ -457,7 +555,10 @@ impl Search<'_> {
             }
 
             if let Some(same) = deployments.iter_mut().find(|other| {
-                other.curried == deployment.curried && other.coin.agrees_with(&deployment.coin)
+                other.curried == deployment.curried
+                    && other
+                        .coin
+                        .agrees_with(&deployment.coin, &deployment.puzzle_hash)
             }) {
                 same.coin.add(deployment.coin);
                 same.examples.push(solution);
@@ -563,7 +664,10 @@ impl Search<'_> {
                     RunFailure::OutputTooLarge => "the output is too large",
                 })?;
         let mut spend = judge(&output, &deployment.puzzle_hash, &arguments, &mut self.keys)?;
-        if !deployment.coin.agrees_with(&spend.facts) {
+        if !deployment
+            .coin
+            .agrees_with(&spend.facts, &deployment.puzzle_hash)
+        {
             return Err("another coin is asserted than the example's");
         }
         // The attacker signs with the keys that it made up, so those signatures are no
@@ -585,12 +689,22 @@ impl Search<'_> {
 
         self.report.accepted += 1;
 
-        if deployment.seen.insert(solution.clone()) {
+        let mut hasher = DefaultHasher::new();
+        solution.hash(&mut hasher);
+        if deployment.seen.insert(hasher.finish()) {
             if deployment.corpus.len() < CORPUS {
-                deployment.corpus.push(solution.clone());
+                if self.rooms.corpus.take(&[solution], 0) {
+                    deployment.corpus.push(solution.clone());
+                }
             } else {
                 let index = self.generator.rng.below(CORPUS);
-                deployment.corpus[index] = solution.clone();
+                if self
+                    .rooms
+                    .corpus
+                    .replace(&deployment.corpus[index], solution)
+                {
+                    deployment.corpus[index] = solution.clone();
+                }
             }
             // What the puzzle computes is worth saying back to it: a hash that it outputs may
             // be one that another part of the solution has to equal
@@ -607,12 +721,17 @@ impl Search<'_> {
         // Two spends are of the same coin only if what they assert about it agrees, so a spend
         // of each kind is kept for everything that's asserted, for `unsigned` to find a pair
         // that does
-        let (kept, most) = if spend.signatures.is_empty() {
-            (&mut deployment.unsigned, UNSIGNED)
+        let (kept, most, room) = if spend.signatures.is_empty() {
+            (&mut deployment.unsigned, UNSIGNED, &mut self.rooms.unsigned)
         } else {
-            (&mut deployment.signed, SIGNED)
+            // Whether or not there's room to keep it
+            deployment.needs_signature = true;
+            (&mut deployment.signed, SIGNED, &mut self.rooms.signed)
         };
-        if kept.len() < most && !kept.iter().any(|kept| kept.facts == spend.facts) {
+        if kept.len() < most
+            && !kept.iter().any(|kept| kept.facts == spend.facts)
+            && room.take(&[solution, &output], 0)
+        {
             kept.push(Of {
                 facts: spend.facts.clone(),
                 solution: solution.clone(),
@@ -677,12 +796,16 @@ impl Search<'_> {
 
         let group = deployment
             .groups
-            .entry(spend.signatures.clone())
-            .or_default();
+            .get(&spend.signatures)
+            .map_or(&[][..], Vec::as_slice);
 
         let other = group
             .iter()
-            .find(|kept| kept.facts.agrees_with(&spend.facts) && kept.effects != spend.effects)
+            .find(|kept| {
+                kept.facts
+                    .agrees_with(&spend.facts, &deployment.puzzle_hash)
+                    && kept.effects != spend.effects
+            })
             .map(|kept| (kept.solution.clone(), kept.output.clone()));
 
         if let Some((other_solution, other_output)) = other {
@@ -715,17 +838,38 @@ impl Search<'_> {
             return;
         }
 
-        if group.len() < GROUP
-            && !group
+        if group.len() == GROUP
+            || group
                 .iter()
                 .any(|kept| kept.facts == spend.facts && kept.effects == spend.effects)
         {
-            group.push(Kept {
-                facts: spend.facts.clone(),
-                effects: spend.effects.clone(),
-                solution: solution.clone(),
-                output: output.clone(),
-            });
+            return;
+        }
+        // The first spend of a group is kept with the signatures that the group is found by
+        let signatures = if group.is_empty() {
+            spend
+                .signatures
+                .iter()
+                .map(|signature| KEPT + signature.public_key.len() + signature.message.len())
+                .sum()
+        } else {
+            0
+        };
+        let values: Vec<&Value> = [solution, output]
+            .into_iter()
+            .chain(&spend.effects)
+            .collect();
+        if self.rooms.groups.take(&values, signatures) {
+            deployment
+                .groups
+                .entry(spend.signatures.clone())
+                .or_default()
+                .push(Kept {
+                    facts: spend.facts.clone(),
+                    effects: spend.effects.clone(),
+                    solution: solution.clone(),
+                    output: output.clone(),
+                });
         }
     }
 
@@ -870,7 +1014,7 @@ impl Search<'_> {
     fn verdicts(&mut self, deployments: &[Deployment]) {
         let signed = deployments
             .iter()
-            .any(|deployment| !deployment.signed.is_empty());
+            .any(|deployment| deployment.needs_signature);
 
         for &builtin in &self.config.builtins {
             let verdict = if let Some(finding) = self.findings.remove(builtin.name()) {
@@ -917,52 +1061,12 @@ fn overspends(spend: &Spend) -> bool {
 /// The value with the part at the position (counting the value itself, then its first part and
 /// everything in it, then its rest) replaced by something simpler: nil, or one of its own parts.
 fn simpler(value: &Value, position: usize) -> Vec<Value> {
-    fn replace(value: &Value, position: usize, index: &mut usize, with: &Value) -> Value {
-        let here = *index;
-        *index += 1;
-        if here == position {
-            return with.clone();
-        }
-        match value {
-            Value::Atom(_) => value.clone(),
-            Value::Pair(first, rest) => {
-                let first_size = first.size();
-                if position <= here + first_size {
-                    Value::pair(replace(first, position, index, with), rest.as_ref().clone())
-                } else {
-                    *index += first_size;
-                    Value::pair(first.as_ref().clone(), replace(rest, position, index, with))
-                }
-            }
-        }
-    }
-
-    fn at(value: &Value, position: usize, index: &mut usize) -> Option<Value> {
-        let here = *index;
-        *index += 1;
-        if here == position {
-            return Some(value.clone());
-        }
-        match value {
-            Value::Atom(_) => None,
-            Value::Pair(first, rest) => {
-                let first_size = first.size();
-                if position <= here + first_size {
-                    at(first, position, index)
-                } else {
-                    *index += first_size;
-                    at(rest, position, index)
-                }
-            }
-        }
-    }
-
-    let Some(part) = at(value, position, &mut 0) else {
+    let Some(part) = value.part(position) else {
         return Vec::new();
     };
 
     let mut replacements = Vec::new();
-    if let Value::Pair(first, rest) = &part {
+    if let Value::Pair(first, rest) = part {
         replacements.push(rest.as_ref().clone());
         replacements.push(first.as_ref().clone());
     }
@@ -971,14 +1075,40 @@ fn simpler(value: &Value, position: usize) -> Vec<Value> {
     }
 
     replacements
-        .iter()
-        .map(|with| replace(value, position, &mut 0, with))
+        .into_iter()
+        .map(|with| value.with_part(position, with))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_kept_takes_room_until_there_is_none() {
+        // 3 nodes and no bytes, and 1 node of 1,000 bytes
+        let small = Value::list([Value::nil()]);
+        let large = Value::atom([7; 1000]);
+        assert_eq!(small.weight(), 192);
+        assert_eq!(large.weight(), 1064);
+
+        let mut room = Room::new(2000);
+        assert!(room.take(&[&small], 0));
+        assert_eq!(room.left, 2000 - 192 - KEPT);
+        // What doesn't fit isn't kept, and leaves the room to what does
+        assert!(!room.full);
+        assert!(!room.take(&[&small, &large], 100));
+        assert!(room.full);
+        assert!(room.take(&[&large], 0));
+        assert_eq!(room.left, 2000 - 192 - 1064 - 2 * KEPT);
+        assert!(!room.take(&[&small], 0));
+
+        // A value that replaces another gets the room that the other had
+        assert!(room.replace(&large, &small));
+        assert_eq!(room.left, 2000 - 2 * 192 - 2 * KEPT);
+        assert!(!room.replace(&small, &Value::atom([7; 3000])));
+        assert!(room.replace(&small, &large));
+    }
 
     #[test]
     fn simpler_values_drop_an_item_or_empty_a_part() {

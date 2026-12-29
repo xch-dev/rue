@@ -39,3 +39,59 @@ export fn open_window(#[curried] owner: Bytes32) -> List<Condition> {
         CreateCoin { puzzle_hash: owner, amount: 1 },
     ]
 }
+
+// A window of no blocks is never open, so only the owner spends the coin.
+export fn no_window(
+    #[curried] public_key: PublicKey,
+    #[curried] owner: Bytes32,
+    early: Bool,
+) -> List<Condition> {
+    if early {
+        return [
+            AssertBeforeHeightRelative { height: 0 },
+            CreateCoin { puzzle_hash: owner, amount: 1 },
+        ];
+    }
+    [
+        AggSigMe { public_key, message: tree_hash(owner) },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}
+
+// A lock that opened when the chain began, whatever height of 0 or less the solution names.
+export fn lock_that_always_holds(#[curried] owner: Bytes32, height: Int) -> List<Condition> {
+    assert height <= 0;
+    [AssertHeightAbsolute { height }, CreateCoin { puzzle_hash: owner, amount: 1 }]
+}
+
+// The solution adds a lock that's no later than the one that's there, which is the one that
+// counts.
+export fn weaker_lock(#[curried] owner: Bytes32, height: Int) -> List<Condition> {
+    assert height <= 100;
+    [
+        AssertHeightAbsolute { height: 100 },
+        AssertHeightAbsolute { height },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}
+
+// An age of 0 or less, which says that the coin has one and nothing else.
+export fn any_age(#[curried] owner: Bytes32, seconds: Int) -> List<Condition> {
+    assert seconds <= 0;
+    [AssertSecondsRelative { seconds }, CreateCoin { puzzle_hash: owner, amount: 1 }]
+}
+
+// The solution says when the coin can be spent, and nothing signs that.
+export fn lock_from_the_solution(#[curried] owner: Bytes32, height: Int) -> List<Condition> {
+    [AssertHeightAbsolute { height }, CreateCoin { puzzle_hash: owner, amount: 1 }]
+}
+
+// The amount is asserted or it isn't, as the solution says: for a coin that holds it, the
+// spend is the same either way.
+export fn asserts_its_amount_or_not(#[curried] owner: Bytes32, check: Bool) -> List<Condition> {
+    let payment = [CreateCoin { puzzle_hash: owner, amount: 1000 }];
+    if check {
+        return [AssertMyAmount { amount: 1000 }, ...payment];
+    }
+    payment
+}

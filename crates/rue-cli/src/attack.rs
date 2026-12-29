@@ -7,8 +7,9 @@
 //! The exit code is 1 if a property is broken. If none is, it's 3 if a property wasn't checked
 //! on any spend (no solution was accepted, or a property of the property file failed to run on
 //! every one that was), and 0 otherwise: also for a search that stopped at `--max-total-cost`
-//! after it checked some spends, which the report says and the code doesn't. Like the number of
-//! runs, that limit is how long the search may take, and no search is ever complete.
+//! after it checked some spends, or that had no room to keep every spend, which the report says
+//! and the code doesn't. Like the number of runs, those limits are how long the search may take
+//! and how much it may keep, and no search is ever complete.
 
 use std::{collections::HashSet, path::Path, process};
 
@@ -84,7 +85,8 @@ pub struct AttackArgs {
     max_cost: u64,
     /// The maximum cost of all runs together, after which the search stops, however many
     /// solutions it has run: the cost limit of a block, by default. A run that fails counts as
-    /// what it had cost by then, and a property's run counts too
+    /// what it had cost by then, and a property's run counts too. So does reading what a run
+    /// output: 100 for every atom and pair of it, and 1 for every byte
     #[clap(
         long,
         value_name = "COST",
@@ -301,6 +303,7 @@ fn report_json(
         "runs": report.runs,
         "accepted": report.accepted,
         "out_of_cost": report.out_of_cost,
+        "out_of_room": report.out_of_room,
         "curried_sets": report.deployments,
         "refused": report.refused,
         "examples_refused": examples_refused,
@@ -386,6 +389,14 @@ fn print_report(subject: &Subject<'_>, target: &Target, entrypoint: &str, report
         println!(
             "{}",
             "The search stopped early: its runs together cost more than `--max-total-cost`."
+                .yellow()
+        );
+    }
+
+    if report.out_of_room {
+        println!(
+            "{}",
+            "The search kept as many spends as it has room for (256 MB): the spends after those were compared with them, and not with each other."
                 .yellow()
         );
     }

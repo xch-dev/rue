@@ -61,3 +61,59 @@ export fn burns_cost(_anything: Int) -> List<Condition> {
 export fn delay(...blocks: Int) -> List<Condition> {
     [AssertHeightRelative { height: blocks }]
 }
+
+// Takes a list and does nothing with it, so every change of a long example is accepted.
+export fn ignores_a_list(_items: List<Int>) -> List<Condition> {
+    nil
+}
+
+fn grow(times: Int, tree: Any) -> Any {
+    if times > 0 {
+        grow(times - 1, (tree, tree))
+    } else {
+        tree
+    }
+}
+
+// A remark with a tree of 65,536 leaves that are one atom to the program: a few thousand cost
+// to build, and 131,071 atoms and pairs to read.
+export fn cheap_and_large(_anything: Int) -> List<Condition> {
+    let output: Any = [(1, grow(16, nil))];
+    unchecked_cast::<List<Condition>>(output)
+}
+
+// Ten pairings that aren't the identity together, whatever the message is: the operator does
+// all of its work and then fails.
+export fn fails_to_verify(#[curried] public_key: PublicKey, message: Bytes) -> List<Condition> {
+    let point = g2_map(message);
+    bls_pairing_identity(
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+    );
+    nil
+}
+
+// The same tree next to an amount that the solution names. Every amount is another coin, and
+// a spend of each would be kept to compare later ones with.
+export fn large_for_every_amount(amount: Int) -> List<Condition> {
+    let output: Any = [[73, amount], (1, grow(16, nil))];
+    unchecked_cast::<List<Condition>>(output)
+}

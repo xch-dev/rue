@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use clvm_utils::{TreeHash, curry_tree_hash, tree_hash, tree_hash_atom, tree_hash_pair};
 use clvmr::{
-    Allocator, ChiaDialect, ClvmFlags, NodePtr,
+    Allocator, ChiaDialect, ClvmFlags, NodePtr, SExp,
     dialect::{Dialect, OperatorSet},
     error::EvalErr,
     reduction::Response,
@@ -14,6 +14,21 @@ use clvmr::{
 use rue_lir::DebugDialect;
 
 use crate::Value;
+
+/// What reading an output costs: for every atom and pair of it, and for every byte of its atoms.
+/// A program builds a tree of a hundred thousand nodes for a few thousand cost, by pairing a
+/// value with itself again and again, and reading it takes as long as running a program for
+/// millions. An output of five conditions costs a few thousand to read.
+pub const READ_NODE_COST: u64 = 100;
+pub const READ_BYTE_COST: u64 = 1;
+
+/// What an operator that verifies costs at least, which is what a run is charged for one that
+/// finds that the signatures or the points don't verify: it fails after it did all of its work,
+/// and `clvmr` doesn't say what that would have cost. The costs before and after hard fork 2
+/// are both at least these.
+const VERIFY_COST: u64 = 1_000_000;
+const VERIFY_PAIR_COST: u64 = 1_200_000;
+const SECP_VERIFY_COST: u64 = 1_300_000;
 
 /// Why a run gave no output.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,8 +100,9 @@ pub struct Runner {
     allocator: Allocator,
     dialect: Metered,
     max_cost: u64,
-    /// The cost of every run so far. A run that fails is counted as what it had cost when its
-    /// last operator began, and one that runs out of cost as the limit.
+    /// The cost of every run so far, and of reading what it output ([`READ_NODE_COST`]). A run
+    /// that fails is counted as what it had cost when its last operator began, with what a
+    /// verification that failed costs at least, and one that runs out of cost as the limit.
     spent: u64,
 }
 
@@ -104,7 +120,7 @@ impl Runner {
         }
     }
 
-    /// The cost of every run so far.
+    /// The cost of every run so far, and of reading their outputs.
     pub fn spent(&self) -> u64 {
         self.spent
     }
@@ -139,20 +155,53 @@ impl Runner {
             self.max_cost,
         ) {
             Ok(reduction) => {
-                self.spent = self.spent.saturating_add(reduction.0);
-                Value::from_node(&self.allocator, reduction.1).ok_or(RunFailure::OutputTooLarge)
+                // An output that's too large is charged for what was read of it
+                let (output, read) = Value::from_node_measured(&self.allocator, reduction.1);
+                let reading = (read.nodes as u64)
+                    .saturating_mul(READ_NODE_COST)
+                    .saturating_add((read.bytes as u64).saturating_mul(READ_BYTE_COST));
+                self.spent = self
+                    .spent
+                    .saturating_add(reduction.0)
+                    .saturating_add(reading);
+                output.ok_or(RunFailure::OutputTooLarge)
             }
             Err(EvalErr::CostExceeded) => {
                 self.spent = self.spent.saturating_add(self.max_cost);
                 Err(RunFailure::CostExceeded)
             }
-            Err(_) => {
+            Err(error) => {
                 // Inside of a `softfork` guard, what's left is the guard's own, which is less,
                 // so this counts at most the limit and never too little
-                let cost = self.max_cost.saturating_sub(self.dialect.left.get());
+                let cost = self
+                    .max_cost
+                    .saturating_sub(self.dialect.left.get())
+                    .saturating_add(self.failed_verification(&error))
+                    .min(self.max_cost);
                 self.spent = self.spent.saturating_add(cost);
                 Err(RunFailure::Failed)
             }
+        }
+    }
+
+    /// What the operator that failed costs at least, if it failed after its work was done: a
+    /// pairing or a signature that doesn't verify. An operator that fails on an argument has
+    /// done less than that, and how much isn't known.
+    fn failed_verification(&self, error: &EvalErr) -> u64 {
+        match error {
+            // The arguments are a point of each group for every pairing, and for
+            // `bls_verify` a signature and then a key and a message for each
+            EvalErr::BLSPairingIdentityFailed(arguments) | EvalErr::BLSVerifyFailed(arguments) => {
+                let mut pairs = 0;
+                let mut current = *arguments;
+                while let SExp::Pair(_, rest) = self.allocator.sexp(current) {
+                    pairs += 1;
+                    current = rest;
+                }
+                VERIFY_COST.saturating_add(VERIFY_PAIR_COST.saturating_mul(pairs / 2))
+            }
+            EvalErr::Secp256Failed(_) => SECP_VERIFY_COST,
+            _ => 0,
         }
     }
 }
@@ -232,8 +281,82 @@ mod tests {
         assert_eq!(puzzle_hash(hash, &[]), hash.to_bytes());
         assert_ne!(puzzle_hash(hash, &[Value::int(1)]), hash.to_bytes());
         assert_eq!(runner.run(program, &Value::nil()), Ok(Value::int(7)));
-        // Quoting costs 20
-        assert_eq!(runner.spent(), 20);
+        // Quoting costs 20, and reading the atom of one byte that comes of it costs too
+        assert_eq!(runner.spent(), 20 + READ_NODE_COST + READ_BYTE_COST);
+    }
+
+    fn load(runner: &mut Runner, program: &Value) -> NodePtr {
+        let mut allocator = Allocator::new();
+        let node = program.to_node(&mut allocator).unwrap();
+        let bytes = clvmr::serde::node_to_bytes(&allocator, node).unwrap();
+        runner.load(&bytes).unwrap()
+    }
+
+    #[test]
+    fn reading_an_output_costs_by_its_size() {
+        let quote = |value: Value| Value::pair(Value::int(1), value);
+        // (c (q . 1) (q . ())) is cheap to run, and so is a program that pairs a value with
+        // itself: (c 1 1), run on what the program before it output, doubles it
+        let mut runner = Runner::new(ClvmFlags::empty(), 1_000_000);
+        let double = load(
+            &mut runner,
+            &Value::list([Value::int(4), Value::int(1), Value::int(1)]),
+        );
+        let mut value = Value::nil();
+        let mut ran = 0;
+        for _ in 0..10 {
+            value = runner.run(double, &value).unwrap();
+            ran += 1;
+        }
+        // 1,023 pairs and 1,024 atoms without a byte, and each run cost the same to run
+        assert_eq!(value.size(), 2047);
+        let before = runner.spent();
+        let larger = runner.run(double, &value).unwrap();
+        ran += 1;
+        let running = (runner.spent() - before) - 4095 * READ_NODE_COST;
+        assert!(running < 200, "{running}");
+        // All of them together: what they cost to run, and 3, 7, 15 and so on nodes to read
+        let nodes: u64 = (2..=ran + 1).map(|power| (1u64 << power) - 1).sum();
+        assert_eq!(runner.spent(), ran * running + nodes * READ_NODE_COST);
+        assert_eq!(larger.size(), 4095);
+
+        // The bytes of an atom count as well
+        let mut runner = Runner::new(ClvmFlags::empty(), 1_000_000);
+        let atom = load(&mut runner, &quote(Value::atom([7; 1000])));
+        runner.run(atom, &Value::nil()).unwrap();
+        assert_eq!(runner.spent(), 20 + READ_NODE_COST + 1000 * READ_BYTE_COST);
+    }
+
+    #[test]
+    fn a_verification_that_fails_costs_what_it_costs_at_least() {
+        let quote = |value: Value| Value::pair(Value::int(1), value);
+        let key = public_keys(1, 1).remove(0);
+        // (bls_pairing_identity (q . key) (g2_map (q . "m")) ..), which is the identity for
+        // no number of the same pairing
+        let pairing = |pairs: usize| {
+            Value::list(
+                std::iter::once(Value::int(58)).chain((0..pairs).flat_map(|_| {
+                    [
+                        quote(Value::atom(key.clone())),
+                        Value::list([Value::int(57), quote(Value::atom(*b"m"))]),
+                    ]
+                })),
+            )
+        };
+        let failed = |pairs: usize| {
+            let mut runner = Runner::new(ClvmFlags::empty(), 100_000_000);
+            let program = load(&mut runner, &pairing(pairs));
+            assert_eq!(runner.run(program, &Value::nil()), Err(RunFailure::Failed));
+            runner.spent()
+        };
+        // What came before the pairing costs more with every argument, and the pairing itself
+        // is charged at least its base and what a pair of points costs
+        let (one, two) = (failed(1), failed(2));
+        assert!(one >= VERIFY_COST + VERIFY_PAIR_COST, "{one}");
+        assert!(two >= one + VERIFY_PAIR_COST, "{two}");
+        // And never more than it costs where it holds, which is 3,000,000 and 1,200,000 for
+        // each pair of points, after a `g2_map` for each
+        assert!(two < 2 * one, "{two}");
     }
 
     #[test]

@@ -427,6 +427,64 @@ fn spends_of_different_coins_are_not_compared() {
 }
 
 #[test]
+fn a_coin_id_is_the_id_of_one_parent_and_one_amount() {
+    let file = "coin_facts.rue";
+    let wrong_id = "the asserted coin id isn't of the asserted parent and amount";
+
+    // A coin that's named by its id in one spend and by its parts in another is the same
+    // coin only if the id is the id of those parts, and then both announce the same
+    for seed in ["0", "1", "2", "3"] {
+        let (code, record) = attack_export(file, "receipt", &["--seed", seed]);
+        assert_eq!(
+            statuses(&record),
+            [
+                "malleable=not_broken",
+                "overspend=not_broken",
+                "unsigned=not_applicable"
+            ],
+            "{seed}"
+        );
+        assert_eq!(code, Some(0), "{seed}");
+        assert!(record["accepted"].as_u64().unwrap() > 10_000, "{seed}");
+
+        // An id, a parent and an amount that one spend asserts are one coin's
+        let (code, record) = attack_export(file, "overpays_with_a_wrong_id", &["--seed", seed]);
+        assert_eq!(status(&record, "overspend"), "not_broken", "{seed}");
+        assert_eq!(code, Some(0), "{seed}");
+        assert!(refused(&record, wrong_id) > 1000, "{seed}: {record}");
+        assert!(record["accepted"].as_u64().unwrap() > 1000, "{seed}");
+    }
+
+    // What else the two ways output is still compared: by the id twice, by the parts twice,
+    // or once each
+    let (code, record) = attack_export(file, "receipt_with_a_note", &[]);
+    assert_eq!(status(&record, "malleable"), "broken");
+    assert_eq!(code, Some(1));
+
+    // And one coin that's named both ways is one coin: the unsigned spend is shown with the
+    // signed one, whose id is the id of the unsigned one's parent and amount
+    let (code, record) = attack_export(file, "signed_by_id_or_unsigned_by_parts", &[]);
+    assert_eq!(status(&record, "unsigned"), "broken", "{record}");
+    assert_eq!(code, Some(1));
+    let unsigned = &record["properties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["name"] == "unsigned")
+        .unwrap()["witnesses"];
+    let conditions = |index: usize| {
+        unsigned[index]["conditions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|condition| condition.as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(conditions(0)[0].starts_with("(71 "), "{unsigned}");
+    assert!(conditions(1)[1].starts_with("(70 "), "{unsigned}");
+}
+
+#[test]
 fn a_property_that_never_runs_is_not_checked() {
     let dir = puzzles();
     let args = [
@@ -510,17 +568,37 @@ fn what_the_chain_refuses_is_not_accepted() {
         ("softfork_without_cost", "a condition has too few arguments"),
         (
             "closed_window",
-            "two time locks leave no time for the spend",
+            "the time locks leave no time for the spend",
         ),
         (
             "closed_at_any_time",
-            "two time locks leave no time for the spend",
+            "the time locks leave no time for the spend",
         ),
         (
             "new_and_old",
             "a coin that's created by the same block has no age",
         ),
         ("born_twice", "two assertions about the coin disagree"),
+        (
+            "id_of_another_coin",
+            "the asserted coin id isn't of the asserted parent and amount",
+        ),
+        (
+            "before_its_own_birth",
+            "the time locks leave no time for the spend",
+        ),
+        (
+            "born_after_the_deadline",
+            "the time locks leave no time for the spend",
+        ),
+        (
+            "older_than_the_chain",
+            "the time locks leave no time for the spend",
+        ),
+        (
+            "too_young_for_the_time",
+            "the time locks leave no time for the spend",
+        ),
     ] {
         let (code, record) = attack_export("refused_by_the_chain.rue", export, &["--runs", "200"]);
         assert_eq!(record["accepted"], 0, "{export}: {record}");
@@ -546,6 +624,33 @@ fn what_the_chain_ignores_is_no_difference() {
     let (code, record) = attack_export(file, "open_window", &["--runs", "200"]);
     assert_eq!(record["accepted"], 200);
     assert_eq!(code, Some(0));
+
+    // A way to spend that the chain never accepts isn't one: nobody spends without the owner
+    let (code, record) = attack_export(file, "no_window", &[]);
+    assert_eq!(status(&record, "unsigned"), "not_broken", "{record}");
+    assert_eq!(code, Some(0));
+    assert!(refused(&record, "the time locks leave no time for the spend") > 1000);
+    assert!(record["accepted"].as_u64().unwrap() > 1000);
+
+    // A lock that the chain doesn't keep is no difference: one that always holds, one that
+    // another lock of the spend is stricter than, and an age that says nothing but that the
+    // coin has one. Neither is what a spend asserts about its own coin
+    for export in [
+        "lock_that_always_holds",
+        "weaker_lock",
+        "any_age",
+        "asserts_its_amount_or_not",
+    ] {
+        let (code, record) = attack_export(file, export, &[]);
+        assert_eq!(status(&record, "malleable"), "not_broken", "{export}");
+        assert_eq!(code, Some(0), "{export}");
+        assert!(record["accepted"].as_u64().unwrap() > 1000, "{export}");
+    }
+
+    // A lock that it does keep is one
+    let (code, record) = attack_export(file, "lock_from_the_solution", &[]);
+    assert_eq!(status(&record, "malleable"), "broken");
+    assert_eq!(code, Some(1));
 
     // A receiver that isn't a coin id is refused, so no spend has one
     let (code, record) = attack_export(
@@ -592,6 +697,79 @@ fn a_deep_output_is_refused_without_a_crash() {
     assert_eq!(code, Some(0), "{record}");
     assert!(refused(&record, "the output is too large") > 0, "{record}");
     assert!(record["accepted"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn a_long_example_is_no_crash() {
+    // An example of 50,000 items, each of which the search changes and takes out again
+    let solution = format!("(({}))", vec!["0"; 50_000].join(" "));
+    let (code, record) = attack_export(
+        "limits.rue",
+        "ignores_a_list",
+        &["--runs", "300", "--solution", &solution],
+    );
+    assert_eq!(code, Some(0), "{record}");
+    assert_eq!(record["runs"], 300);
+    assert_eq!(record["accepted"], 300);
+}
+
+#[test]
+fn the_total_cost_counts_what_is_read_and_what_fails_to_verify() {
+    // Each output costs a few thousand to build and 13 million to read
+    let (code, record) = attack_export(
+        "limits.rue",
+        "cheap_and_large",
+        &["--runs", "300", "--max-total-cost", "100000000"],
+    );
+    assert_eq!(record["out_of_cost"], true, "{record}");
+    let runs = record["runs"].as_u64().unwrap();
+    assert!((2..20).contains(&runs), "{runs}");
+    assert_eq!(record["accepted"], runs);
+    assert_eq!(code, Some(0));
+
+    // Each run fails in an operator that costs 15 million where it holds, after a million
+    let (code, record) = attack_export(
+        "limits.rue",
+        "fails_to_verify",
+        &["--runs", "300", "--max-total-cost", "100000000"],
+    );
+    assert_eq!(record["out_of_cost"], true, "{record}");
+    let runs = record["runs"].as_u64().unwrap();
+    assert!((2..20).contains(&runs), "{runs}");
+    assert_eq!(record["accepted"], 0);
+    assert_eq!(code, Some(3));
+}
+
+#[test]
+fn a_search_keeps_no_more_than_it_has_room_for() {
+    // Two spends of 8 MB are kept, and the report says nothing
+    let (code, record) = attack_export("limits.rue", "cheap_and_large", &["--runs", "40"]);
+    assert_eq!(record["out_of_room"], false, "{record}");
+    assert_eq!(record["accepted"], 40);
+    assert_eq!(code, Some(0));
+
+    // One for every amount would be 8 MB each, of which there's room for three
+    let args = [
+        "attack",
+        "limits.rue",
+        "--export",
+        "large_for_every_amount",
+        "--runs",
+        "40",
+    ];
+    let (code, record) = attack(&puzzles(), &args[1..]);
+    assert_eq!(record["out_of_room"], true, "{record}");
+    assert!(record["accepted"].as_u64().unwrap() > 10, "{record}");
+    assert_eq!(status(&record, "malleable"), "not_broken");
+    assert_eq!(code, Some(0));
+
+    let output = run(&puzzles(), &args);
+    assert!(
+        stdout(&output).contains("The search kept as many spends as it has room for"),
+        "{}",
+        stdout(&output)
+    );
+    assert_eq!(output.status.code(), Some(0));
 }
 
 #[test]

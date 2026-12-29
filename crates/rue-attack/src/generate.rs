@@ -236,29 +236,11 @@ impl Generator<'_> {
     /// the puzzle may not expect: the malformed solutions.
     pub fn malform(&mut self, value: &Value) -> Value {
         let target = self.rng.below(value.size());
-        let mut index = 0;
-        self.malform_at(value, target, &mut index)
-    }
-
-    fn malform_at(&mut self, value: &Value, target: usize, index: &mut usize) -> Value {
-        let here = *index;
-        *index += 1;
-        if here == target {
-            return self.replacement(value);
-        }
-        match value {
-            Value::Atom(_) => value.clone(),
-            Value::Pair(first, rest) => {
-                // Only the part that holds the target is rebuilt
-                let first_size = first.size();
-                if target <= here + first_size {
-                    Value::pair(self.malform_at(first, target, index), rest.as_ref().clone())
-                } else {
-                    *index += first_size;
-                    Value::pair(first.as_ref().clone(), self.malform_at(rest, target, index))
-                }
-            }
-        }
+        let Some(part) = value.part(target) else {
+            return value.clone();
+        };
+        let replacement = self.replacement(part);
+        value.with_part(target, replacement)
     }
 
     fn replacement(&mut self, value: &Value) -> Value {

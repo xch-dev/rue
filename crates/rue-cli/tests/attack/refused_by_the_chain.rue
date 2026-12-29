@@ -78,3 +78,47 @@ export fn born_twice(#[curried] owner: Bytes32) -> List<Condition> {
         CreateCoin { puzzle_hash: owner, amount: 1 },
     ]
 }
+
+// An id, a parent and an amount that aren't one coin's: an id is the hash of the other two and
+// of the puzzle hash, and this one is the parent itself.
+export fn id_of_another_coin(#[curried] owner: Bytes32) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: owner },
+        AssertMyParentId { parent_id: owner },
+        AssertMyAmount { amount: 1 },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}
+
+// Before the coin is no blocks old, which is before it's created.
+export fn before_its_own_birth(#[curried] owner: Bytes32) -> List<Condition> {
+    [AssertBeforeHeightRelative { height: 0 }, CreateCoin { puzzle_hash: owner, amount: 1 }]
+}
+
+// Created at 100 and spent before 50.
+export fn born_after_the_deadline(#[curried] owner: Bytes32) -> List<Condition> {
+    [
+        AssertMyBirthHeight { height: 100 },
+        AssertBeforeHeightAbsolute { height: 50 },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}
+
+// 50 blocks old before the chain is 50 blocks long.
+export fn older_than_the_chain(#[curried] owner: Bytes32) -> List<Condition> {
+    [
+        AssertHeightRelative { height: 50 },
+        AssertBeforeHeightAbsolute { height: 50 },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}
+
+// Created at second 100, spent before it's 10 seconds old and not before second 110.
+export fn too_young_for_the_time(#[curried] owner: Bytes32) -> List<Condition> {
+    [
+        AssertMyBirthSeconds { seconds: 100 },
+        AssertBeforeSecondsRelative { seconds: 10 },
+        AssertSecondsAbsolute { seconds: 110 },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}

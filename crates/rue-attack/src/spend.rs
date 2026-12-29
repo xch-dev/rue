@@ -4,11 +4,12 @@
 //! The rules follow `chia-consensus` (`conditions.rs`, `messages.rs`, `sanitize_int.rs`,
 //! `opcodes.rs`) as it validates a block, not as the mempool does: an unknown opcode is ignored,
 //! and arguments after the ones that a condition takes are too. Only what one spend says on its
-//! own is judged, which includes what it says twice: two time locks that leave no time between
-//! them, or a coin that's asserted to be new and to have an age. What depends on the rest of the
-//! bundle or on the chain (an announcement that's asserted, a message that's received, a time
-//! lock that can open, the signatures themselves, whether the amounts add up over all spends) is
-//! taken to hold.
+//! own is judged, which includes what it says twice: time locks that leave no time for any coin
+//! that's spent after it's created, a coin that's asserted to be new and to have an age, or a
+//! coin id that isn't the id of the parent and the amount that are asserted with it. What
+//! depends on the rest of the bundle or on the chain (an announcement that's asserted, a message
+//! that's received, a time lock that can open, the signatures themselves, whether the amounts
+//! add up over all spends) is taken to hold.
 //!
 //! Three rules of the chain aren't followed in full, each of which refuses outputs that are
 //! accepted here. Of the cost that a block has room for, only what a signature, a new coin and
@@ -18,7 +19,7 @@
 //! with the network's signing domains. And the 1,024 announcements and messages that a spend
 //! may have before that hard fork aren't counted.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use clvmr::Allocator;
 use rue_lir::MAX_BLOCK_COST;
@@ -102,7 +103,8 @@ pub struct Signature {
 
 /// What a spend asserts about the coin that it spends: everything that the chain compares with
 /// the coin itself, and that stays the same for as long as the coin exists. Two spends can be of
-/// the same coin only if what they assert agrees.
+/// the same coin only if what they assert agrees, which includes that an id that one asserts is
+/// the id of the parent and the amount that the other does.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct CoinFacts {
     pub coin_id: Option<Vec<u8>>,
@@ -115,8 +117,8 @@ pub struct CoinFacts {
 }
 
 impl CoinFacts {
-    /// Whether one coin can be what both describe.
-    pub fn agrees_with(&self, other: &Self) -> bool {
+    /// Whether one coin with the puzzle hash can be what both describe.
+    pub fn agrees_with(&self, other: &Self, puzzle_hash: &[u8; 32]) -> bool {
         fn agree<T: PartialEq>(a: Option<&T>, b: Option<&T>) -> bool {
             match (a, b) {
                 (Some(a), Some(b)) => a == b,
@@ -136,6 +138,13 @@ impl CoinFacts {
             && agree(amount.as_ref(), other.amount.as_ref())
             && agree(birth_height.as_ref(), other.birth_height.as_ref())
             && agree(birth_seconds.as_ref(), other.birth_seconds.as_ref())
+            // An id says its parts as well, whichever of the two asserts them
+            && is_id_of(
+                coin_id.as_ref().or(other.coin_id.as_ref()),
+                parent_id.as_ref().or(other.parent_id.as_ref()),
+                amount.or(other.amount),
+                puzzle_hash,
+            )
     }
 
     /// Takes over what the other says, where this says nothing.
@@ -160,10 +169,13 @@ impl CoinFacts {
 pub struct Spend {
     /// The signatures that it needs, sorted.
     pub signatures: Vec<Signature>,
-    /// Every other condition that means something to the chain, sorted: what the spend does and
-    /// asserts. Each is the opcode and the arguments that the chain reads, so two conditions
-    /// that only differ in what it ignores are the same effect. `Remark`, `Softfork` and an
-    /// absolute time lock that always holds are no effect at all.
+    /// What else the spend means to the chain, sorted, so that two spends of one coin with the
+    /// same effects are the same spend to it. A condition is the opcode and the arguments that
+    /// the chain reads. The time locks are the strictest of each kind, as the chain keeps them,
+    /// and one more effect says that the coin has an age, which a birth and a relative lock
+    /// need whatever they say. `Remark`, `Softfork` and a lock that always holds are no effect,
+    /// and neither is what's asserted about the coin itself: that's in `facts`, and it holds
+    /// for every spend of that coin.
     pub effects: Vec<Value>,
     /// The sum of the amounts of the coins that it creates.
     pub created: u128,
@@ -246,26 +258,70 @@ pub fn coin_id(parent_id: &[u8], puzzle_hash: &[u8], amount: u64) -> Vec<u8> {
     hasher.finalize().to_vec()
 }
 
+/// Whether the id can be the id of a coin with the parent, the amount and the puzzle hash: it's
+/// their hash, or one of the three isn't known.
+fn is_id_of(
+    id: Option<&Vec<u8>>,
+    parent_id: Option<&Vec<u8>>,
+    amount: Option<u64>,
+    puzzle_hash: &[u8; 32],
+) -> bool {
+    match (id, parent_id, amount) {
+        (Some(id), Some(parent_id), Some(amount)) => coin_id(parent_id, puzzle_hash, amount) == *id,
+        _ => true,
+    }
+}
+
 /// The time locks of a spend by what they count (`opcode % 4`): seconds or blocks, since the coin
 /// was created or since the chain began.
 #[derive(Debug, Default)]
 struct Locks {
-    /// The latest time that the spend must not come before (80 to 83).
-    from: [Option<u64>; 4],
+    /// The latest time that the spend must not come before (80 to 83). Without such a lock
+    /// it's 0, which says the same: a lock of 0 always holds.
+    from: [u64; 4],
     /// The earliest time that the spend must come before (84 to 87).
     until: [Option<u64>; 4],
 }
 
 impl Locks {
-    /// Whether the spend must come before a time and not before the same time or a later one,
-    /// which the chain refuses whatever the time is.
-    fn impossible(&self) -> bool {
-        (0..4).any(|kind| match (self.from[kind], self.until[kind]) {
-            (Some(from), Some(until)) => until <= from,
-            // An absolute lock is also compared with where the chain began
-            (None, Some(until)) => kind % 2 == 1 && until == 0,
-            _ => false,
-        })
+    /// Whether no time is left for the spend, whatever the coin is and whenever it's spent.
+    /// The chain refuses a spend that must come before a time and not before the same time or
+    /// a later one. It never sees one that must come before its coin was created, since a
+    /// coin with an age is spent no earlier than that.
+    fn impossible(&self, facts: &CoinFacts) -> bool {
+        // Seconds (80 and 81, with their "before") and heights (82 and 83) are two clocks
+        self.leaves_no_time(0, facts.birth_seconds, u64::MAX)
+            || self.leaves_no_time(2, facts.birth_height.map(u64::from), u64::from(u32::MAX))
+    }
+
+    /// The same for one clock, whose relative locks are of the kind and whose absolute ones
+    /// are of the next. `birth` is when the coin was created, where that's asserted, and
+    /// `max` the last time that the clock has.
+    fn leaves_no_time(&self, relative: usize, birth: Option<u64>, max: u64) -> bool {
+        let absolute = relative + 1;
+        let (age, time) = (self.from[relative], self.from[absolute]);
+        let (before_age, before_time) = (self.until[relative], self.until[absolute]);
+
+        // The earliest that the coin can be spent by its age. A coin that isn't known is as
+        // old as it gets. A birth and an age that add up to more than the clock has either
+        // stop at its end or wrap around, as the chain is told to add them
+        // (`check_time_locks`), and wrapped around they leave the birth: so the sum only
+        // counts where it's no more than that
+        let earliest = match birth {
+            Some(birth) => birth
+                .checked_add(age)
+                .filter(|&sum| sum <= max)
+                .unwrap_or(birth),
+            None => age.min((max - age).saturating_add(1)),
+        };
+
+        before_time.is_some_and(|before| before <= time || before <= earliest)
+            || before_age.is_some_and(|before| {
+                before <= age
+                    || birth.is_some_and(|birth| {
+                        u128::from(time) >= u128::from(birth) + u128::from(before)
+                    })
+            })
     }
 }
 
@@ -289,7 +345,7 @@ pub fn judge(
         created: 0,
         facts: CoinFacts::default(),
     };
-    let mut coins: Vec<(&[u8], u64)> = Vec::new();
+    let mut coins: HashSet<(&[u8], u64)> = HashSet::new();
     let mut fees: u64 = 0;
     let mut cost: u64 = 0;
     let mut locks = Locks::default();
@@ -314,7 +370,8 @@ pub fn judge(
                 .ok_or("a condition has too few arguments")
         };
 
-        // How many of the arguments the chain reads. The ones after them mean nothing
+        // How many of the arguments the chain reads. The ones after them mean nothing. An arm
+        // that goes on to the next condition is one whose condition isn't an effect as it is
         let read = match opcode {
             AGG_SIG_PARENT..=AGG_SIG_ME => {
                 let public_key = sized(argument(0)?, 48, "a public key isn't 48 bytes")?;
@@ -333,10 +390,9 @@ pub fn judge(
             CREATE_COIN => {
                 let puzzle_hash = sized(argument(0)?, 32, "a puzzle hash isn't 32 bytes")?;
                 let amount = amount(argument(1)?)?;
-                if coins.contains(&(puzzle_hash, amount)) {
+                if !coins.insert((puzzle_hash, amount)) {
                     return Err("the same coin is created twice");
                 }
-                coins.push((puzzle_hash, amount));
                 spend.created += u128::from(amount);
                 cost = cost.saturating_add(CREATE_COIN_COST);
                 // The memos are for whoever watches the chain, and are kept as they are
@@ -400,30 +456,30 @@ pub fn judge(
             ASSERT_MY_COIN_ID => {
                 let id = sized(argument(0)?, 32, "an asserted id isn't 32 bytes")?;
                 assert_fact(&mut spend.facts.coin_id, id.to_vec())?;
-                1
+                continue;
             }
             ASSERT_MY_PARENT_ID => {
                 let id = sized(argument(0)?, 32, "an asserted id isn't 32 bytes")?;
                 assert_fact(&mut spend.facts.parent_id, id.to_vec())?;
-                1
+                continue;
             }
             ASSERT_MY_PUZZLE_HASH => {
                 let hash = sized(argument(0)?, 32, "an asserted id isn't 32 bytes")?;
                 if hash != puzzle_hash {
                     return Err("another puzzle hash is asserted");
                 }
-                1
+                continue;
             }
             ASSERT_MY_AMOUNT => {
                 let amount = amount(argument(0)?)?;
                 assert_fact(&mut spend.facts.amount, amount)?;
-                1
+                continue;
             }
             ASSERT_MY_BIRTH_SECONDS => {
                 let seconds = amount(argument(0)?)?;
                 assert_fact(&mut spend.facts.birth_seconds, seconds)?;
                 aged = true;
-                1
+                continue;
             }
             ASSERT_MY_BIRTH_HEIGHT => {
                 let Uint::Ok(height) = uint(argument(0)?, 4)? else {
@@ -432,7 +488,7 @@ pub fn judge(
                 let height = u32::try_from(height).map_err(|_| "a height is out of range")?;
                 assert_fact(&mut spend.facts.birth_height, height)?;
                 aged = true;
-                1
+                continue;
             }
             ASSERT_EPHEMERAL => {
                 ephemeral = true;
@@ -444,28 +500,19 @@ pub fn judge(
                 // Seconds are 64 bits and heights 32.
                 let kind = usize::from(opcode % 4);
                 let max_len = if kind < 2 { 8 } else { 4 };
-                let from = opcode < 84;
-                let relative = kind % 2 == 0;
-                match (uint(argument(0)?, max_len)?, from) {
+                match (uint(argument(0)?, max_len)?, opcode < 84) {
                     (Uint::TooLarge, true) => return Err("a time lock never opens"),
                     (Uint::Negative, false) => return Err("a time lock has already closed"),
-                    (Uint::Ok(time), true) => {
-                        locks.from[kind] = Some(locks.from[kind].map_or(time, |at| at.max(time)));
-                    }
+                    (Uint::Ok(time), true) => locks.from[kind] = locks.from[kind].max(time),
                     (Uint::Ok(time), false) => {
                         locks.until[kind] = Some(locks.until[kind].map_or(time, |at| at.min(time)));
                     }
-                    // One that always holds says nothing, except that a relative one is still
-                    // only allowed for a coin with an age
-                    _ if relative => {
-                        aged = true;
-                        spend.effects.push(Value::list([Value::atom([opcode])]));
-                        continue;
-                    }
-                    _ => continue,
+                    // One that always holds says nothing
+                    _ => {}
                 }
-                aged |= relative;
-                1
+                // A relative one is only allowed for a coin with an age, whatever it says
+                aged |= kind % 2 == 0;
+                continue;
             }
             SOFTFORK => {
                 // It says what it costs, in units of 10,000, and nothing else of it is read
@@ -489,11 +536,33 @@ pub fn judge(
     if cost > MAX_BLOCK_COST {
         return Err("the conditions cost more than a block");
     }
-    if locks.impossible() {
-        return Err("two time locks leave no time for the spend");
+    if locks.impossible(&spend.facts) {
+        return Err("the time locks leave no time for the spend");
     }
     if ephemeral && aged {
         return Err("a coin that's created by the same block has no age");
+    }
+
+    // The locks that are left, as the chain keeps them
+    for kind in 0..4 {
+        let opcode = ASSERT_SECONDS_RELATIVE + kind;
+        let lock = |opcode: u8, time: u64| {
+            Value::list([Value::atom([opcode]), Value::int(i128::from(time))])
+        };
+        let from = locks.from[usize::from(kind)];
+        if from > 0 {
+            spend.effects.push(lock(opcode, from));
+        }
+        if let Some(until) = locks.until[usize::from(kind)] {
+            spend.effects.push(lock(opcode + 4, until));
+        }
+    }
+    // And that the coin has an age, in the form of a relative lock that says nothing else:
+    // a spend with it can't be made by the block that creates the coin
+    if aged {
+        spend
+            .effects
+            .push(Value::list([Value::atom([ASSERT_SECONDS_RELATIVE])]));
     }
 
     resolve_coin_id(&mut spend.facts, puzzle_hash, context, output)?;
@@ -507,8 +576,9 @@ pub fn judge(
 /// Looks for what an asserted coin id is the hash of, among the atoms of the arguments and of the
 /// output: a parent id, a puzzle hash and an amount. A puzzle that computes its coin's id asserts
 /// the amount by it as much as by `AssertMyAmount`, and one that computes it with another puzzle
-/// hash than its own asserts an id that its coin can't have. An id that isn't found is taken to
-/// be the coin's, as one from the solution is: the puzzle has no way to tell.
+/// hash than its own asserts an id that its coin can't have. So does one that asserts its parent
+/// and its amount as well, and an id that isn't their hash. An id that isn't found is taken to be
+/// the coin's, as one from the solution is: the puzzle has no way to tell.
 fn resolve_coin_id(
     facts: &mut CoinFacts,
     puzzle_hash: &[u8; 32],
@@ -519,8 +589,24 @@ fn resolve_coin_id(
         return Ok(());
     };
 
-    let mut hashes: Vec<&[u8]> = Vec::new();
-    let mut amounts: Vec<u64> = Vec::new();
+    // With the parent and the amount asserted, there's nothing to look for
+    if facts.parent_id.is_some() && facts.amount.is_some() {
+        return if is_id_of(
+            Some(&id),
+            facts.parent_id.as_ref(),
+            facts.amount,
+            puzzle_hash,
+        ) {
+            Ok(())
+        } else {
+            Err("the asserted coin id isn't of the asserted parent and amount")
+        };
+    }
+
+    // What's asserted comes first, so that it's among the candidates however many there are
+    let parent_id = facts.parent_id.clone();
+    let mut hashes: Vec<&[u8]> = parent_id.iter().map(Vec::as_slice).collect();
+    let mut amounts: Vec<u64> = facts.amount.into_iter().collect();
     for atom in context.atoms().into_iter().chain(output.atoms()) {
         if atom.len() == 32 {
             if !hashes.contains(&atom) && hashes.len() < ID_CANDIDATES {
@@ -532,11 +618,6 @@ fn resolve_coin_id(
         {
             amounts.push(number);
         }
-    }
-    if let Some(amount) = facts.amount
-        && !amounts.contains(&amount)
-    {
-        amounts.push(amount);
     }
 
     // With the puzzle's own hash first, which is the only one that the coin can have
@@ -574,6 +655,7 @@ mod tests {
     use super::*;
 
     const HASH: [u8; 32] = [7; 32];
+    const NO_TIME: &str = "the time locks leave no time for the spend";
 
     fn condition(opcode: u8, arguments: impl IntoIterator<Item = Value>) -> Value {
         Value::list(std::iter::once(Value::int(i128::from(opcode))).chain(arguments))
@@ -661,12 +743,112 @@ mod tests {
         // An id that can't be opened says nothing more
         let spend = judge(&id(&HASH, 999), &HASH, &context, &mut Keys::default()).unwrap();
         assert_eq!(spend.facts.amount, None);
+        let unknown = spend.facts;
 
         // One that's computed with another puzzle hash isn't this coin's
         let context = Value::list([Value::atom(parent), Value::int(1000), Value::atom([9; 32])]);
         assert_eq!(
             judge(&id(&[9; 32], 1000), &HASH, &context, &mut Keys::default()).unwrap_err(),
             "the asserted coin id is of another puzzle hash"
+        );
+
+        // An id that isn't opened is still the id of one parent and one amount, which another
+        // spend of the coin can't assert to be others
+        let parts = |parent: [u8; 32], amount| CoinFacts {
+            parent_id: Some(parent.to_vec()),
+            amount: Some(amount),
+            ..CoinFacts::default()
+        };
+        assert!(unknown.agrees_with(&parts(parent, 999), &HASH));
+        assert!(parts(parent, 999).agrees_with(&unknown, &HASH));
+        assert!(!unknown.agrees_with(&parts(parent, 1000), &HASH));
+        assert!(!unknown.agrees_with(&parts([4; 32], 999), &HASH));
+        assert!(!unknown.agrees_with(&parts(parent, 999), &[8; 32]));
+        // One part alone leaves the other open
+        let parent_only = CoinFacts {
+            parent_id: Some(vec![4; 32]),
+            ..CoinFacts::default()
+        };
+        assert!(unknown.agrees_with(&parent_only, &HASH));
+        // And the id of one spend with the parent of another and the amount of a third
+        let mut merged = unknown.clone();
+        merged.add(parent_only);
+        let amount_only = |amount| CoinFacts {
+            amount: Some(amount),
+            ..CoinFacts::default()
+        };
+        assert!(!merged.agrees_with(&amount_only(999), &HASH));
+    }
+
+    #[test]
+    fn an_asserted_coin_id_is_the_id_of_the_parent_and_the_amount_that_are_asserted() {
+        let parent = [3; 32];
+        let spend = |id: Vec<u8>, parent: Option<[u8; 32]>, amount: Option<i128>| {
+            judge_list(
+                [condition(ASSERT_MY_COIN_ID, [Value::atom(id)])]
+                    .into_iter()
+                    .chain(
+                        parent.map(|parent| condition(ASSERT_MY_PARENT_ID, [Value::atom(parent)])),
+                    )
+                    .chain(amount.map(|amount| condition(ASSERT_MY_AMOUNT, [Value::int(amount)]))),
+            )
+        };
+        let other = "the asserted coin id isn't of the asserted parent and amount";
+
+        // Nothing has to be found for it: the parts are asserted, in any order
+        let id = coin_id(&parent, &HASH, 1000);
+        assert!(spend(id.clone(), Some(parent), Some(1000)).is_ok());
+        assert_eq!(
+            spend(id.clone(), Some(parent), Some(999)).unwrap_err(),
+            other
+        );
+        assert_eq!(
+            spend(id.clone(), Some([4; 32]), Some(1000)).unwrap_err(),
+            other
+        );
+        assert_eq!(
+            spend(coin_id(&parent, &[9; 32], 1000), Some(parent), Some(1000)).unwrap_err(),
+            other
+        );
+        assert_eq!(
+            judge_list([
+                condition(ASSERT_MY_AMOUNT, [Value::int(999)]),
+                condition(ASSERT_MY_PARENT_ID, [Value::atom(parent)]),
+                condition(ASSERT_MY_COIN_ID, [Value::atom(id.clone())]),
+            ])
+            .unwrap_err(),
+            other
+        );
+
+        // With one of them asserted, the other is the one that the id is found to be of, and
+        // an id that's found to be of another is refused as before
+        let found = spend(id.clone(), Some(parent), None).unwrap();
+        assert_eq!(found.facts.amount, None);
+        let context = Value::list([Value::int(1000)]);
+        let found = judge(
+            &Value::list([
+                condition(ASSERT_MY_COIN_ID, [Value::atom(id.clone())]),
+                condition(ASSERT_MY_PARENT_ID, [Value::atom(parent)]),
+            ]),
+            &HASH,
+            &context,
+            &mut Keys::default(),
+        )
+        .unwrap();
+        assert_eq!(found.facts.amount, Some(1000));
+        let context = Value::list([Value::atom(parent), Value::int(1000)]);
+        assert_eq!(
+            judge(
+                &Value::list([
+                    condition(ASSERT_MY_COIN_ID, [Value::atom(id)]),
+                    condition(ASSERT_MY_AMOUNT, [Value::int(999)]),
+                ]),
+                &HASH,
+                &context,
+                &mut Keys::default(),
+            )
+            .unwrap_err(),
+            "two assertions about the coin disagree"
         );
     }
 
@@ -699,9 +881,9 @@ mod tests {
             amount,
             ..CoinFacts::default()
         };
-        assert!(amount(Some(1)).agrees_with(&amount(Some(1))));
-        assert!(amount(Some(1)).agrees_with(&amount(None)));
-        assert!(!amount(Some(1)).agrees_with(&amount(Some(2))));
+        assert!(amount(Some(1)).agrees_with(&amount(Some(1)), &HASH));
+        assert!(amount(Some(1)).agrees_with(&amount(None), &HASH));
+        assert!(!amount(Some(1)).agrees_with(&amount(Some(2)), &HASH));
     }
 
     #[test]
@@ -714,11 +896,13 @@ mod tests {
 
         let early = born(ASSERT_MY_BIRTH_HEIGHT, 5);
         assert_eq!(early.birth_height, Some(5));
-        assert!(!early.agrees_with(&born(ASSERT_MY_BIRTH_HEIGHT, 6)));
-        assert!(early.agrees_with(&born(ASSERT_MY_BIRTH_HEIGHT, 5)));
+        assert!(!early.agrees_with(&born(ASSERT_MY_BIRTH_HEIGHT, 6), &HASH));
+        assert!(early.agrees_with(&born(ASSERT_MY_BIRTH_HEIGHT, 5), &HASH));
         // A height and a time are two things
-        assert!(early.agrees_with(&born(ASSERT_MY_BIRTH_SECONDS, 6)));
-        assert!(!born(ASSERT_MY_BIRTH_SECONDS, 5).agrees_with(&born(ASSERT_MY_BIRTH_SECONDS, 6)));
+        assert!(early.agrees_with(&born(ASSERT_MY_BIRTH_SECONDS, 6), &HASH));
+        assert!(
+            !born(ASSERT_MY_BIRTH_SECONDS, 5).agrees_with(&born(ASSERT_MY_BIRTH_SECONDS, 6), &HASH)
+        );
 
         for opcode in [ASSERT_MY_BIRTH_HEIGHT, ASSERT_MY_BIRTH_SECONDS] {
             assert_eq!(
@@ -889,16 +1073,12 @@ mod tests {
                 ((until, 100), (from, 100)),
                 ((from, 100), (until, 50)),
             ] {
-                assert_eq!(
-                    locks(&[first, second]).unwrap_err(),
-                    "two time locks leave no time for the spend",
-                    "{from}"
-                );
+                assert_eq!(locks(&[first, second]).unwrap_err(), NO_TIME, "{from}");
             }
             // The strictest of each counts
             assert_eq!(
                 locks(&[(from, 10), (until, 200), (from, 150), (until, 120)]).unwrap_err(),
-                "two time locks leave no time for the spend",
+                NO_TIME,
                 "{from}"
             );
             // Another kind is another clock
@@ -906,20 +1086,104 @@ mod tests {
             assert!(locks(&[(from, 100), (other, 100)]).is_ok(), "{from}");
         }
 
-        // Before the start of the chain is never, and before a coin's own start is left to the
-        // chain
-        for until in [85, 87] {
-            assert_eq!(
-                locks(&[(until, 0)]).unwrap_err(),
-                "two time locks leave no time for the spend"
-            );
-        }
-        for until in [84, 86] {
-            assert!(locks(&[(until, 0)]).is_ok());
+        // Before the start of the chain is never, and neither is before a coin's own start
+        for until in 84..=ASSERT_BEFORE_HEIGHT_ABSOLUTE {
+            assert_eq!(locks(&[(until, 0)]).unwrap_err(), NO_TIME, "{until}");
+            assert!(locks(&[(until, 1)]).is_ok(), "{until}");
         }
 
         // A lock that always holds isn't one
-        assert!(locks(&[(ASSERT_SECONDS_RELATIVE, -1), (84, 0)]).is_ok());
+        assert!(locks(&[(ASSERT_SECONDS_RELATIVE, -1), (84, 1)]).is_ok());
+        assert!(locks(&[(83, -1), (ASSERT_BEFORE_HEIGHT_ABSOLUTE, 1)]).is_ok());
+    }
+
+    #[test]
+    fn a_coin_is_not_spent_before_it_is_created() {
+        let locks = |locks: &[(u8, i128)]| {
+            judge_list(
+                locks
+                    .iter()
+                    .map(|&(opcode, time)| condition(opcode, [Value::int(time)])),
+            )
+        };
+        // For each clock: the relative "not before", the absolute one, the two "before", and
+        // the birth
+        for (age, time, before_age, before_time, birth) in [
+            (ASSERT_SECONDS_RELATIVE, 81, 84, 85, ASSERT_MY_BIRTH_SECONDS),
+            (
+                82,
+                83,
+                86,
+                ASSERT_BEFORE_HEIGHT_ABSOLUTE,
+                ASSERT_MY_BIRTH_HEIGHT,
+            ),
+        ] {
+            // A coin that's 50 old is spent at 50 at the earliest
+            assert_eq!(
+                locks(&[(age, 50), (before_time, 50)]).unwrap_err(),
+                NO_TIME,
+                "{age}"
+            );
+            assert!(locks(&[(age, 50), (before_time, 51)]).is_ok(), "{age}");
+            // One that's created at 100 is spent at 100 at the earliest, and later if it has
+            // to have an age
+            assert_eq!(
+                locks(&[(birth, 100), (before_time, 100)]).unwrap_err(),
+                NO_TIME,
+                "{age}"
+            );
+            assert!(locks(&[(birth, 100), (before_time, 101)]).is_ok(), "{age}");
+            assert_eq!(
+                locks(&[(birth, 100), (age, 50), (before_time, 150)]).unwrap_err(),
+                NO_TIME,
+                "{age}"
+            );
+            assert!(
+                locks(&[(birth, 100), (age, 50), (before_time, 151)]).is_ok(),
+                "{age}"
+            );
+            // And before it's 50 old, which is before 150
+            assert_eq!(
+                locks(&[(birth, 100), (before_age, 50), (time, 150)]).unwrap_err(),
+                NO_TIME,
+                "{age}"
+            );
+            assert!(
+                locks(&[(birth, 100), (before_age, 50), (time, 149)]).is_ok(),
+                "{age}"
+            );
+            // Without the birth, the coin can be as old or as new as the locks need it
+            assert!(locks(&[(before_age, 50), (time, 150)]).is_ok(), "{age}");
+            assert!(
+                locks(&[(before_time, 50), (before_age, 1)]).is_ok(),
+                "{age}"
+            );
+            // The other clock's birth says nothing
+            let other = if birth == ASSERT_MY_BIRTH_HEIGHT {
+                ASSERT_MY_BIRTH_SECONDS
+            } else {
+                ASSERT_MY_BIRTH_HEIGHT
+            };
+            assert!(locks(&[(other, 100), (before_time, 50)]).is_ok(), "{age}");
+        }
+
+        // An age of more than half of all blocks wraps around for a coin that's created late
+        // enough, where the chain adds them that way: what's left is that it's spent after
+        // it's created
+        let late = 0xffff_ff00;
+        assert!(locks(&[(82, late), (ASSERT_BEFORE_HEIGHT_ABSOLUTE, late)]).is_ok());
+        assert_eq!(
+            locks(&[(82, late), (ASSERT_BEFORE_HEIGHT_ABSOLUTE, 0x100)]).unwrap_err(),
+            NO_TIME
+        );
+        assert!(
+            locks(&[
+                (ASSERT_MY_BIRTH_HEIGHT, 0x200),
+                (82, late),
+                (ASSERT_BEFORE_HEIGHT_ABSOLUTE, 0x201)
+            ])
+            .is_ok()
+        );
     }
 
     #[test]
@@ -954,18 +1218,22 @@ mod tests {
         // What follows the arguments that a condition takes isn't an effect
         assert_eq!(
             effects(vec![condition(
-                ASSERT_MY_AMOUNT,
+                RESERVE_FEE,
                 [Value::int(1), Value::int(1000)]
             )]),
-            effects(vec![condition(ASSERT_MY_AMOUNT, [Value::int(1)])])
+            effects(vec![condition(RESERVE_FEE, [Value::int(1)])])
         );
         assert_eq!(
             effects(vec![condition(ASSERT_EPHEMERAL, [Value::int(9)])]),
             effects(vec![condition(ASSERT_EPHEMERAL, [])])
         );
         assert_ne!(
-            effects(vec![condition(ASSERT_MY_AMOUNT, [Value::int(1)])]),
-            effects(vec![condition(ASSERT_MY_AMOUNT, [Value::int(2)])])
+            effects(vec![condition(RESERVE_FEE, [Value::int(1)])]),
+            effects(vec![condition(RESERVE_FEE, [Value::int(2)])])
+        );
+        assert_eq!(
+            effects(vec![condition(RESERVE_FEE, [Value::int(1)])]).len(),
+            1
         );
 
         // The memos of a coin are, and what follows them isn't
@@ -984,16 +1252,100 @@ mod tests {
             coin(vec![memos(1), Value::int(6)])
         );
         assert_eq!(coin(vec![Value::nil(), Value::int(5)]), coin(vec![]));
+    }
 
-        // An absolute lock that always holds says nothing, and a relative one only that the
-        // coin has an age
-        assert!(effects(vec![condition(81, [Value::int(-1)])]).is_empty());
-        assert!(effects(vec![condition(87, [Value::int(0x1_0000_0000)])]).is_empty());
+    #[test]
+    fn what_is_asserted_about_the_coin_is_a_fact_and_no_effect() {
+        let parent = [3; 32];
+        let id = coin_id(&parent, &HASH, 1000);
+        let by_id = judge_list([
+            condition(ASSERT_MY_COIN_ID, [Value::atom(id.clone())]),
+            condition(CREATE_COIN_ANNOUNCEMENT, [Value::atom(id)]),
+        ])
+        .unwrap();
+        let by_parts = judge_list([
+            condition(ASSERT_MY_PARENT_ID, [Value::atom(parent)]),
+            condition(ASSERT_MY_PUZZLE_HASH, [Value::atom(HASH)]),
+            condition(ASSERT_MY_AMOUNT, [Value::int(1000)]),
+            condition(
+                CREATE_COIN_ANNOUNCEMENT,
+                [Value::atom(coin_id(&parent, &HASH, 1000))],
+            ),
+        ])
+        .unwrap();
+        // One coin, named in two ways, and the same announcement
+        assert_ne!(by_id.facts, by_parts.facts);
+        assert!(by_id.facts.agrees_with(&by_parts.facts, &HASH));
+        assert_eq!(by_id.effects, by_parts.effects);
+        assert_eq!(by_id.effects.len(), 1);
+    }
+
+    #[test]
+    fn the_time_locks_are_effects_as_the_chain_keeps_them() {
+        let effects = |locks: &[(u8, i128)]| {
+            judge_list(
+                locks
+                    .iter()
+                    .map(|&(opcode, time)| condition(opcode, [Value::int(time)])),
+            )
+            .unwrap()
+            .effects
+        };
+
+        // An absolute lock that always holds says nothing: a negative one, one of 0, and a
+        // "before" that's past the end
+        assert!(effects(&[(81, -1)]).is_empty());
+        assert!(effects(&[(81, 0)]).is_empty());
+        assert!(effects(&[(83, 0)]).is_empty());
+        assert!(effects(&[(ASSERT_BEFORE_HEIGHT_ABSOLUTE, 0x1_0000_0000)]).is_empty());
+        assert_eq!(effects(&[(83, 1)]).len(), 1);
+        assert_ne!(effects(&[(83, 1)]), effects(&[(83, 2)]));
+        assert_ne!(effects(&[(83, 1)]), effects(&[(81, 1)]));
+
+        // A relative one says that the coin has an age, and so does a birth
+        let aged = effects(&[(82, -1)]);
+        assert_eq!(aged.len(), 1);
+        for same in [
+            [(82, -2)],
+            [(82, 0)],
+            [(ASSERT_SECONDS_RELATIVE, 0)],
+            [(86, 0x1_0000_0000)],
+            [(ASSERT_MY_BIRTH_HEIGHT, 5)],
+            [(ASSERT_MY_BIRTH_SECONDS, 5)],
+        ] {
+            assert_eq!(effects(&same), aged, "{same:?}");
+        }
+        assert_eq!(effects(&[(82, 5)]).len(), 2);
         assert_eq!(
-            effects(vec![condition(82, [Value::int(-1)])]),
-            effects(vec![condition(82, [Value::int(-2)])])
+            effects(&[(82, 5), (ASSERT_SECONDS_RELATIVE, -1)]),
+            effects(&[(82, 5)])
         );
-        assert_eq!(effects(vec![condition(82, [Value::int(-1)])]).len(), 1);
+
+        // The strictest lock of a kind is the one that counts
+        for from in ASSERT_SECONDS_RELATIVE..=83 {
+            let until = from + 4;
+            assert_eq!(
+                effects(&[(from, 5), (from, 3)]),
+                effects(&[(from, 5)]),
+                "{from}"
+            );
+            assert_ne!(
+                effects(&[(from, 5), (from, 7)]),
+                effects(&[(from, 5)]),
+                "{from}"
+            );
+            assert_eq!(
+                effects(&[(until, 5), (until, 7)]),
+                effects(&[(until, 5)]),
+                "{from}"
+            );
+            assert_ne!(
+                effects(&[(until, 5), (until, 3)]),
+                effects(&[(until, 5)]),
+                "{from}"
+            );
+            assert_ne!(effects(&[(until, 5)]), effects(&[(from, 5)]), "{from}");
+        }
     }
 
     #[test]
