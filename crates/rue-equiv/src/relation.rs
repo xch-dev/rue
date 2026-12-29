@@ -26,58 +26,227 @@ pub enum Verdict {
 /// allowed-difference exception applies only to malformed solutions.
 ///
 /// The reference is the debug build; the other is the release build. On a malformed solution,
-/// the debug build may fail where the release build succeeds (an operator got an atom for a
-/// pair or the reverse); this is a documented difference. The reverse (debug succeeds, release
-/// fails) is always a difference.
+/// either build may fail with a wrong-shape error where the other succeeds: the optimizer
+/// trusts declared types and may evaluate an operation the debug build skips (or vice versa).
+/// This is a documented difference for malformed inputs only; on typed solutions any
+/// success/failure mismatch is a difference.
 ///
 /// `OutputTooLarge` means the program succeeded but the output exceeded the reading limits.
-/// Two large outputs are Same (both hit the same limit). A large output against a failure is
-/// Different (one succeeded, one failed). A large output against a normal output is Different
-/// (the outputs can't be compared, but one was too large and the other wasn't).
+/// Two large outputs are Inconclusive (they can't be compared). A large output against a
+/// failure is Different (one succeeded, one failed).
 pub fn compare_outcomes(reference: &RunOutcome, other: &RunOutcome, malformed: bool) -> Verdict {
-    // Cost limit on either side: inconclusive
-    if matches!(reference, RunOutcome::CostExceeded) || matches!(other, RunOutcome::CostExceeded) {
-        return Verdict::Inconclusive;
-    }
-
-    // Function value on either side: not comparable
-    if matches!(reference, RunOutcome::FunctionValue) || matches!(other, RunOutcome::FunctionValue)
-    {
-        return Verdict::NotComparable;
-    }
-
+    use RunOutcome::{
+        CostExceeded, Failed, FunctionValue, Output, OutputTooLarge, ResourceLimit, WrongShape,
+    };
     match (reference, other) {
-        // Both succeed: outputs must be equal
-        (RunOutcome::Output(a), RunOutcome::Output(b)) => {
-            if a == b {
-                Verdict::Same
-            } else {
-                Verdict::Different
-            }
-        }
-        // Both hit the output size limit: both succeeded, treat as Same
-        (RunOutcome::OutputTooLarge, RunOutcome::OutputTooLarge) => Verdict::Same,
-        // One succeeded with a large output, the other failed: Different
-        (RunOutcome::OutputTooLarge, RunOutcome::Failed) => Verdict::Different,
-        (RunOutcome::Failed, RunOutcome::OutputTooLarge) => Verdict::Different,
-        // One succeeded with a large output, the other succeeded normally: Different
-        (RunOutcome::OutputTooLarge, RunOutcome::Output(_)) => Verdict::Different,
-        (RunOutcome::Output(_), RunOutcome::OutputTooLarge) => Verdict::Different,
-        // Reference succeeds, other fails: always different
-        (RunOutcome::Output(_), RunOutcome::Failed) => Verdict::Different,
-        // Reference fails, other succeeds: allowed on malformed solutions (type error),
-        // different on typed ones
-        (RunOutcome::Failed, RunOutcome::Output(_)) => {
-            if malformed {
-                Verdict::AllowedDifference
-            } else {
-                Verdict::Different
-            }
-        }
-        // Both fail: same (which failure doesn't matter)
-        (RunOutcome::Failed, RunOutcome::Failed) => Verdict::Same,
-        // CostExceeded and FunctionValue already handled above
-        (RunOutcome::CostExceeded, _) | (_, RunOutcome::CostExceeded) => Verdict::Inconclusive,
-        (RunOutcome::FunctionValue, _) | (_, RunOutcome::FunctionValue) => Verdict::NotComparable,
+        (FunctionValue, _) | (_, FunctionValue) => Verdict::NotComparable,
+        // The reference ran out, so nothing is known about it
+        (CostExceeded | ResourceLimit, _) => Verdict::Inconclusive,
+        // The reference finished within the limits and the other didn't
+        (Output(_) | OutputTooLarge, CostExceeded | ResourceLimit) => Verdict::Different,
+        (_, CostExceeded | ResourceLimit) => Verdict::Inconclusive,
+        (Output(a), Output(b)) if a == b => Verdict::Same,
+        // Both succeeded, and neither output was compared
+        (OutputTooLarge, OutputTooLarge) => Verdict::Inconclusive,
+        (Failed | WrongShape, Failed | WrongShape) => Verdict::Same,
+        // On a malformed solution, either side may fail with a wrong-shape error where the
+        // other succeeds: the optimizer trusts declared types.
+        (WrongShape, Output(_) | OutputTooLarge) if malformed => Verdict::AllowedDifference,
+        (Output(_) | OutputTooLarge, WrongShape) if malformed => Verdict::AllowedDifference,
+        _ => Verdict::Different,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rue_attack::Value;
+
+    fn output() -> RunOutcome {
+        RunOutcome::Output(Value::nil())
+    }
+
+    fn other_output() -> RunOutcome {
+        RunOutcome::Output(Value::int(1))
+    }
+
+    #[test]
+    fn same_output_is_same() {
+        assert_eq!(compare_outcomes(&output(), &output(), false), Verdict::Same);
+    }
+
+    #[test]
+    fn different_outputs_are_different() {
+        assert_eq!(
+            compare_outcomes(&output(), &other_output(), false),
+            Verdict::Different
+        );
+    }
+
+    #[test]
+    fn both_failed_is_same() {
+        assert_eq!(
+            compare_outcomes(&RunOutcome::Failed, &RunOutcome::Failed, false),
+            Verdict::Same
+        );
+        assert_eq!(
+            compare_outcomes(&RunOutcome::WrongShape, &RunOutcome::Failed, false),
+            Verdict::Same
+        );
+    }
+
+    #[test]
+    fn reference_succeeds_other_fails_is_different() {
+        // N1: a release build that never finishes must be caught
+        assert_eq!(
+            compare_outcomes(&output(), &RunOutcome::Failed, false),
+            Verdict::Different
+        );
+        assert_eq!(
+            compare_outcomes(&output(), &RunOutcome::CostExceeded, false),
+            Verdict::Different
+        );
+        assert_eq!(
+            compare_outcomes(&output(), &RunOutcome::ResourceLimit, false),
+            Verdict::Different
+        );
+    }
+
+    #[test]
+    fn reference_fails_other_succeeds_typed_is_different() {
+        assert_eq!(
+            compare_outcomes(&RunOutcome::Failed, &output(), false),
+            Verdict::Different
+        );
+        assert_eq!(
+            compare_outcomes(&RunOutcome::WrongShape, &output(), false),
+            Verdict::Different
+        );
+    }
+
+    #[test]
+    fn wrong_shape_on_malformed_is_allowed() {
+        // C2: only WrongShape is allowed, not a dropped guard (Failed)
+        assert_eq!(
+            compare_outcomes(&RunOutcome::WrongShape, &output(), true),
+            Verdict::AllowedDifference
+        );
+        // N5: the reverse is also allowed (eager optimizer trusts declared types)
+        assert_eq!(
+            compare_outcomes(&output(), &RunOutcome::WrongShape, true),
+            Verdict::AllowedDifference
+        );
+        // But a regular failure is not allowed, even on malformed
+        assert_eq!(
+            compare_outcomes(&RunOutcome::Failed, &output(), true),
+            Verdict::Different
+        );
+        assert_eq!(
+            compare_outcomes(&output(), &RunOutcome::Failed, true),
+            Verdict::Different
+        );
+    }
+
+    #[test]
+    fn cost_exceeded_on_reference_is_inconclusive() {
+        assert_eq!(
+            compare_outcomes(&RunOutcome::CostExceeded, &output(), false),
+            Verdict::Inconclusive
+        );
+        assert_eq!(
+            compare_outcomes(&RunOutcome::CostExceeded, &RunOutcome::Failed, false),
+            Verdict::Inconclusive
+        );
+    }
+
+    #[test]
+    fn cost_exceeded_on_other_when_reference_finished_is_different() {
+        // N1: debug succeeded, release ran out of cost — this is a real difference
+        assert_eq!(
+            compare_outcomes(&output(), &RunOutcome::CostExceeded, false),
+            Verdict::Different
+        );
+    }
+
+    #[test]
+    fn cost_exceeded_on_other_when_reference_also_ran_out_is_inconclusive() {
+        assert_eq!(
+            compare_outcomes(&RunOutcome::Failed, &RunOutcome::CostExceeded, false),
+            Verdict::Inconclusive
+        );
+    }
+
+    #[test]
+    fn resource_limit_behaves_like_cost_exceeded() {
+        assert_eq!(
+            compare_outcomes(&RunOutcome::ResourceLimit, &output(), false),
+            Verdict::Inconclusive
+        );
+        assert_eq!(
+            compare_outcomes(&output(), &RunOutcome::ResourceLimit, false),
+            Verdict::Different
+        );
+    }
+
+    #[test]
+    fn two_large_outputs_are_inconclusive() {
+        // N3: two different large outputs can't be compared
+        assert_eq!(
+            compare_outcomes(
+                &RunOutcome::OutputTooLarge,
+                &RunOutcome::OutputTooLarge,
+                false
+            ),
+            Verdict::Inconclusive
+        );
+    }
+
+    #[test]
+    fn large_output_vs_failure_is_different() {
+        assert_eq!(
+            compare_outcomes(&RunOutcome::OutputTooLarge, &RunOutcome::Failed, false),
+            Verdict::Different
+        );
+        assert_eq!(
+            compare_outcomes(&RunOutcome::Failed, &RunOutcome::OutputTooLarge, false),
+            Verdict::Different
+        );
+    }
+
+    #[test]
+    fn large_output_vs_normal_output_is_different() {
+        assert_eq!(
+            compare_outcomes(&RunOutcome::OutputTooLarge, &output(), false),
+            Verdict::Different
+        );
+        assert_eq!(
+            compare_outcomes(&output(), &RunOutcome::OutputTooLarge, false),
+            Verdict::Different
+        );
+    }
+
+    #[test]
+    fn large_output_vs_wrong_shape_on_malformed_is_allowed() {
+        // N4: on malformed, wrong shape is allowed regardless of output size
+        assert_eq!(
+            compare_outcomes(&RunOutcome::WrongShape, &RunOutcome::OutputTooLarge, true),
+            Verdict::AllowedDifference
+        );
+        assert_eq!(
+            compare_outcomes(&RunOutcome::OutputTooLarge, &RunOutcome::WrongShape, true),
+            Verdict::AllowedDifference
+        );
+    }
+
+    #[test]
+    fn function_value_is_not_comparable() {
+        assert_eq!(
+            compare_outcomes(&RunOutcome::FunctionValue, &output(), false),
+            Verdict::NotComparable
+        );
+        assert_eq!(
+            compare_outcomes(&output(), &RunOutcome::FunctionValue, false),
+            Verdict::NotComparable
+        );
     }
 }

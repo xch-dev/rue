@@ -659,7 +659,9 @@ impl Search<'_> {
             self.runner
                 .run(self.program, &arguments)
                 .map_err(|failure| match failure {
-                    RunFailure::Failed => "the puzzle fails",
+                    RunFailure::Failed | RunFailure::WrongShape | RunFailure::ResourceLimit => {
+                        "the puzzle fails"
+                    }
                     RunFailure::CostExceeded => "the run costs too much",
                     RunFailure::OutputTooLarge => "the output is too large",
                 })?;

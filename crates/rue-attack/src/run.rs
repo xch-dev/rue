@@ -35,6 +35,10 @@ const SECP_VERIFY_COST: u64 = 1_300_000;
 pub enum RunFailure {
     /// The program raised, or an operator failed.
     Failed,
+    /// An operator got a pair for an atom, or an atom for a pair.
+    WrongShape,
+    /// The allocator or a stack of `clvmr` ran out, which isn't what the program says.
+    ResourceLimit,
     /// The run cost more than the limit.
     CostExceeded,
     /// The output is too large to be read: too many nodes, too many bytes, or nested too deep.
@@ -179,7 +183,7 @@ impl Runner {
                     .saturating_add(self.failed_verification(&error))
                     .min(self.max_cost);
                 self.spent = self.spent.saturating_add(cost);
-                Err(RunFailure::Failed)
+                Err(classify(&error))
             }
         }
     }
@@ -203,6 +207,27 @@ impl Runner {
             EvalErr::Secp256Failed(_) => SECP_VERIFY_COST,
             _ => 0,
         }
+    }
+}
+
+fn classify(error: &EvalErr) -> RunFailure {
+    match error {
+        EvalErr::PathIntoAtom => RunFailure::WrongShape,
+        // Only these: the same error is raised for a bad point or an operand that's too long
+        EvalErr::InvalidOpArg(_, message)
+            if message.ends_with("on list")
+                || message.ends_with("of non-cons")
+                || message.starts_with("Requires Int Argument")
+                || message.ends_with("requires an atom") =>
+        {
+            RunFailure::WrongShape
+        }
+        EvalErr::OutOfMemory
+        | EvalErr::TooManyPairs
+        | EvalErr::TooManyAtoms
+        | EvalErr::ValueStackLimitReached(_)
+        | EvalErr::EnvironmentStackLimitReached(_) => RunFailure::ResourceLimit,
+        _ => RunFailure::Failed,
     }
 }
 

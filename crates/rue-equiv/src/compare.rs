@@ -53,6 +53,8 @@ fn run_outcome(runner: &mut Runner, program: clvmr::NodePtr, arguments: &Value) 
     match runner.run(program, arguments) {
         Ok(output) => RunOutcome::Output(output),
         Err(rue_attack::RunFailure::Failed) => RunOutcome::Failed,
+        Err(rue_attack::RunFailure::WrongShape) => RunOutcome::WrongShape,
+        Err(rue_attack::RunFailure::ResourceLimit) => RunOutcome::ResourceLimit,
         Err(rue_attack::RunFailure::CostExceeded) => RunOutcome::CostExceeded,
         Err(rue_attack::RunFailure::OutputTooLarge) => RunOutcome::OutputTooLarge,
     }
@@ -105,7 +107,7 @@ fn compare_entrypoint(
     let mut total_cost: u64 = 0;
 
     // Typed solutions
-    for _ in 0..config.typed_runs {
+    for run in 0..config.typed_runs {
         if total_cost >= config.max_total_cost {
             report.typed.inconclusive += 1;
             break;
@@ -114,7 +116,16 @@ fn compare_entrypoint(
         // Generate curried values (owner side) and solution values (attacker side)
         let curried: Vec<Value> = curried_params
             .iter()
-            .map(|parameter| generator.typed(parameter.shape, Side::Owner))
+            .map(|parameter| {
+                generator.typed(
+                    parameter.shape,
+                    if run % 2 == 0 {
+                        Side::Owner
+                    } else {
+                        Side::Attacker
+                    },
+                )
+            })
             .collect();
         let values: Vec<Value> = solution_params
             .iter()
@@ -141,7 +152,7 @@ fn compare_entrypoint(
     }
 
     // Malformed solutions: start from typed ones and malform them
-    for _ in 0..config.malformed_runs {
+    for run in 0..config.malformed_runs {
         if total_cost >= config.max_total_cost {
             report.malformed.inconclusive += 1;
             break;
@@ -149,7 +160,16 @@ fn compare_entrypoint(
 
         let curried: Vec<Value> = curried_params
             .iter()
-            .map(|parameter| generator.typed(parameter.shape, Side::Owner))
+            .map(|parameter| {
+                generator.typed(
+                    parameter.shape,
+                    if run % 2 == 0 {
+                        Side::Owner
+                    } else {
+                        Side::Attacker
+                    },
+                )
+            })
             .collect();
         let values: Vec<Value> = solution_params
             .iter()
@@ -209,8 +229,8 @@ fn record(
     }
 
     match reference {
-        RunOutcome::Output(_) => counts.accepted += 1,
-        RunOutcome::Failed | RunOutcome::OutputTooLarge => counts.refused += 1,
-        RunOutcome::CostExceeded | RunOutcome::FunctionValue => {}
+        RunOutcome::Output(_) | RunOutcome::OutputTooLarge => counts.accepted += 1,
+        RunOutcome::Failed | RunOutcome::WrongShape => counts.refused += 1,
+        RunOutcome::CostExceeded | RunOutcome::ResourceLimit | RunOutcome::FunctionValue => {}
     }
 }

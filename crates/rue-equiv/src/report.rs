@@ -11,6 +11,10 @@ pub enum RunOutcome {
     Output(Value),
     /// The program raised or an operator failed.
     Failed,
+    /// An operator got a pair for an atom, or an atom for a pair.
+    WrongShape,
+    /// `clvmr` ran out of memory or stack.
+    ResourceLimit,
     /// The run cost more than the limit.
     CostExceeded,
     /// The output is too large to read.
