@@ -1,7 +1,10 @@
 //! The comparison engine: run both builds on generated solutions and compare.
 
 use clvmr::error::EvalErr;
-use rue_attack::{Generator, Pool, Rng, Runner, Side, Target, Value, public_keys};
+use rue_attack::{
+    AtomShape, Generator, Parameter, Pool, Rng, Runner, Shape, ShapeId, Shapes, Side, Target,
+    Value, public_keys,
+};
 
 use crate::{
     ClassCounts, Difference, EntrypointReport, Report, RunOutcome, SolutionKind, Verdict,
@@ -54,10 +57,57 @@ fn run_outcome(runner: &mut Runner, program: clvmr::NodePtr, arguments: &Value) 
         Ok(output) => RunOutcome::Output(output),
         Err(rue_attack::RunFailure::Failed) => RunOutcome::Failed,
         Err(rue_attack::RunFailure::WrongShape) => RunOutcome::WrongShape,
+        Err(rue_attack::RunFailure::MissingValue) => RunOutcome::MissingValue,
         Err(rue_attack::RunFailure::ResourceLimit) => RunOutcome::ResourceLimit,
         Err(rue_attack::RunFailure::CostExceeded) => RunOutcome::CostExceeded,
         Err(rue_attack::RunFailure::OutputTooLarge) => RunOutcome::OutputTooLarge,
     }
+}
+
+/// Integers that a guard on a curried value is likely to be about.
+const EDGES: [i128; 8] = [
+    0,
+    -1,
+    1,
+    0x1_0000_0000_0000_0000,
+    101,
+    -1000,
+    0xffff_ffff_ffff_ffff,
+    1000,
+];
+
+/// The curried values of a run. Half of the runs have what an owner would choose, a quarter have
+/// anything of the type, and a quarter have the same edge value for every integer, in turn, so
+/// that none of the edges is left to chance.
+fn curry(generator: &mut Generator<'_>, parameters: &[Parameter], run: u64) -> Vec<Value> {
+    let side = if run.is_multiple_of(2) {
+        Side::Owner
+    } else {
+        Side::Attacker
+    };
+    let edge = EDGES[(run / 4) as usize % EDGES.len()];
+    parameters
+        .iter()
+        .map(|parameter| {
+            if run % 4 == 1 && is_int(generator.shapes, parameter.shape) {
+                Value::int(edge)
+            } else {
+                generator.typed(parameter.shape, side)
+            }
+        })
+        .collect()
+}
+
+/// Whether the shape is an integer, looking through aliases.
+fn is_int(shapes: &Shapes, mut shape: ShapeId) -> bool {
+    for _ in 0..16 {
+        match shapes.get(shape) {
+            Shape::Atom(AtomShape::Int) => return true,
+            Shape::Union(members) if members.len() == 1 => shape = members[0],
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Compares all entrypoints and returns a report.
@@ -114,19 +164,7 @@ fn compare_entrypoint(
         }
 
         // Generate curried values (owner side) and solution values (attacker side)
-        let curried: Vec<Value> = curried_params
-            .iter()
-            .map(|parameter| {
-                generator.typed(
-                    parameter.shape,
-                    if run % 2 == 0 {
-                        Side::Owner
-                    } else {
-                        Side::Attacker
-                    },
-                )
-            })
-            .collect();
+        let curried = curry(&mut generator, curried_params, run);
         let values: Vec<Value> = solution_params
             .iter()
             .map(|parameter| generator.typed(parameter.shape, Side::Attacker))
@@ -158,19 +196,7 @@ fn compare_entrypoint(
             break;
         }
 
-        let curried: Vec<Value> = curried_params
-            .iter()
-            .map(|parameter| {
-                generator.typed(
-                    parameter.shape,
-                    if run % 2 == 0 {
-                        Side::Owner
-                    } else {
-                        Side::Attacker
-                    },
-                )
-            })
-            .collect();
+        let curried = curry(&mut generator, curried_params, run);
         let values: Vec<Value> = solution_params
             .iter()
             .map(|parameter| generator.typed(parameter.shape, Side::Attacker))
@@ -230,7 +256,9 @@ fn record(
 
     match reference {
         RunOutcome::Output(_) | RunOutcome::OutputTooLarge => counts.accepted += 1,
-        RunOutcome::Failed | RunOutcome::WrongShape => counts.refused += 1,
+        RunOutcome::Failed | RunOutcome::WrongShape | RunOutcome::MissingValue => {
+            counts.refused += 1;
+        }
         RunOutcome::CostExceeded | RunOutcome::ResourceLimit | RunOutcome::FunctionValue => {}
     }
 }

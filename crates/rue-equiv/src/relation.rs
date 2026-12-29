@@ -7,16 +7,19 @@ use crate::RunOutcome;
 pub enum Verdict {
     /// Both sides agree: same output, or both fail.
     Same,
-    /// The sides disagree: one succeeds and the other fails, or they output different values.
+    /// The sides disagree: one succeeds and the other fails, they output different values, or
+    /// the reference finished within its limits and the other didn't.
     Different,
-    /// On a malformed solution, the reference failed and the other side succeeded. The docs
-    /// allow the two builds to differ on malformed solutions where an operator gets the wrong
-    /// kind of value (atom for a pair or the reverse).
+    /// On a malformed solution, one side failed with a wrong-shape error (an operator got a
+    /// pair for an atom) where the other succeeded. The optimizer trusts declared types, so
+    /// this is a documented difference for malformed inputs only. A missing value (the program
+    /// read what isn't there) is never allowed when the reference succeeded.
     AllowedDifference,
     /// One side's output looks at a function value, which the two builds may represent
     /// differently. Not comparable.
     NotComparable,
-    /// One side hit the cost limit. Inconclusive.
+    /// The reference ran out of cost or resources, or both sides produced outputs too large to
+    /// compare. Inconclusive.
     Inconclusive,
 }
 
@@ -36,7 +39,8 @@ pub enum Verdict {
 /// failure is Different (one succeeded, one failed).
 pub fn compare_outcomes(reference: &RunOutcome, other: &RunOutcome, malformed: bool) -> Verdict {
     use RunOutcome::{
-        CostExceeded, Failed, FunctionValue, Output, OutputTooLarge, ResourceLimit, WrongShape,
+        CostExceeded, Failed, FunctionValue, MissingValue, Output, OutputTooLarge, ResourceLimit,
+        WrongShape,
     };
     match (reference, other) {
         (FunctionValue, _) | (_, FunctionValue) => Verdict::NotComparable,
@@ -48,10 +52,14 @@ pub fn compare_outcomes(reference: &RunOutcome, other: &RunOutcome, malformed: b
         (Output(a), Output(b)) if a == b => Verdict::Same,
         // Both succeeded, and neither output was compared
         (OutputTooLarge, OutputTooLarge) => Verdict::Inconclusive,
-        (Failed | WrongShape, Failed | WrongShape) => Verdict::Same,
+        (Failed | WrongShape | MissingValue, Failed | WrongShape | MissingValue) => Verdict::Same,
         // On a malformed solution, either side may fail with a wrong-shape error where the
-        // other succeeds: the optimizer trusts declared types.
-        (WrongShape, Output(_) | OutputTooLarge) if malformed => Verdict::AllowedDifference,
+        // other succeeds: the optimizer trusts declared types. But a release build that reads a
+        // value the debug build doesn't read is a bug: a solution can leave out what isn't read
+        // (see `rue_hir::lower::eager`).
+        (WrongShape | MissingValue, Output(_) | OutputTooLarge) if malformed => {
+            Verdict::AllowedDifference
+        }
         (Output(_) | OutputTooLarge, WrongShape) if malformed => Verdict::AllowedDifference,
         _ => Verdict::Different,
     }
@@ -143,6 +151,27 @@ mod tests {
         );
         assert_eq!(
             compare_outcomes(&output(), &RunOutcome::Failed, true),
+            Verdict::Different
+        );
+    }
+
+    #[test]
+    fn a_value_that_only_the_release_build_reads_is_different() {
+        for malformed in [false, true] {
+            for reference in [output(), RunOutcome::OutputTooLarge] {
+                assert_eq!(
+                    compare_outcomes(&reference, &RunOutcome::MissingValue, malformed),
+                    Verdict::Different
+                );
+            }
+        }
+        // The release build may leave out a read that the debug build fails on
+        assert_eq!(
+            compare_outcomes(&RunOutcome::MissingValue, &output(), true),
+            Verdict::AllowedDifference
+        );
+        assert_eq!(
+            compare_outcomes(&RunOutcome::MissingValue, &output(), false),
             Verdict::Different
         );
     }

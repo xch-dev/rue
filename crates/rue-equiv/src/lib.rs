@@ -2,14 +2,17 @@
 //!
 //! The comparison rule, applied to each solution:
 //!
-//! 1. If the reference succeeds, the other side must succeed with the same output.
-//! 2. If the reference fails, the other side must fail. Which failure doesn't matter.
-//! 3. Exception, for malformed solutions only: the reference (debug) may fail where the other
-//!    (release) succeeds, when an operator got an atom for a pair or the reverse. This is what
-//!    the option docs and the ports' README already describe. The reverse (reference succeeds,
-//!    other fails) is always a difference.
+//! 1. If the reference (debug) succeeds, the other side (release) must succeed with the same
+//!    output. If the other side runs out of cost or resources, that is a difference.
+//! 2. If the reference fails, the other side must fail. Which failure doesn't matter. If the
+//!    reference runs out of cost or resources, the run is inconclusive.
+//! 3. Exception, for malformed solutions only: either side may fail with a wrong-shape error
+//!    (an operator got a pair for an atom) where the other succeeds, because the optimizer
+//!    trusts declared types. But a release build that reads a value the debug build doesn't
+//!    read (a missing value) is always a difference: a solution can leave out what isn't read.
 //! 4. A run whose output looks at a function value is "not comparable", and is counted.
-//! 5. A run that hits the cost limit on either side is inconclusive.
+//! 5. A run that hits the cost limit on the reference side is inconclusive. On the other side,
+//!    it is a difference when the reference finished, inconclusive when it didn't.
 //!
 //! The crate reuses [`rue_attack`] for values, shapes, solution generation and running
 //! programs with `clvmr`.

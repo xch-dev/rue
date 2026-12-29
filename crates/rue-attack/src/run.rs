@@ -35,8 +35,10 @@ const SECP_VERIFY_COST: u64 = 1_300_000;
 pub enum RunFailure {
     /// The program raised, or an operator failed.
     Failed,
-    /// An operator got a pair for an atom, or an atom for a pair.
+    /// An operator got a pair for an atom.
     WrongShape,
+    /// The program read a value that isn't there: it got an atom for a pair.
+    MissingValue,
     /// The allocator or a stack of `clvmr` ran out, which isn't what the program says.
     ResourceLimit,
     /// The run cost more than the limit.
@@ -212,11 +214,13 @@ impl Runner {
 
 fn classify(error: &EvalErr) -> RunFailure {
     match error {
-        EvalErr::PathIntoAtom => RunFailure::WrongShape,
+        EvalErr::PathIntoAtom => RunFailure::MissingValue,
+        EvalErr::InvalidOpArg(_, message) if message.ends_with("of non-cons") => {
+            RunFailure::MissingValue
+        }
         // Only these: the same error is raised for a bad point or an operand that's too long
         EvalErr::InvalidOpArg(_, message)
             if message.ends_with("on list")
-                || message.ends_with("of non-cons")
                 || message.starts_with("Requires Int Argument")
                 || message.ends_with("requires an atom") =>
         {
