@@ -1844,12 +1844,8 @@ dependencies = [
 name = "rue-equiv"
 version = "0.13.1"
 dependencies = [
- "clvm-utils",
  "clvmr",
  "rue-attack",
- "rue-hir",
- "rue-lir",
- "rue-types",
 ]
 
 [[package]]

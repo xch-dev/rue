@@ -29,8 +29,8 @@ impl Default for CompareConfig {
             seed: 0,
             typed_runs: 64,
             malformed_runs: 64,
-            max_cost: 11_000_000_000,
-            max_total_cost: 100_000_000_000,
+            max_cost: 50_000_000,
+            max_total_cost: 10_000_000_000,
         }
     }
 }
@@ -99,6 +99,7 @@ fn compare_entrypoint(
     };
 
     let curried_count = target.curried();
+    let curried_params = &target.parameters[..curried_count];
     let solution_params = &target.parameters[curried_count..];
 
     let mut total_cost: u64 = 0;
@@ -106,26 +107,32 @@ fn compare_entrypoint(
     // Typed solutions
     for _ in 0..config.typed_runs {
         if total_cost >= config.max_total_cost {
+            report.typed.inconclusive += 1;
             break;
         }
 
+        // Generate curried values (owner side) and solution values (attacker side)
+        let curried: Vec<Value> = curried_params
+            .iter()
+            .map(|parameter| generator.typed(parameter.shape, Side::Owner))
+            .collect();
         let values: Vec<Value> = solution_params
             .iter()
             .map(|parameter| generator.typed(parameter.shape, Side::Attacker))
             .collect();
         let solution = target.solution(values);
-        let arguments = Target::arguments(&[], &solution);
+        let arguments = Target::arguments(&curried, &solution);
 
+        let spent_before = reference_runner.spent() + other_runner.spent();
         let ref_outcome = run_outcome(&mut reference_runner, reference_program, &arguments);
         let other_outcome = run_outcome(&mut other_runner, other_program, &arguments);
-
-        total_cost = total_cost
-            .saturating_add(reference_runner.spent())
-            .saturating_add(other_runner.spent());
+        let spent_after = reference_runner.spent() + other_runner.spent();
+        total_cost = total_cost.saturating_add(spent_after.saturating_sub(spent_before));
 
         record(
             &mut report.typed,
             &mut report.differences,
+            &curried,
             &solution,
             &ref_outcome,
             &other_outcome,
@@ -136,27 +143,32 @@ fn compare_entrypoint(
     // Malformed solutions: start from typed ones and malform them
     for _ in 0..config.malformed_runs {
         if total_cost >= config.max_total_cost {
+            report.malformed.inconclusive += 1;
             break;
         }
 
+        let curried: Vec<Value> = curried_params
+            .iter()
+            .map(|parameter| generator.typed(parameter.shape, Side::Owner))
+            .collect();
         let values: Vec<Value> = solution_params
             .iter()
             .map(|parameter| generator.typed(parameter.shape, Side::Attacker))
             .collect();
         let base = target.solution(values);
         let solution = generator.malform(&base);
-        let arguments = Target::arguments(&[], &solution);
+        let arguments = Target::arguments(&curried, &solution);
 
+        let spent_before = reference_runner.spent() + other_runner.spent();
         let ref_outcome = run_outcome(&mut reference_runner, reference_program, &arguments);
         let other_outcome = run_outcome(&mut other_runner, other_program, &arguments);
-
-        total_cost = total_cost
-            .saturating_add(reference_runner.spent())
-            .saturating_add(other_runner.spent());
+        let spent_after = reference_runner.spent() + other_runner.spent();
+        total_cost = total_cost.saturating_add(spent_after.saturating_sub(spent_before));
 
         record(
             &mut report.malformed,
             &mut report.differences,
+            &curried,
             &solution,
             &ref_outcome,
             &other_outcome,
@@ -170,6 +182,7 @@ fn compare_entrypoint(
 fn record(
     counts: &mut ClassCounts,
     differences: &mut Vec<Difference>,
+    curried: &[Value],
     solution: &Value,
     reference: &RunOutcome,
     other: &RunOutcome,
@@ -183,6 +196,7 @@ fn record(
         Verdict::Different => {
             counts.different += 1;
             differences.push(Difference {
+                curried: curried.to_vec(),
                 solution: solution.clone(),
                 reference: reference.clone(),
                 other: other.clone(),

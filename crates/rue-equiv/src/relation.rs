@@ -29,6 +29,11 @@ pub enum Verdict {
 /// the debug build may fail where the release build succeeds (an operator got an atom for a
 /// pair or the reverse); this is a documented difference. The reverse (debug succeeds, release
 /// fails) is always a difference.
+///
+/// `OutputTooLarge` means the program succeeded but the output exceeded the reading limits.
+/// Two large outputs are Same (both hit the same limit). A large output against a failure is
+/// Different (one succeeded, one failed). A large output against a normal output is Different
+/// (the outputs can't be compared, but one was too large and the other wasn't).
 pub fn compare_outcomes(reference: &RunOutcome, other: &RunOutcome, malformed: bool) -> Verdict {
     // Cost limit on either side: inconclusive
     if matches!(reference, RunOutcome::CostExceeded) || matches!(other, RunOutcome::CostExceeded) {
@@ -50,9 +55,16 @@ pub fn compare_outcomes(reference: &RunOutcome, other: &RunOutcome, malformed: b
                 Verdict::Different
             }
         }
+        // Both hit the output size limit: both succeeded, treat as Same
+        (RunOutcome::OutputTooLarge, RunOutcome::OutputTooLarge) => Verdict::Same,
+        // One succeeded with a large output, the other failed: Different
+        (RunOutcome::OutputTooLarge, RunOutcome::Failed) => Verdict::Different,
+        (RunOutcome::Failed, RunOutcome::OutputTooLarge) => Verdict::Different,
+        // One succeeded with a large output, the other succeeded normally: Different
+        (RunOutcome::OutputTooLarge, RunOutcome::Output(_)) => Verdict::Different,
+        (RunOutcome::Output(_), RunOutcome::OutputTooLarge) => Verdict::Different,
         // Reference succeeds, other fails: always different
         (RunOutcome::Output(_), RunOutcome::Failed) => Verdict::Different,
-        (RunOutcome::Output(_), RunOutcome::OutputTooLarge) => Verdict::Different,
         // Reference fails, other succeeds: allowed on malformed solutions (type error),
         // different on typed ones
         (RunOutcome::Failed, RunOutcome::Output(_)) => {
@@ -62,18 +74,8 @@ pub fn compare_outcomes(reference: &RunOutcome, other: &RunOutcome, malformed: b
                 Verdict::Different
             }
         }
-        (RunOutcome::OutputTooLarge, RunOutcome::Output(_)) => {
-            if malformed {
-                Verdict::AllowedDifference
-            } else {
-                Verdict::Different
-            }
-        }
         // Both fail: same (which failure doesn't matter)
         (RunOutcome::Failed, RunOutcome::Failed) => Verdict::Same,
-        (RunOutcome::Failed, RunOutcome::OutputTooLarge) => Verdict::Same,
-        (RunOutcome::OutputTooLarge, RunOutcome::Failed) => Verdict::Same,
-        (RunOutcome::OutputTooLarge, RunOutcome::OutputTooLarge) => Verdict::Same,
         // CostExceeded and FunctionValue already handled above
         (RunOutcome::CostExceeded, _) | (_, RunOutcome::CostExceeded) => Verdict::Inconclusive,
         (RunOutcome::FunctionValue, _) | (_, RunOutcome::FunctionValue) => Verdict::NotComparable,

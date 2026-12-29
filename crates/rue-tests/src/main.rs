@@ -894,11 +894,18 @@ fn collect_test_files(
             continue;
         }
 
-        // The equiv allow-list isn't a snapshot test
-        if path
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|dir| dir == "equiv")
+        // The equiv allow-list isn't a snapshot test. Skip only the exact
+        // tests/equiv/allow.yaml file, not every .yaml in every equiv directory.
+        if name == "allow"
+            && path
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|dir| dir == "equiv")
+            && path
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .is_some_and(|dir| dir == "tests")
         {
             continue;
         }
@@ -929,10 +936,6 @@ fn collect_test_files(
 
     for (name, path) in directories {
         if directories_to_exclude.contains(&name) {
-            continue;
-        }
-        // The equiv directory holds the allow-list, not test files
-        if name == "equiv" {
             continue;
         }
         collect_test_files(&path, filter_arg, jobs)?;
@@ -1354,13 +1357,7 @@ fn check_equiv(
         return Ok(());
     }
 
-    let config = CompareConfig {
-        seed: 0,
-        typed_runs: 64,
-        malformed_runs: 64,
-        max_cost: 11_000_000_000,
-        max_total_cost: 100_000_000_000,
-    };
+    let config = CompareConfig::default();
 
     let report = compare(&config, &entrypoints)?;
 
@@ -1384,6 +1381,9 @@ fn check_equiv(
                     ep_report.typed.different + ep_report.malformed.different
                 )?;
                 for diff in &ep_report.differences {
+                    if !diff.curried.is_empty() {
+                        writeln!(log, "    curried: {:?}", diff.curried)?;
+                    }
                     writeln!(log, "    solution: {:?}", diff.solution)?;
                     writeln!(log, "    debug:  {:?}", diff.reference)?;
                     writeln!(log, "    release: {:?}", diff.other)?;

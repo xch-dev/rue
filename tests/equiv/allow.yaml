@@ -12,12 +12,10 @@
 # 2.4 rewrite checks) provide better tools for verifying these cases.
 
 allow:
-  - name: "recursive_cycle:main"
+  - name: "singleton_parity:export:never_called"
     reason: >-
-      Exponential recursion stress test (41 levels, each calling the next twice).
-      With large n, the debug build evaluates `let result = level_40(n)` eagerly
-      and hits a cost/stack limit, while the release build optimizes away the
-      unused computation when `flag` is false (lazy evaluation of unused bindings).
-      This is a compiler optimization difference in evaluation strategy, not a
-      semantic difference in the result. Needs investigation in Phase 2.3/2.4
-      to determine if the optimization is sound.
+      Takes tree_hash of a closure. Debug and release builds produce different
+      bytecode for closures (different optimization levels), so the tree hash
+      differs. This is expected behavior for function values, not a semantic
+      difference. Rule 4 (function values = not comparable) will handle this
+      once function value detection is implemented.

@@ -47,6 +47,8 @@ impl ClassCounts {
 /// One solution where the two builds disagreed.
 #[derive(Debug, Clone)]
 pub struct Difference {
+    /// The curried values (owner-chosen parameters).
+    pub curried: Vec<Value>,
     /// The solution that shows the difference.
     pub solution: Value,
     /// What the reference (debug) build did.
