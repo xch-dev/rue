@@ -1260,7 +1260,16 @@ fn main_programs(
 }
 
 /// Phase 2.1: compares the debug and release builds of `main` and each export with parameters
-/// on generated solutions. A difference that isn't documented fails the test.
+/// on generated solutions. A difference that isn't documented fails the test. Runs that
+/// compared nothing, and entrypoints that accepted no typed solution, are logged and don't.
+///
+/// Known limits:
+/// - Only entrypoints with a parameter that isn't curried are compared, and in a directory
+///   test only those of `main.rue`. The other files are skipped without a message.
+/// - The seed is always 0, so every run makes the same solutions.
+/// - The allow-list is keyed by test name and entrypoint, not by path: tests of the same name
+///   in two directories share an entry. An entry allows every difference of its entrypoint.
+/// - The check is skipped with `--bless`, which has nothing of it to update.
 #[allow(clippy::too_many_arguments)]
 fn check_equiv(
     test_name: &str,
@@ -1361,42 +1370,54 @@ fn check_equiv(
 
     let report = compare(&config, &entrypoints)?;
 
-    // Report differences
+    // Report differences. Each line names the test as well, which is the key of the allow-list
     for ep_report in &report.entrypoints {
+        let entrypoint_key = format!("{}:{}", test_name, ep_report.name);
+        let different = ep_report.typed.different + ep_report.malformed.different;
+
         if ep_report.has_unexplained_difference() {
-            let entrypoint_key = format!("{}:{}", test_name, ep_report.name);
             if allowed.contains(&entrypoint_key) {
                 writeln!(
                     log,
-                    "  equiv: {} has {} known difference(s) (allowed)",
-                    ep_report.name,
-                    ep_report.typed.different + ep_report.malformed.different
+                    "  equiv: {entrypoint_key} has {different} known difference(s) (allowed)"
                 )?;
             } else {
                 *failed = true;
                 writeln!(
                     log,
-                    "  equiv: {} has {} unexplained difference(s)",
-                    ep_report.name,
-                    ep_report.typed.different + ep_report.malformed.different
+                    "  equiv: {entrypoint_key} has {different} unexplained difference(s)"
                 )?;
                 for diff in &ep_report.differences {
                     if !diff.curried.is_empty() {
                         writeln!(log, "    curried: {:?}", diff.curried)?;
                     }
-                    writeln!(log, "    solution: {:?}", diff.solution)?;
+                    writeln!(log, "    solution ({:?}): {:?}", diff.kind, diff.solution)?;
                     writeln!(log, "    debug:  {:?}", diff.reference)?;
                     writeln!(log, "    release: {:?}", diff.other)?;
                 }
             }
         }
 
+        // Report the runs that compared nothing, which a pass says nothing about. A comparison
+        // that stops at the limit on the total cost counts what it left out as one such run
+        let runs = ep_report.typed.total() + ep_report.malformed.total();
+        let planned = config.typed_runs + config.malformed_runs;
+        let inconclusive = ep_report.typed.inconclusive + ep_report.malformed.inconclusive;
+        let not_comparable = ep_report.typed.not_comparable + ep_report.malformed.not_comparable;
+        if inconclusive > 0 || not_comparable > 0 || runs < planned {
+            writeln!(
+                log,
+                "  equiv: {entrypoint_key} compared nothing on {inconclusive} inconclusive and \
+                 {not_comparable} not comparable run(s), of {runs} made and {planned} planned"
+            )?;
+        }
+
         // Report entrypoints that never accepted a typed solution
         if ep_report.typed.accepted == 0 && ep_report.typed.total() > 0 {
             writeln!(
                 log,
-                "  equiv: {} accepted no typed solution ({} typed, {} malformed runs)",
-                ep_report.name,
+                "  equiv: {entrypoint_key} accepted no typed solution \
+                 ({} typed, {} malformed runs)",
                 ep_report.typed.total(),
                 ep_report.malformed.total()
             )?;

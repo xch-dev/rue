@@ -8,18 +8,19 @@ pub enum Verdict {
     /// Both sides agree: same output, or both fail.
     Same,
     /// The sides disagree: one succeeds and the other fails, they output different values, or
-    /// the reference finished within its limits and the other didn't.
+    /// the reference succeeds and the other runs out of cost or resources.
     Different,
     /// On a malformed solution, one side failed with a wrong-shape error (an operator got a
-    /// pair for an atom) where the other succeeded. The optimizer trusts declared types, so
-    /// this is a documented difference for malformed inputs only. A missing value (the program
-    /// read what isn't there) is never allowed when the reference succeeded.
+    /// pair for an atom) where the other succeeded, or the reference failed on a missing value
+    /// (it read what isn't there) where the other succeeded. The optimizer trusts declared
+    /// types, so this is a documented difference for malformed inputs only. A missing value on
+    /// the other side is never allowed when the reference succeeded.
     AllowedDifference,
     /// One side's output looks at a function value, which the two builds may represent
-    /// differently. Not comparable.
+    /// differently. Not comparable. Nothing detects a function value yet (see the crate docs).
     NotComparable,
-    /// The reference ran out of cost or resources, or both sides produced outputs too large to
-    /// compare. Inconclusive.
+    /// Nothing was compared: the reference ran out of cost or resources, the reference failed
+    /// and the other side ran out, or both sides produced outputs too large to compare.
     Inconclusive,
 }
 
@@ -31,8 +32,9 @@ pub enum Verdict {
 /// The reference is the debug build; the other is the release build. On a malformed solution,
 /// either build may fail with a wrong-shape error where the other succeeds: the optimizer
 /// trusts declared types and may evaluate an operation the debug build skips (or vice versa).
-/// This is a documented difference for malformed inputs only; on typed solutions any
-/// success/failure mismatch is a difference.
+/// The debug build may also fail on a missing value where the release build succeeds, but not
+/// the reverse. This is a documented difference for malformed inputs only; on typed solutions
+/// any success/failure mismatch is a difference.
 ///
 /// `OutputTooLarge` means the program succeeded but the output exceeded the reading limits.
 /// Two large outputs are Inconclusive (they can't be compared). A large output against a
@@ -46,8 +48,9 @@ pub fn compare_outcomes(reference: &RunOutcome, other: &RunOutcome, malformed: b
         (FunctionValue, _) | (_, FunctionValue) => Verdict::NotComparable,
         // The reference ran out, so nothing is known about it
         (CostExceeded | ResourceLimit, _) => Verdict::Inconclusive,
-        // The reference finished within the limits and the other didn't
+        // The reference succeeded within the limits and the other didn't finish
         (Output(_) | OutputTooLarge, CostExceeded | ResourceLimit) => Verdict::Different,
+        // The reference failed, and the other may or may not have with more to spend
         (_, CostExceeded | ResourceLimit) => Verdict::Inconclusive,
         (Output(a), Output(b)) if a == b => Verdict::Same,
         // Both succeeded, and neither output was compared
@@ -198,11 +201,64 @@ mod tests {
     }
 
     #[test]
-    fn cost_exceeded_on_other_when_reference_also_ran_out_is_inconclusive() {
-        assert_eq!(
-            compare_outcomes(&RunOutcome::Failed, &RunOutcome::CostExceeded, false),
-            Verdict::Inconclusive
-        );
+    fn cost_exceeded_on_other_when_reference_failed_is_inconclusive() {
+        for malformed in [false, true] {
+            for reference in [
+                RunOutcome::Failed,
+                RunOutcome::WrongShape,
+                RunOutcome::MissingValue,
+            ] {
+                for other in [RunOutcome::CostExceeded, RunOutcome::ResourceLimit] {
+                    assert_eq!(
+                        compare_outcomes(&reference, &other, malformed),
+                        Verdict::Inconclusive
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_running_out_is_inconclusive() {
+        for reference in [RunOutcome::CostExceeded, RunOutcome::ResourceLimit] {
+            for other in [RunOutcome::CostExceeded, RunOutcome::ResourceLimit] {
+                assert_eq!(
+                    compare_outcomes(&reference, &other, false),
+                    Verdict::Inconclusive
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_malformed_solution_does_not_excuse_running_out_or_another_output() {
+        for other in [
+            RunOutcome::CostExceeded,
+            RunOutcome::ResourceLimit,
+            other_output(),
+            RunOutcome::OutputTooLarge,
+        ] {
+            assert_eq!(
+                compare_outcomes(&output(), &other, true),
+                Verdict::Different
+            );
+        }
+    }
+
+    #[test]
+    fn any_two_failures_are_the_same() {
+        let failures = [
+            RunOutcome::Failed,
+            RunOutcome::WrongShape,
+            RunOutcome::MissingValue,
+        ];
+        for malformed in [false, true] {
+            for reference in &failures {
+                for other in &failures {
+                    assert_eq!(compare_outcomes(reference, other, malformed), Verdict::Same);
+                }
+            }
+        }
     }
 
     #[test]

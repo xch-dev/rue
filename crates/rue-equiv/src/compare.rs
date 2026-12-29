@@ -18,7 +18,8 @@ pub struct CompareConfig {
     pub seed: u64,
     /// How many typed solutions to run per entrypoint.
     pub typed_runs: u64,
-    /// How many malformed solutions to run per entrypoint.
+    /// How many typed solutions to malform and run per entrypoint. One that still matches the
+    /// declared types afterwards is compared, and counted, as a typed solution.
     pub malformed_runs: u64,
     /// The most that one run may cost.
     pub max_cost: u64,
@@ -163,7 +164,7 @@ fn compare_entrypoint(
             break;
         }
 
-        // Generate curried values (owner side) and solution values (attacker side)
+        // The curried values as `curry` chooses them, and any value of its type for the rest
         let curried = curry(&mut generator, curried_params, run);
         let values: Vec<Value> = solution_params
             .iter()
@@ -189,7 +190,9 @@ fn compare_entrypoint(
         );
     }
 
-    // Malformed solutions: start from typed ones and malform them
+    // Malformed solutions: start from typed ones and malform them. A replacement can leave a
+    // solution within its types (another integer, anything where the type is `Any`), and then
+    // the rule for typed solutions holds: nothing that reads it may tell the two builds apart
     for run in 0..config.malformed_runs {
         if total_cost >= config.max_total_cost {
             report.malformed.inconclusive += 1;
@@ -203,6 +206,11 @@ fn compare_entrypoint(
             .collect();
         let base = target.solution(values);
         let solution = generator.malform(&base);
+        let (kind, counts) = if target.is_typed(&solution) {
+            (SolutionKind::Typed, &mut report.typed)
+        } else {
+            (SolutionKind::Malformed, &mut report.malformed)
+        };
         let arguments = Target::arguments(&curried, &solution);
 
         let spent_before = reference_runner.spent() + other_runner.spent();
@@ -212,13 +220,13 @@ fn compare_entrypoint(
         total_cost = total_cost.saturating_add(spent_after.saturating_sub(spent_before));
 
         record(
-            &mut report.malformed,
+            counts,
             &mut report.differences,
             &curried,
             &solution,
             &ref_outcome,
             &other_outcome,
-            SolutionKind::Malformed,
+            kind,
         );
     }
 
@@ -260,5 +268,115 @@ fn record(
             counts.refused += 1;
         }
         RunOutcome::CostExceeded | RunOutcome::ResourceLimit | RunOutcome::FunctionValue => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clvmr::{Allocator, ClvmFlags, serde::node_to_bytes};
+
+    use super::*;
+
+    fn serialize(program: &Value) -> Vec<u8> {
+        let mut allocator = Allocator::new();
+        let node = program.to_node(&mut allocator).unwrap();
+        node_to_bytes(&allocator, node).unwrap()
+    }
+
+    fn quote(value: Value) -> Value {
+        Value::pair(Value::int(1), value)
+    }
+
+    /// An entrypoint of one integer, whose release build returns 1 and whose debug build also
+    /// does unless the integer is below -1 and isn't -1000, where it takes the length of a
+    /// pair. No typed solution is generated with such an integer, and a malformed one is.
+    fn entrypoint() -> Entrypoint {
+        let mut shapes = Shapes::default();
+        let int = shapes.add(Shape::Atom(AtomShape::Int));
+
+        // (a (i (all (> (q . -1) 2) (not (= 2 (q . -1000))))
+        //       (q . (strlen (q . (1))))
+        //       (q . (q . 1)))
+        //    1)
+        let below = Value::list([Value::int(21), quote(Value::int(-1)), Value::int(2)]);
+        let unusual = Value::list([
+            Value::int(32),
+            Value::list([Value::int(9), Value::int(2), quote(Value::int(-1000))]),
+        ]);
+        let length = Value::list([Value::int(13), quote(Value::list([Value::int(1)]))]);
+        let reference = Value::list([
+            Value::int(2),
+            Value::list([
+                Value::int(3),
+                Value::list([Value::int(34), below, unusual]),
+                quote(length),
+                quote(quote(Value::int(1))),
+            ]),
+            Value::int(1),
+        ]);
+
+        Entrypoint {
+            name: "main".to_string(),
+            reference_program: serialize(&reference),
+            other_program: serialize(&quote(Value::int(1))),
+            target: Target {
+                program: Vec::new(),
+                flags: ClvmFlags::empty(),
+                parameters: vec![Parameter {
+                    name: "amount".to_string(),
+                    curried: false,
+                    shape: int,
+                }],
+                spread: false,
+                shapes,
+            },
+        }
+    }
+
+    #[test]
+    fn a_malformed_solution_that_is_still_typed_gets_the_typed_rule() {
+        let config = CompareConfig {
+            malformed_runs: 1000,
+            ..CompareConfig::default()
+        };
+        let report = compare(&config, &[entrypoint()]).unwrap();
+        let entrypoint = &report.entrypoints[0];
+
+        // The wrong shape on the debug side is excused where the solution is malformed, such
+        // as a pair for the integer, and not where the integer is only another integer
+        assert!(entrypoint.malformed.allowed_difference > 0);
+        assert_eq!(entrypoint.malformed.different, 0);
+        assert_eq!(entrypoint.typed.allowed_difference, 0);
+        assert!(entrypoint.typed.different > 0);
+        assert!(entrypoint.typed.total() > config.typed_runs);
+        assert_eq!(
+            entrypoint.typed.total() + entrypoint.malformed.total(),
+            config.typed_runs + config.malformed_runs
+        );
+
+        assert!(report.has_unexplained_difference());
+        for difference in &entrypoint.differences {
+            assert_eq!(difference.kind, SolutionKind::Typed);
+            assert_eq!(difference.reference, RunOutcome::WrongShape);
+            assert_eq!(difference.other, RunOutcome::Output(Value::int(1)));
+            let (items, end) = difference.solution.items();
+            assert!(end.is_nil());
+            assert!(matches!(items[..], [Value::Atom(_)]));
+        }
+    }
+
+    #[test]
+    fn the_solutions_that_are_generated_to_the_types_show_no_difference() {
+        let config = CompareConfig {
+            malformed_runs: 0,
+            ..CompareConfig::default()
+        };
+        let report = compare(&config, &[entrypoint()]).unwrap();
+        let entrypoint = &report.entrypoints[0];
+
+        assert!(!report.has_unexplained_difference());
+        assert_eq!(entrypoint.typed.same, config.typed_runs);
+        assert_eq!(entrypoint.typed.accepted, config.typed_runs);
+        assert_eq!(entrypoint.malformed.total(), 0);
     }
 }

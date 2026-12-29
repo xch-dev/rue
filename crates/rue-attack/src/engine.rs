@@ -185,6 +185,27 @@ impl Target {
         Value::list_with_end(values, end)
     }
 
+    /// Whether the solution is one that [`Self::solution`] makes of values that match the types
+    /// of the parameters ([`Shapes::matches`], which errs on the side of no): a value for each
+    /// parameter that isn't curried, and nothing after them.
+    pub fn is_typed(&self, solution: &Value) -> bool {
+        let parameters = &self.parameters[self.curried()..];
+        let mut current = solution;
+        for (index, parameter) in parameters.iter().enumerate() {
+            if self.spread && index + 1 == parameters.len() {
+                return self.shapes.matches(parameter.shape, current);
+            }
+            let Value::Pair(first, rest) = current else {
+                return false;
+            };
+            if !self.shapes.matches(parameter.shape, first) {
+                return false;
+            }
+            current = rest;
+        }
+        current.is_nil()
+    }
+
     /// The curried values and the solution of an argument list, or `None` if it's shorter than
     /// the curried parameters.
     fn split(&self, arguments: &Value) -> Option<(Vec<Value>, Value)> {
@@ -1086,6 +1107,59 @@ fn simpler(value: &Value, position: usize) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{AtomShape, Shape};
+
+    /// A target of a curried integer, an integer and a hash, with the hash spread or not.
+    fn target(spread: bool) -> Target {
+        let mut shapes = Shapes::default();
+        let int = shapes.add(Shape::Atom(AtomShape::Int));
+        let hash = shapes.add(Shape::Atom(AtomShape::Bytes(Some(32))));
+        let parameter = |name: &str, curried, shape| Parameter {
+            name: name.to_string(),
+            curried,
+            shape,
+        };
+        Target {
+            program: Vec::new(),
+            flags: ClvmFlags::empty(),
+            parameters: vec![
+                parameter("limit", true, int),
+                parameter("amount", false, int),
+                parameter("hash", false, hash),
+            ],
+            spread,
+            shapes,
+        }
+    }
+
+    #[test]
+    fn a_solution_is_typed_if_each_value_is_and_nothing_follows() {
+        let hash = Value::atom([5; 32]);
+        for spread in [false, true] {
+            let target = target(spread);
+            let solution = target.solution(vec![Value::int(7), hash.clone()]);
+            assert!(target.is_typed(&solution));
+
+            // Another integer is still one, and a pair isn't
+            assert!(target.is_typed(&solution.with_part(1, Value::int(-1))));
+            assert!(!target.is_typed(&solution.with_part(1, Value::list([Value::int(7)]))));
+            // A hash that's a byte short, and a solution that's a value short
+            let short = target.solution(vec![Value::int(7), Value::atom([5; 31])]);
+            assert!(!target.is_typed(&short));
+            assert!(!target.is_typed(&Value::list([Value::int(7)])));
+            assert!(!target.is_typed(&Value::nil()));
+        }
+
+        // Where the last parameter isn't spread, the solution ends in nil after it
+        let ended = Value::list([Value::int(7), hash.clone()]);
+        let extra = Value::list([Value::int(7), hash.clone(), Value::int(1)]);
+        let spread = Value::pair(Value::int(7), hash);
+        assert!(target(false).is_typed(&ended));
+        assert!(!target(false).is_typed(&extra));
+        assert!(!target(false).is_typed(&spread));
+        assert!(target(true).is_typed(&spread));
+        assert!(!target(true).is_typed(&ended));
+    }
 
     #[test]
     fn what_is_kept_takes_room_until_there_is_none() {

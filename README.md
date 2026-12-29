@@ -116,6 +116,7 @@ The [`examples`](examples) directory contains small programs like [FizzBuzz](exa
 | [`crates/rue-formatter`](crates/rue-formatter) | The source code formatter.                               |
 | [`crates/rue-lsp`](crates/rue-lsp)         | The language server.                                         |
 | [`crates/rue-attack`](crates/rue-attack)   | The search behind `rue attack`.                              |
+| [`crates/rue-equiv`](crates/rue-equiv)     | Compares the debug and release builds on generated solutions. |
 | [`wasm`](wasm)                             | WebAssembly bindings for the compiler.                       |
 | [`playground`](playground)                 | The web-based [Rue Playground](https://play.rue-lang.com).   |
 | [`tests`](tests)                           | Snapshot tests for the compiler.                             |
