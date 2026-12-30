@@ -23,8 +23,11 @@ pub struct CompareConfig {
     pub malformed_runs: u64,
     /// The most that one run may cost.
     pub max_cost: u64,
-    /// The most that all runs together may cost, after which the comparison stops.
+    /// The most that all runs together may cost, after which the comparison stops. Typed and
+    /// malformed runs each get half of this budget.
     pub max_total_cost: u64,
+    /// The most differences kept per entrypoint. Later ones are counted, not kept.
+    pub max_differences: usize,
 }
 
 impl Default for CompareConfig {
@@ -35,6 +38,7 @@ impl Default for CompareConfig {
             malformed_runs: 64,
             max_cost: 50_000_000,
             max_total_cost: 10_000_000_000,
+            max_differences: 16,
         }
     }
 }
@@ -155,16 +159,43 @@ fn compare_entrypoint(
     let curried_params = &target.parameters[..curried_count];
     let solution_params = &target.parameters[curried_count..];
 
-    let mut total_cost: u64 = 0;
+    // An entrypoint without parameters runs once: there is only one solution
+    if solution_params.is_empty() && curried_params.is_empty() {
+        let arguments = Target::arguments(&[], &Value::nil());
+        let spent_before = reference_runner.spent() + other_runner.spent();
+        let ref_outcome = run_outcome(&mut reference_runner, reference_program, &arguments);
+        let other_outcome = run_outcome(&mut other_runner, other_program, &arguments);
+        let spent_after = reference_runner.spent() + other_runner.spent();
+        let _ = spent_after.saturating_sub(spent_before);
+        record(
+            &mut report.typed,
+            &mut report.differences,
+            config.max_differences,
+            &[],
+            &Value::nil(),
+            &ref_outcome,
+            &other_outcome,
+            SolutionKind::Typed,
+        );
+        return Ok(report);
+    }
+
+    // Typed and malformed runs each get half of the total cost budget
+    let typed_budget = config.max_total_cost / 2;
+    let malformed_budget = config.max_total_cost - typed_budget;
+
+    let mut typed_cost: u64 = 0;
+    let mut malformed_cost: u64 = 0;
+    let mut first_output: Option<Value> = None;
 
     // Typed solutions
     for run in 0..config.typed_runs {
-        if total_cost >= config.max_total_cost {
+        if typed_cost >= typed_budget {
             report.typed.inconclusive += 1;
+            report.out_of_cost = true;
             break;
         }
 
-        // The curried values as `curry` chooses them, and any value of its type for the rest
         let curried = curry(&mut generator, curried_params, run);
         let values: Vec<Value> = solution_params
             .iter()
@@ -177,11 +208,21 @@ fn compare_entrypoint(
         let ref_outcome = run_outcome(&mut reference_runner, reference_program, &arguments);
         let other_outcome = run_outcome(&mut other_runner, other_program, &arguments);
         let spent_after = reference_runner.spent() + other_runner.spent();
-        total_cost = total_cost.saturating_add(spent_after.saturating_sub(spent_before));
+        typed_cost = typed_cost.saturating_add(spent_after.saturating_sub(spent_before));
+
+        // Track whether the reference returns different outputs
+        if let RunOutcome::Output(ref output) = ref_outcome {
+            match &first_output {
+                None => first_output = Some(output.clone()),
+                Some(first) if first != output => report.outputs_vary = true,
+                _ => {}
+            }
+        }
 
         record(
             &mut report.typed,
             &mut report.differences,
+            config.max_differences,
             &curried,
             &solution,
             &ref_outcome,
@@ -190,12 +231,11 @@ fn compare_entrypoint(
         );
     }
 
-    // Malformed solutions: start from typed ones and malform them. A replacement can leave a
-    // solution within its types (another integer, anything where the type is `Any`), and then
-    // the rule for typed solutions holds: nothing that reads it may tell the two builds apart
+    // Malformed solutions
     for run in 0..config.malformed_runs {
-        if total_cost >= config.max_total_cost {
+        if malformed_cost >= malformed_budget {
             report.malformed.inconclusive += 1;
+            report.out_of_cost = true;
             break;
         }
 
@@ -217,11 +257,12 @@ fn compare_entrypoint(
         let ref_outcome = run_outcome(&mut reference_runner, reference_program, &arguments);
         let other_outcome = run_outcome(&mut other_runner, other_program, &arguments);
         let spent_after = reference_runner.spent() + other_runner.spent();
-        total_cost = total_cost.saturating_add(spent_after.saturating_sub(spent_before));
+        malformed_cost = malformed_cost.saturating_add(spent_after.saturating_sub(spent_before));
 
         record(
             counts,
             &mut report.differences,
+            config.max_differences,
             &curried,
             &solution,
             &ref_outcome,
@@ -233,9 +274,11 @@ fn compare_entrypoint(
     Ok(report)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn record(
     counts: &mut ClassCounts,
     differences: &mut Vec<Difference>,
+    max_differences: usize,
     curried: &[Value],
     solution: &Value,
     reference: &RunOutcome,
@@ -249,13 +292,15 @@ fn record(
         Verdict::Same => counts.same += 1,
         Verdict::Different => {
             counts.different += 1;
-            differences.push(Difference {
-                curried: curried.to_vec(),
-                solution: solution.clone(),
-                reference: reference.clone(),
-                other: other.clone(),
-                kind,
-            });
+            if differences.len() < max_differences {
+                differences.push(Difference {
+                    curried: curried.to_vec(),
+                    solution: solution.clone(),
+                    reference: reference.clone(),
+                    other: other.clone(),
+                    kind,
+                });
+            }
         }
         Verdict::AllowedDifference => counts.allowed_difference += 1,
         Verdict::NotComparable => counts.not_comparable += 1,
