@@ -94,7 +94,7 @@ impl EntrypointReport {
 
     /// Whether any difference was found that isn't allowed or incomparable.
     pub fn has_unexplained_difference(&self) -> bool {
-        self.typed.different > 0 || self.malformed.different > 0
+        self.typed.different > 0 || self.malformed.different > 0 || self.examples.different > 0
     }
 }
 

@@ -237,9 +237,14 @@ fn compare_entrypoint(
         return Ok(report);
     }
 
-    // Typed and malformed runs each get half of the total cost budget
-    let typed_budget = config.max_total_cost / 2;
-    let malformed_budget = config.max_total_cost - typed_budget;
+    // Typed runs get the full budget when there are no malformed runs; otherwise the budget
+    // is split evenly
+    let (typed_budget, malformed_budget) = if config.malformed_runs == 0 {
+        (config.max_total_cost, 0)
+    } else {
+        let half = config.max_total_cost / 2;
+        (half, config.max_total_cost - half)
+    };
 
     let mut typed_cost: u64 = 0;
     let mut malformed_cost: u64 = 0;
@@ -342,7 +347,7 @@ fn record(
     other: &RunOutcome,
     kind: SolutionKind,
 ) {
-    let malformed = kind == SolutionKind::Malformed;
+    let malformed = kind == SolutionKind::Malformed || kind == SolutionKind::Mutation;
     let verdict = compare_outcomes(reference, other, malformed);
 
     match verdict {

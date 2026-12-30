@@ -1316,6 +1316,7 @@ fn check_equiv(
                     reference_program: debug_bytes,
                     other_program: release_bytes,
                     target,
+                    examples: Vec::new(),
                 });
             }
         }
@@ -1356,6 +1357,7 @@ fn check_equiv(
                     reference_program: debug_bytes,
                     other_program: release_bytes,
                     target,
+                    examples: Vec::new(),
                 });
             }
         }
