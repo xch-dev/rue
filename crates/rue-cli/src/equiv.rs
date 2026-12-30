@@ -4,17 +4,22 @@
 //! the parameter types are known. The first side is the reference: what it accepts, the other
 //! must accept with the same output; what it refuses, the other must refuse.
 //!
-//! Exit codes: 0 no difference found, 1 a difference with its witness, 2 wrong call, 3 nothing
-//! checked (no run compared two outputs and found them equal).
+//! Exit codes: 0 no difference found, 1 a difference with its witness, 2 wrong call (including
+//! compile errors and invalid hex), 3 nothing checked (no run compared two outputs and found
+//! them equal).
 
-use std::{path::Path, process};
+use std::{collections::HashSet, path::Path, process};
 
 use anyhow::Result;
 use clap::{Parser, value_parser};
-use clvmr::{Allocator, ClvmFlags, serde::node_to_bytes};
-use rue_attack::{Shape, Target};
+use clvmr::{
+    Allocator, ClvmFlags,
+    serde::{node_from_bytes, node_to_bytes},
+};
+use rue_attack::{Shape, ShapeId, Shapes, Target, Value};
+use rue_clvm::disassemble_value;
 use rue_compiler::normalize_path;
-use rue_equiv::{CompareConfig, Difference, Entrypoint, compare};
+use rue_equiv::{CompareConfig, Difference, Entrypoint, RunOutcome, compare};
 use rue_hir::SymbolId;
 
 use crate::{
@@ -73,7 +78,7 @@ enum Side {
         flags: ClvmFlags,
         name: String,
     },
-    /// A hex file, read as bytes.
+    /// A hex file, read as bytes and validated as CLVM.
     Hex { program: Vec<u8> },
 }
 
@@ -84,10 +89,20 @@ impl Side {
             Side::Hex { program } => program,
         }
     }
+
+    fn flags(&self) -> Option<ClvmFlags> {
+        match self {
+            Side::Source { flags, .. } => Some(*flags),
+            Side::Hex { .. } => None,
+        }
+    }
 }
 
 /// Loads a `.rue` source file through `load_project`, which handles `Rue.toml`, imports,
 /// version pins and diagnostics, and compiles the entrypoint (`main` or `--export`).
+///
+/// `exit_on_error` is `false` so that compile errors return an error (which `equiv` maps to
+/// exit code 2) instead of exiting with code 1 directly.
 fn load_source_side(args: &EquivArgs, path: &str) -> Result<Side> {
     let LoadedProject {
         entrypoint,
@@ -101,6 +116,7 @@ fn load_source_side(args: &EquivArgs, path: &str) -> Result<Side> {
         &args.lints,
         args.target,
         args.format.format,
+        false,
         false,
     )?;
 
@@ -159,7 +175,7 @@ fn load_source_side(args: &EquivArgs, path: &str) -> Result<Side> {
     })
 }
 
-/// Loads a hex file as the serialized program.
+/// Loads a hex file as the serialized program, validating that it parses as CLVM.
 fn load_hex_side(path: &str) -> Result<Side> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| wrong_call(format!("Cannot read `{path}`: {e}")))?;
@@ -167,6 +183,11 @@ fn load_hex_side(path: &str) -> Result<Side> {
     let hex_str = trimmed.strip_prefix("0x").unwrap_or(trimmed);
     let program =
         hex::decode(hex_str).map_err(|e| wrong_call(format!("Invalid hex in `{path}`: {e}")))?;
+    // Validate that the bytes parse as CLVM, so that an invalid program is a wrong call
+    // (exit 2) and not a difference (exit 1) discovered during the comparison.
+    let mut allocator = Allocator::new();
+    node_from_bytes(&mut allocator, &program)
+        .map_err(|e| wrong_call(format!("Invalid CLVM in `{path}`: {e}")))?;
     Ok(Side::Hex { program })
 }
 
@@ -180,34 +201,139 @@ fn load_side(args: &EquivArgs, path: &str) -> Result<Side> {
     }
 }
 
-/// Prints a note for each parameter whose type is a function: a generated function value
-/// returns a value of its result type and ignores its arguments, so a difference that only
-/// shows when the function is called with particular arguments isn't found.
-fn note_function_parameters(target: &Target) {
-    for parameter in &target.parameters {
-        if matches!(target.shapes.get(parameter.shape), Shape::Function(_)) {
-            eprintln!(
-                "note: parameter `{}` has a function type: generated function values ignore their arguments, so differences that only show when the function is called may not be found",
-                parameter.name
-            );
+/// Whether the shape contains a function type anywhere inside it, walking through pairs,
+/// unions (which wrap every alias and struct in a one-member union) and function return types.
+/// A visited set prevents infinite recursion on recursive types.
+fn shape_has_function(shapes: &Shapes, shape_id: ShapeId, visited: &mut HashSet<ShapeId>) -> bool {
+    if !visited.insert(shape_id) {
+        return false;
+    }
+    match shapes.get(shape_id) {
+        Shape::Function(_) => true,
+        Shape::Pair(first, rest) => {
+            shape_has_function(shapes, *first, visited)
+                || shape_has_function(shapes, *rest, visited)
+        }
+        Shape::Union(members) => members
+            .iter()
+            .any(|member| shape_has_function(shapes, *member, visited)),
+        Shape::Any | Shape::Never | Shape::Atom(_) => false,
+    }
+}
+
+/// The names of parameters whose type contains a function anywhere inside it. A generated
+/// function value returns a value of its result type and ignores its arguments, so a difference
+/// that only shows when the function is called with particular arguments isn't found.
+fn function_parameters(target: &Target) -> Vec<String> {
+    let mut visited = HashSet::new();
+    target
+        .parameters
+        .iter()
+        .filter(|parameter| {
+            visited.clear();
+            shape_has_function(&target.shapes, parameter.shape, &mut visited)
+        })
+        .map(|parameter| parameter.name.clone())
+        .collect()
+}
+
+/// The value as CLVM text, which doesn't recurse along lists the way `Debug` does.
+fn text(value: &Value) -> String {
+    let mut allocator = Allocator::new();
+    match value.to_node(&mut allocator) {
+        Ok(node) => disassemble_value(&allocator, node),
+        Err(error) => format!("<{error}>"),
+    }
+}
+
+/// The value as serialized hex.
+fn hex_of(value: &Value) -> String {
+    let mut allocator = Allocator::new();
+    value
+        .to_node(&mut allocator)
+        .ok()
+        .and_then(|node| node_to_bytes(&allocator, node).ok())
+        .map(hex::encode)
+        .unwrap_or_default()
+}
+
+/// A one-line summary of a run outcome.
+fn outcome_summary(outcome: &RunOutcome) -> String {
+    match outcome {
+        RunOutcome::Output(value) => format!("output {}", text(value)),
+        RunOutcome::Failed => "failed".to_string(),
+        RunOutcome::WrongShape => "wrong shape (operator got a pair for an atom)".to_string(),
+        RunOutcome::MissingValue => "missing value (read past the end)".to_string(),
+        RunOutcome::ResourceLimit => "resource limit".to_string(),
+        RunOutcome::CostExceeded => "cost exceeded".to_string(),
+        RunOutcome::OutputTooLarge => "output too large".to_string(),
+        RunOutcome::FunctionValue => "function value".to_string(),
+    }
+}
+
+/// What's needed from the target to print a witness, extracted before the target is moved into
+/// the entrypoint.
+struct WitnessInfo {
+    /// Parameter names, for labelling curried values.
+    parameter_names: Vec<String>,
+}
+
+impl WitnessInfo {
+    fn from_target(target: &Target) -> Self {
+        Self {
+            parameter_names: target.parameters.iter().map(|p| p.name.clone()).collect(),
         }
     }
 }
 
-/// Prints one difference witness, with its curried values.
-fn print_difference(label: &str, diff: &Difference) {
+/// Prints one difference witness, with curried values by parameter name, the solution and the
+/// full arguments as CLVM text, and a replay command for the reference program.
+fn print_difference(
+    label: &str,
+    diff: &Difference,
+    info: &WitnessInfo,
+    reference_file: &str,
+    export: Option<&str>,
+    hard_fork_2: bool,
+) {
     println!("  {label}");
     for (i, value) in diff.curried.iter().enumerate() {
-        println!("    curried[{i}] = {value:?}");
+        let name = info
+            .parameter_names
+            .get(i)
+            .map_or_else(|| format!("#{i}"), Clone::clone);
+        println!("    curried {name} = {}", text(value));
     }
-    println!("    solution: {:?}", diff.solution);
-    println!("    reference: {:?}", diff.reference);
-    println!("    other: {:?}", diff.other);
+    println!("    solution: {}", text(&diff.solution));
+    let arguments = Target::arguments(&diff.curried, &diff.solution);
+    println!("    arguments: {}", text(&arguments));
+    println!("    reference: {}", outcome_summary(&diff.reference));
+    println!("    other: {}", outcome_summary(&diff.other));
+    // A replay command for the reference side: build the program and run it with the arguments.
+    let export_flag = export.map_or_else(String::new, |e| format!(" --export {e}"));
+    let hf2_flag = if hard_fork_2 { " --hard-fork-2" } else { "" };
+    let args_hex = hex_of(&arguments);
+    println!(
+        "    replay: rue debug{hf2_flag} -x \"$(rue build -x {reference_file}{export_flag}{hf2_flag})\" {args_hex}"
+    );
 }
 
 pub fn equiv(args: &EquivArgs) -> Result<()> {
     let ref_side = load_side(args, &args.reference)?;
     let other_side = load_side(args, &args.other)?;
+
+    // When both sides are source, their CLVM flags must match. Otherwise which flags the
+    // comparison runs with depends on which side the target is built from, and the result
+    // depends on argument order. This is checked before the `identical` shortcut because even
+    // identical bytes can behave differently under different flags.
+    if let (Some(ref_flags), Some(other_flags)) = (ref_side.flags(), other_side.flags())
+        && ref_flags != other_flags
+    {
+        return Err(wrong_call(format!(
+            "The two sides are compiled with different CLVM flags (reference: {ref_flags:?}, other: {other_flags:?}). \
+             Pass the same `--operand-limits` / `--hard-fork-2` flags for both, or set them in each project's Rue.toml."
+        )));
+    }
 
     let ref_program = ref_side.program().to_vec();
     let other_program = other_side.program().to_vec();
@@ -261,7 +387,31 @@ pub fn equiv(args: &EquivArgs) -> Result<()> {
         return Err(wrong_call(format!("`{name}` isn't a function")));
     };
 
-    note_function_parameters(&target);
+    let hard_fork_2 = ctx.target().hard_fork_2;
+
+    // Extract what's needed for printing witnesses before the target is moved into the
+    // entrypoint.
+    let witness_info = WitnessInfo::from_target(&target);
+
+    // Warn about function-typed parameters, walking the whole shape graph (aliases and structs
+    // are wrapped in one-member unions, so a bare `Shape::Function` match misses most real
+    // cases).
+    let fn_params = function_parameters(&target);
+    let fn_caveat = if fn_params.is_empty() {
+        String::new()
+    } else {
+        let names = fn_params
+            .iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "note: parameter(s) {names} have a function type somewhere inside: generated function values ignore their arguments, so differences that only show when the function is called may not be found"
+        )
+    };
+    if !fn_caveat.is_empty() {
+        eprintln!("{fn_caveat}");
+    }
 
     let config = CompareConfig {
         seed: args.seed,
@@ -280,7 +430,8 @@ pub fn equiv(args: &EquivArgs) -> Result<()> {
         examples: Vec::new(),
     };
 
-    let report = compare(&config, &[entrypoint])?;
+    let report = compare(&config, &[entrypoint])
+        .map_err(|error| wrong_call(format!("couldn't load a program: {error}")))?;
     let ep_report = &report.entrypoints[0];
 
     let total = ep_report.typed.total() + ep_report.malformed.total() + ep_report.examples.total();
@@ -298,14 +449,23 @@ pub fn equiv(args: &EquivArgs) -> Result<()> {
     let different =
         ep_report.typed.different + ep_report.malformed.different + ep_report.examples.different;
 
-    // C4: always print the allowed_difference count with a witness, so that cases where the
-    // other side accepts what the reference refuses are visible even without `--malformed`.
+    let reference_file = &args.reference;
+
+    // Always print the allowed_difference count with a witness, so that cases where the other
+    // side accepts what the reference refuses are visible even without `--malformed`.
     if allowed_difference > 0 {
         println!(
             "allowed_difference: {allowed_difference} run(s) where one side accepted what the other refused (allowed for malformed solutions)"
         );
         for diff in ep_report.allowed.iter().take(3) {
-            print_difference("allowed difference", diff);
+            print_difference(
+                "allowed difference",
+                diff,
+                &witness_info,
+                reference_file,
+                args.export.as_deref(),
+                hard_fork_2,
+            );
         }
     }
 
@@ -323,13 +483,20 @@ pub fn equiv(args: &EquivArgs) -> Result<()> {
                 rue_equiv::SolutionKind::Malformed => "malformed",
                 rue_equiv::SolutionKind::Mutation => "mutation",
             };
-            print_difference(&format!("difference ({kind})"), diff);
+            print_difference(
+                &format!("difference ({kind})"),
+                diff,
+                &witness_info,
+                reference_file,
+                args.export.as_deref(),
+                hard_fork_2,
+            );
         }
         process::exit(1);
     }
 
-    // C1: exit 3 unless at least one run had both outputs compared and equal. "Same" includes
-    // runs where both sides failed, where no output was compared, and OutputTooLarge counts as
+    // Exit 3 unless at least one run had both outputs compared and equal. "Same" includes runs
+    // where both sides failed, where no output was compared, and OutputTooLarge counts as
     // accepted without the outputs being compared.
     if compared_equal == 0 {
         println!(
@@ -348,6 +515,11 @@ pub fn equiv(args: &EquivArgs) -> Result<()> {
         println!(
             "same: no difference found ({total} runs, {accepted} accepted, {compared_equal} compared equal)"
         );
+    }
+    // Repeat the function-type caveat on stdout so it's visible in the result, not just on
+    // stderr.
+    if !fn_caveat.is_empty() {
+        println!("{fn_caveat}");
     }
     process::exit(0);
 }

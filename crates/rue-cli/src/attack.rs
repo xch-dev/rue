@@ -433,6 +433,7 @@ fn load_properties(args: &AttackArgs, file: &str) -> Result<PropertyFile> {
         args.target,
         args.format.format,
         false,
+        true,
     )?;
 
     let kind = normalize_path(Path::new(file))?;
@@ -552,6 +553,7 @@ pub(crate) fn attack(args: &AttackArgs) -> Result<()> {
         args.target,
         args.format.format,
         false,
+        true,
     )?;
 
     let path = Path::new(&args.file);

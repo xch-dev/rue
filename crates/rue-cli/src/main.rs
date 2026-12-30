@@ -951,6 +951,7 @@ pub(crate) fn load_project(
     target: TargetArgs,
     format: OutputFormat,
     allow_holes: bool,
+    exit_on_error: bool,
 ) -> Result<LoadedProject> {
     let search_path = &Path::new(file.unwrap_or("."))
         .canonicalize()
@@ -1033,12 +1034,18 @@ pub(crate) fn load_project(
         format,
         &json_relative_to,
     ) {
-        process::exit(i32::from(REFUSED));
+        if exit_on_error {
+            process::exit(i32::from(REFUSED));
+        }
+        return Err(wrong_call("compile errors"));
     }
 
     // Problems with the lint configuration alone are a wrong call, not a refused program
     if lint_errors {
-        process::exit(i32::from(WRONG_CALL));
+        if exit_on_error {
+            process::exit(i32::from(WRONG_CALL));
+        }
+        return Err(wrong_call("lint configuration errors"));
     }
 
     Ok(LoadedProject {
@@ -1061,6 +1068,7 @@ fn check(args: &CheckArgs) -> Result<()> {
         args.target,
         args.format.format,
         args.allow_holes,
+        true,
     )?;
     Ok(())
 }
@@ -1117,6 +1125,7 @@ fn build(args: BuildArgs) -> Result<()> {
         args.target,
         args.format.format,
         false,
+        true,
     )?;
 
     let file_kind = args
@@ -1488,6 +1497,7 @@ fn test(args: TestArgs) -> Result<()> {
         args.target,
         args.format.format,
         false,
+        true,
     )?;
 
     let tests = tree
