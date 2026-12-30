@@ -38,6 +38,10 @@ pub struct ClassCounts {
     pub accepted: u64,
     /// How many runs the reference refused (failed).
     pub refused: u64,
+    /// How many runs both sides produced an output and the outputs were equal. This is what
+    /// "same" means when it is stated without qualification: a run where both sides failed
+    /// agrees, but no output was compared.
+    pub compared_equal: u64,
 }
 
 impl ClassCounts {
@@ -73,6 +77,10 @@ pub struct EntrypointReport {
     pub malformed: ClassCounts,
     pub examples: ClassCounts,
     pub differences: Vec<Difference>,
+    /// Runs where the sides disagreed in a way that is allowed for malformed solutions: one
+    /// side failed with a wrong-shape error or a missing value where the other succeeded. These
+    /// are counted in `allowed_difference` and kept here so the caller can show a witness.
+    pub allowed: Vec<Difference>,
     /// Whether the reference returned two different outputs across runs.
     pub outputs_vary: bool,
     /// Whether the comparison stopped early because the cost budget ran out.
@@ -87,6 +95,7 @@ impl EntrypointReport {
             malformed: ClassCounts::default(),
             examples: ClassCounts::default(),
             differences: Vec::new(),
+            allowed: Vec::new(),
             outputs_vary: false,
             out_of_cost: false,
         }

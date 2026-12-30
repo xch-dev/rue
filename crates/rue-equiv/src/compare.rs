@@ -60,7 +60,11 @@ pub struct Entrypoint {
 }
 
 /// Runs one program on one solution and returns the outcome.
-pub(crate) fn run_outcome(runner: &mut Runner, program: clvmr::NodePtr, arguments: &Value) -> RunOutcome {
+pub(crate) fn run_outcome(
+    runner: &mut Runner,
+    program: clvmr::NodePtr,
+    arguments: &Value,
+) -> RunOutcome {
     match runner.run(program, arguments) {
         Ok(output) => RunOutcome::Output(output),
         Err(rue_attack::RunFailure::Failed) => RunOutcome::Failed,
@@ -179,6 +183,7 @@ fn compare_entrypoint(
         record(
             &mut report.examples,
             &mut report.differences,
+            &mut report.allowed,
             config.max_differences,
             &curried,
             &solution,
@@ -188,7 +193,10 @@ fn compare_entrypoint(
         );
 
         // If the reference accepted the example, also run a mutation of it
-        if matches!(ref_outcome, RunOutcome::Output(_) | RunOutcome::OutputTooLarge) {
+        if matches!(
+            ref_outcome,
+            RunOutcome::Output(_) | RunOutcome::OutputTooLarge
+        ) {
             let mutated = generator.malform(&solution);
             let mutated_args = Target::arguments(&curried, &mutated);
             let ref_outcome2 = run_outcome(&mut reference_runner, reference_program, &mutated_args);
@@ -206,6 +214,7 @@ fn compare_entrypoint(
             record(
                 counts,
                 &mut report.differences,
+                &mut report.allowed,
                 config.max_differences,
                 &curried,
                 &mutated,
@@ -227,6 +236,7 @@ fn compare_entrypoint(
         record(
             &mut report.typed,
             &mut report.differences,
+            &mut report.allowed,
             config.max_differences,
             &[],
             &Value::nil(),
@@ -284,6 +294,7 @@ fn compare_entrypoint(
         record(
             &mut report.typed,
             &mut report.differences,
+            &mut report.allowed,
             config.max_differences,
             &curried,
             &solution,
@@ -324,6 +335,7 @@ fn compare_entrypoint(
         record(
             counts,
             &mut report.differences,
+            &mut report.allowed,
             config.max_differences,
             &curried,
             &solution,
@@ -340,6 +352,7 @@ fn compare_entrypoint(
 fn record(
     counts: &mut ClassCounts,
     differences: &mut Vec<Difference>,
+    allowed: &mut Vec<Difference>,
     max_differences: usize,
     curried: &[Value],
     solution: &Value,
@@ -351,7 +364,16 @@ fn record(
     let verdict = compare_outcomes(reference, other, malformed);
 
     match verdict {
-        Verdict::Same => counts.same += 1,
+        Verdict::Same => {
+            counts.same += 1;
+            // "Same" includes both sides failing, where no output was compared. Count separately
+            // the runs where both produced an output and the outputs were equal.
+            if let (RunOutcome::Output(a), RunOutcome::Output(b)) = (reference, other)
+                && a == b
+            {
+                counts.compared_equal += 1;
+            }
+        }
         Verdict::Different => {
             counts.different += 1;
             if differences.len() < max_differences {
@@ -364,7 +386,18 @@ fn record(
                 });
             }
         }
-        Verdict::AllowedDifference => counts.allowed_difference += 1,
+        Verdict::AllowedDifference => {
+            counts.allowed_difference += 1;
+            if allowed.len() < max_differences {
+                allowed.push(Difference {
+                    curried: curried.to_vec(),
+                    solution: solution.clone(),
+                    reference: reference.clone(),
+                    other: other.clone(),
+                    kind,
+                });
+            }
+        }
         Verdict::NotComparable => counts.not_comparable += 1,
         Verdict::Inconclusive => counts.inconclusive += 1,
     }

@@ -581,6 +581,7 @@ impl Command {
             Command::Check(args) => args.format.format,
             Command::Test(args) => args.format.format,
             Command::Attack(args) => args.format.format,
+            Command::Equiv(args) => args.format.format,
             Command::Info(args) => args.format.format,
             Command::Type(args) => args.format.format,
             Command::Eval(args) => args.format.format,
