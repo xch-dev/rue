@@ -29,6 +29,7 @@ use rue_options::{CompilerOptions, Manifest, Project, find_project};
 
 mod attack;
 mod compact;
+mod equiv;
 mod fmt;
 mod query;
 mod trace;
@@ -54,6 +55,9 @@ pub enum Command {
     /// (`malleable`, `overspend`, `unsigned`), or one from a property file. Prints each breaking
     /// solution, the conditions that it produced, and a `rue debug` command that replays it
     Attack(attack::AttackArgs),
+    /// Check whether two programs behave the same on generated solutions. Each side is a .rue
+    /// file or a hex file; at least one must be source. The first side is the reference
+    Equiv(equiv::EquivArgs),
     /// Format source files, or check that they're formatted
     Fmt(FmtArgs),
     /// List every lint and lint group, along with each lint's default level
@@ -597,6 +601,7 @@ fn run(args: Command) -> Result<()> {
             Ok(())
         }
         Command::Attack(ref args) => attack::attack(args),
+        Command::Equiv(ref args) => equiv::equiv(args),
         Command::Fmt(args) => format(&args),
         Command::Lints => {
             lints();
