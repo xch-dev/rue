@@ -208,7 +208,7 @@ impl Target {
 
     /// The curried values and the solution of an argument list, or `None` if it's shorter than
     /// the curried parameters.
-    fn split(&self, arguments: &Value) -> Option<(Vec<Value>, Value)> {
+    pub fn split(&self, arguments: &Value) -> Option<(Vec<Value>, Value)> {
         let mut curried = Vec::new();
         let mut current = arguments;
         for _ in 0..self.curried() {

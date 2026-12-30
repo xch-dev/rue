@@ -45,10 +45,12 @@
 mod compare;
 mod relation;
 mod report;
+mod shrink;
 
 pub use compare::{CompareConfig, Entrypoint, compare};
 pub use relation::Verdict;
 pub use report::{ClassCounts, Difference, EntrypointReport, Report, RunOutcome};
+pub use shrink::shrink;
 
 /// The kind of a solution that was compared.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

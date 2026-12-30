@@ -71,6 +71,7 @@ pub struct EntrypointReport {
     pub name: String,
     pub typed: ClassCounts,
     pub malformed: ClassCounts,
+    pub examples: ClassCounts,
     pub differences: Vec<Difference>,
     /// Whether the reference returned two different outputs across runs.
     pub outputs_vary: bool,
@@ -84,6 +85,7 @@ impl EntrypointReport {
             name,
             typed: ClassCounts::default(),
             malformed: ClassCounts::default(),
+            examples: ClassCounts::default(),
             differences: Vec::new(),
             outputs_vary: false,
             out_of_cost: false,

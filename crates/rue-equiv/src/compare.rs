@@ -54,10 +54,13 @@ pub struct Entrypoint {
     pub other_program: Vec<u8>,
     /// The target: shapes, parameters, flags. Shared by both builds.
     pub target: Target,
+    /// Example argument lists (curried values first), which run before generated solutions.
+    /// Each accepted example is also run as a mutation ([`SolutionKind::Mutation`]).
+    pub examples: Vec<Value>,
 }
 
 /// Runs one program on one solution and returns the outcome.
-fn run_outcome(runner: &mut Runner, program: clvmr::NodePtr, arguments: &Value) -> RunOutcome {
+pub(crate) fn run_outcome(runner: &mut Runner, program: clvmr::NodePtr, arguments: &Value) -> RunOutcome {
     match runner.run(program, arguments) {
         Ok(output) => RunOutcome::Output(output),
         Err(rue_attack::RunFailure::Failed) => RunOutcome::Failed,
@@ -158,6 +161,60 @@ fn compare_entrypoint(
     let curried_count = target.curried();
     let curried_params = &target.parameters[..curried_count];
     let solution_params = &target.parameters[curried_count..];
+
+    // Run examples first: argument lists (curried values first) that the puzzle is known to
+    // accept. Each accepted example is also run as a mutation.
+    for example in &entrypoint.examples {
+        let spent_before = reference_runner.spent() + other_runner.spent();
+        let ref_outcome = run_outcome(&mut reference_runner, reference_program, example);
+        let other_outcome = run_outcome(&mut other_runner, other_program, example);
+        let spent_after = reference_runner.spent() + other_runner.spent();
+        let _ = spent_after.saturating_sub(spent_before);
+
+        // Split the example into curried values and solution for the report
+        let (curried, solution) = target
+            .split(example)
+            .unwrap_or((Vec::new(), example.clone()));
+
+        record(
+            &mut report.examples,
+            &mut report.differences,
+            config.max_differences,
+            &curried,
+            &solution,
+            &ref_outcome,
+            &other_outcome,
+            SolutionKind::Typed,
+        );
+
+        // If the reference accepted the example, also run a mutation of it
+        if matches!(ref_outcome, RunOutcome::Output(_) | RunOutcome::OutputTooLarge) {
+            let mutated = generator.malform(&solution);
+            let mutated_args = Target::arguments(&curried, &mutated);
+            let ref_outcome2 = run_outcome(&mut reference_runner, reference_program, &mutated_args);
+            let other_outcome2 = run_outcome(&mut other_runner, other_program, &mutated_args);
+            let kind = if target.is_typed(&mutated) {
+                SolutionKind::Typed
+            } else {
+                SolutionKind::Mutation
+            };
+            let counts = if kind == SolutionKind::Typed {
+                &mut report.typed
+            } else {
+                &mut report.examples
+            };
+            record(
+                counts,
+                &mut report.differences,
+                config.max_differences,
+                &curried,
+                &mutated,
+                &ref_outcome2,
+                &other_outcome2,
+                kind,
+            );
+        }
+    }
 
     // An entrypoint without parameters runs once: there is only one solution
     if solution_params.is_empty() && curried_params.is_empty() {
@@ -375,6 +432,7 @@ mod tests {
                 spread: false,
                 shapes,
             },
+            examples: Vec::new(),
         }
     }
 
