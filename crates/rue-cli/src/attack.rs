@@ -11,7 +11,7 @@
 //! and the code doesn't. Like the number of runs, those limits are how long the search may take
 //! and how much it may keep, and no search is ever complete.
 
-use std::{collections::HashSet, path::Path, process};
+use std::{path::Path, process};
 
 use anyhow::Result;
 use clap::{Parser, value_parser};
@@ -19,8 +19,8 @@ use clvmr::{Allocator, NodePtr, run_program, serde::node_to_bytes};
 use colored::Colorize;
 use rue_attack::{Builtin, Config, Finding, Property, Report, Target, Value, Verdict, Witness};
 use rue_clvm::{assemble_for, disassemble_value};
-use rue_compiler::{Compiler, normalize_path};
-use rue_hir::{Hir, Namespace, Symbol, SymbolId};
+use rue_compiler::normalize_path;
+use rue_hir::{Namespace, Symbol};
 use rue_lir::DebugDialect;
 use serde_json::{Value as Json, json};
 
@@ -102,27 +102,6 @@ const DEFAULT_MAX_COST: u64 = 20_000_000;
 
 /// The function that a symbol is built as when it's the program: the function itself, or the one
 /// that an exported constant names, through casts and other constants.
-fn entrypoint_function(ctx: &Compiler, symbol: SymbolId) -> Option<SymbolId> {
-    let mut seen = HashSet::from([symbol]);
-    let mut current = symbol;
-    loop {
-        match ctx.symbol(current) {
-            Symbol::Function(_) => return Some(current),
-            Symbol::Constant(constant) => {
-                let value = ctx.without_casts(constant.value.hir);
-                let (Hir::Reference(next) | Hir::Lambda(next)) = ctx.hir(value) else {
-                    return None;
-                };
-                if !seen.insert(*next) {
-                    return None;
-                }
-                current = *next;
-            }
-            _ => return None,
-        }
-    }
-}
-
 /// The value as CLVM text.
 fn text(value: &Value) -> String {
     let mut allocator = Allocator::new();
@@ -484,7 +463,7 @@ fn load_properties(args: &AttackArgs, file: &str) -> Result<PropertyFile> {
 
     for export in exports {
         // A property is a function with parameters, also by the name of a constant
-        let function = entrypoint_function(&ctx, export.symbol)
+        let function = rue_attack::entrypoint_function(&ctx, export.symbol)
             .and_then(|symbol| match ctx.symbol(symbol) {
                 Symbol::Function(function) => Some(function.clone()),
                 _ => None,
@@ -613,7 +592,7 @@ pub(crate) fn attack(args: &AttackArgs) -> Result<()> {
         ("main".to_string(), main, program)
     };
 
-    let Some(function) = entrypoint_function(&ctx, symbol) else {
+    let Some(function) = rue_attack::entrypoint_function(&ctx, symbol) else {
         return Err(wrong_call(format!(
             "`{name}` isn't a function, so it takes no solution to attack"
         )));

@@ -7,11 +7,11 @@ use std::{
 };
 
 use clvmr::{ClvmFlags, NodePtr, error::EvalErr};
-use rue_hir::{Database, Symbol, SymbolId};
+use rue_hir::{Database, Hir, Symbol, SymbolId};
 
 use crate::{
-    CoinFacts, Generator, Keys, Pool, Rng, RunFailure, Runner, ShapeId, Shapes, Side, Signature,
-    Spend, Value, coin_id, judge, public_keys, puzzle_hash, value::MAX_NESTING,
+    CoinFacts, Generator, Keys, Pool, Rng, RunFailure, Runner, Shape, ShapeId, Shapes, Side,
+    Signature, Spend, Value, coin_id, judge, public_keys, puzzle_hash, value::MAX_NESTING,
 };
 
 /// How many solutions that were accepted are kept to be changed again.
@@ -219,6 +219,47 @@ impl Target {
             current = rest;
         }
         Some((curried, current.clone()))
+    }
+
+    /// A target for a program given as hex, with no type information: one spread parameter of
+    /// `Shape::Any`. Used when both sides of a comparison are hex and no source is available.
+    pub fn untyped(program: Vec<u8>, flags: ClvmFlags) -> Self {
+        let mut shapes = Shapes::default();
+        let any = shapes.add(Shape::Any);
+        Self {
+            program,
+            flags,
+            parameters: vec![Parameter {
+                name: "#0".to_string(),
+                curried: false,
+                shape: any,
+            }],
+            spread: true,
+            shapes,
+        }
+    }
+}
+
+/// Finds the function that an entrypoint symbol refers to, looking through constants that
+/// reference or wrap a function.
+pub fn entrypoint_function(db: &Database, symbol: SymbolId) -> Option<SymbolId> {
+    let mut seen = HashSet::from([symbol]);
+    let mut current = symbol;
+    loop {
+        match db.symbol(current) {
+            Symbol::Function(_) => return Some(current),
+            Symbol::Constant(constant) => {
+                let value = db.without_casts(constant.value.hir);
+                let (Hir::Reference(next) | Hir::Lambda(next)) = db.hir(value) else {
+                    return None;
+                };
+                if !seen.insert(*next) {
+                    return None;
+                }
+                current = *next;
+            }
+            _ => return None,
+        }
     }
 }
 

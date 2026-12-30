@@ -24,7 +24,6 @@ use rue_compiler::{CompiledTest, Compiler, Error, FileTree};
 use rue_diagnostic::{Diagnostic, DiagnosticSeverity, SourceKind};
 use rue_equiv::{CompareConfig, Entrypoint, compare};
 use rue_formatter::{FormatError, FormatOptions, format_source};
-use rue_hir::{Hir, Symbol, SymbolId};
 use rue_lir::{COST_PER_BYTE, ClvmTarget, DebugDialect};
 use rue_options::CompilerOptions;
 use serde::{Deserialize, Serialize};
@@ -1304,7 +1303,7 @@ fn check_equiv(
     // Main entrypoint (already compiled by the caller)
     if let (Some(release_ptr), Some(debug_ptr)) = (main, debug_main)
         && let Some(main_symbol) = ctx.scope(scope).symbol("main")
-        && let Some(function) = entrypoint_function(ctx, main_symbol)
+        && let Some(function) = rue_attack::entrypoint_function(ctx, main_symbol)
     {
         let release_bytes = node_to_bytes(allocator, release_ptr)?;
         let debug_bytes = node_to_bytes(allocator, debug_ptr)?;
@@ -1342,7 +1341,7 @@ fn check_equiv(
             continue;
         };
 
-        let Some(function) = entrypoint_function(ctx, release_export.symbol) else {
+        let Some(function) = rue_attack::entrypoint_function(ctx, release_export.symbol) else {
             continue;
         };
 
@@ -1464,27 +1463,6 @@ fn load_equiv_allow_list(base_path: &Path) -> HashSet<String> {
 }
 
 /// Finds the function that an entrypoint symbol refers to, looking through constants.
-fn entrypoint_function(ctx: &Compiler, symbol: SymbolId) -> Option<SymbolId> {
-    let mut seen = HashSet::from([symbol]);
-    let mut current = symbol;
-    loop {
-        match ctx.symbol(current) {
-            Symbol::Function(_) => return Some(current),
-            Symbol::Constant(constant) => {
-                let value = ctx.without_casts(constant.value.hir);
-                let (Hir::Reference(next) | Hir::Lambda(next)) = ctx.hir(value) else {
-                    return None;
-                };
-                if !seen.insert(*next) {
-                    return None;
-                }
-                current = *next;
-            }
-            _ => return None,
-        }
-    }
-}
-
 /// The release and debug compilers for a snapshot, with the target it sets by hand.
 fn compilers(file: &TestFile) -> Result<(Compiler, Compiler)> {
     let target = |options: CompilerOptions| CompilerOptions {
