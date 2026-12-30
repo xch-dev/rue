@@ -29,7 +29,6 @@ rue-lsp = { workspace = true }
 rue-hir = { workspace = true }
 rue-types = { workspace = true }
 rue-attack = { workspace = true }
-rue-equiv = { workspace = true }
 rowan = { workspace = true }
 clvmr = { workspace = true, features = ["pre-eval"] }
 chialisp = { workspace = true }
