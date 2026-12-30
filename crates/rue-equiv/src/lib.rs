@@ -60,6 +60,7 @@ pub enum SolutionKind {
     Typed,
     /// Doesn't match the declared types.
     Malformed,
-    /// A mutation of a solution that was accepted. Nothing makes these yet.
+    /// A mutation of a solution that was accepted. Parameters unchanged from the accepted
+    /// solution count as typed; only changed ones are checked against their shapes.
     Mutation,
 }

@@ -23,8 +23,9 @@ pub struct CompareConfig {
     pub malformed_runs: u64,
     /// The most that one run may cost.
     pub max_cost: u64,
-    /// The most that all runs together may cost, after which the comparison stops. Typed and
-    /// malformed runs each get half of this budget.
+    /// The most that all runs together may cost, after which the comparison stops. When both
+    /// typed and malformed runs are requested, the budget is split evenly between them; when
+    /// only one kind is requested, it gets the full budget.
     pub max_total_cost: u64,
     /// The most differences kept per entrypoint. Later ones are counted, not kept.
     pub max_differences: usize,
@@ -166,22 +167,65 @@ fn compare_entrypoint(
     let curried_params = &target.parameters[..curried_count];
     let solution_params = &target.parameters[curried_count..];
 
+    let mut total_cost: u64 = 0;
+    let mut first_output: Option<Value> = None;
+
     // Run examples first: argument lists (curried values first) that the puzzle is known to
-    // accept. Each accepted example is also run as a mutation.
+    // accept. Each accepted example is also run as a mutation. Examples are charged to the
+    // budget.
     for example in &entrypoint.examples {
+        if total_cost >= config.max_total_cost {
+            report.out_of_cost = true;
+            break;
+        }
+
         let spent_before = reference_runner.spent() + other_runner.spent();
         let ref_outcome = run_outcome(&mut reference_runner, reference_program, example);
         let other_outcome = run_outcome(&mut other_runner, other_program, example);
         let spent_after = reference_runner.spent() + other_runner.spent();
-        let _ = spent_after.saturating_sub(spent_before);
+        total_cost = total_cost.saturating_add(spent_after.saturating_sub(spent_before));
 
-        // Split the example into curried values and solution for the report
-        let (curried, solution) = target
-            .split(example)
-            .unwrap_or((Vec::new(), example.clone()));
+        // Track outputs_vary across all run kinds
+        if let RunOutcome::Output(ref output) = ref_outcome {
+            match &first_output {
+                None => first_output = Some(output.clone()),
+                Some(f) if f != output => report.outputs_vary = true,
+                _ => {}
+            }
+        }
+
+        // Split the example into curried values and solution. An example shorter than the
+        // curried parameters is rejected: it would be checked against the wrong parameters.
+        let Some((curried, solution)) = target.split(example) else {
+            // Count it as malformed: the argument list doesn't match the parameter structure
+            record(
+                &mut report.examples,
+                &mut report.differences,
+                &mut report.allowed,
+                config.max_differences,
+                &[],
+                example,
+                &ref_outcome,
+                &other_outcome,
+                SolutionKind::Malformed,
+            );
+            continue;
+        };
+
+        // Classify the example by checking curried values and solution together
+        let example_kind = if target.curried_are_typed(&curried) && target.is_typed(&solution) {
+            SolutionKind::Typed
+        } else {
+            SolutionKind::Malformed
+        };
+        let counts = if example_kind == SolutionKind::Typed {
+            &mut report.examples
+        } else {
+            &mut report.malformed
+        };
 
         record(
-            &mut report.examples,
+            counts,
             &mut report.differences,
             &mut report.allowed,
             config.max_differences,
@@ -189,7 +233,7 @@ fn compare_entrypoint(
             &solution,
             &ref_outcome,
             &other_outcome,
-            SolutionKind::Typed,
+            example_kind,
         );
 
         // If the reference accepted the example, also run a mutation of it
@@ -197,11 +241,30 @@ fn compare_entrypoint(
             ref_outcome,
             RunOutcome::Output(_) | RunOutcome::OutputTooLarge
         ) {
+            if total_cost >= config.max_total_cost {
+                report.out_of_cost = true;
+                break;
+            }
             let mutated = generator.malform(&solution);
             let mutated_args = Target::arguments(&curried, &mutated);
+            let spent_before = reference_runner.spent() + other_runner.spent();
             let ref_outcome2 = run_outcome(&mut reference_runner, reference_program, &mutated_args);
             let other_outcome2 = run_outcome(&mut other_runner, other_program, &mutated_args);
-            let kind = if target.is_typed(&mutated) {
+            let spent_after = reference_runner.spent() + other_runner.spent();
+            total_cost = total_cost.saturating_add(spent_after.saturating_sub(spent_before));
+
+            if let RunOutcome::Output(ref output) = ref_outcome2 {
+                match &first_output {
+                    None => first_output = Some(output.clone()),
+                    Some(f) if f != output => report.outputs_vary = true,
+                    _ => {}
+                }
+            }
+
+            // Classify the mutation by what changed: parameters identical to the accepted
+            // example count as typed, only changed ones go through matches. This avoids the
+            // limitation that is_typed only accepts a quoted function value.
+            let kind = if target.mutation_is_typed(&solution, &mutated) {
                 SolutionKind::Typed
             } else {
                 SolutionKind::Mutation
@@ -225,32 +288,58 @@ fn compare_entrypoint(
         }
     }
 
-    // An entrypoint without parameters runs once: there is only one solution
+    // An entrypoint without parameters runs a few solutions, not just nil: a program that
+    // returns its whole environment differs from one that returns a constant.
     if solution_params.is_empty() && curried_params.is_empty() {
-        let arguments = Target::arguments(&[], &Value::nil());
-        let spent_before = reference_runner.spent() + other_runner.spent();
-        let ref_outcome = run_outcome(&mut reference_runner, reference_program, &arguments);
-        let other_outcome = run_outcome(&mut other_runner, other_program, &arguments);
-        let spent_after = reference_runner.spent() + other_runner.spent();
-        let _ = spent_after.saturating_sub(spent_before);
-        record(
-            &mut report.typed,
-            &mut report.differences,
-            &mut report.allowed,
-            config.max_differences,
-            &[],
-            &Value::nil(),
-            &ref_outcome,
-            &other_outcome,
-            SolutionKind::Typed,
-        );
+        let solutions = [
+            Value::nil(),
+            Value::int(0),
+            Value::int(1),
+            Value::int(-1),
+            Value::list([Value::int(1), Value::int(2)]),
+        ];
+        for solution in &solutions {
+            if total_cost >= config.max_total_cost {
+                report.out_of_cost = true;
+                break;
+            }
+            let arguments = Target::arguments(&[], solution);
+            let spent_before = reference_runner.spent() + other_runner.spent();
+            let ref_outcome = run_outcome(&mut reference_runner, reference_program, &arguments);
+            let other_outcome = run_outcome(&mut other_runner, other_program, &arguments);
+            let spent_after = reference_runner.spent() + other_runner.spent();
+            total_cost = total_cost.saturating_add(spent_after.saturating_sub(spent_before));
+
+            if let RunOutcome::Output(ref output) = ref_outcome {
+                match &first_output {
+                    None => first_output = Some(output.clone()),
+                    Some(f) if f != output => report.outputs_vary = true,
+                    _ => {}
+                }
+            }
+
+            record(
+                &mut report.typed,
+                &mut report.differences,
+                &mut report.allowed,
+                config.max_differences,
+                &[],
+                solution,
+                &ref_outcome,
+                &other_outcome,
+                SolutionKind::Typed,
+            );
+        }
         return Ok(report);
     }
 
-    // Typed runs get the full budget when there are no malformed runs; otherwise the budget
-    // is split evenly
+    // Budget split: typed runs get the full budget when there are no malformed runs, and
+    // malformed runs get the full budget when there are no typed runs. Otherwise the budget
+    // is split evenly. Unused budget from one kind is not passed to the other.
     let (typed_budget, malformed_budget) = if config.malformed_runs == 0 {
         (config.max_total_cost, 0)
+    } else if config.typed_runs == 0 {
+        (0, config.max_total_cost)
     } else {
         let half = config.max_total_cost / 2;
         (half, config.max_total_cost - half)
@@ -258,12 +347,11 @@ fn compare_entrypoint(
 
     let mut typed_cost: u64 = 0;
     let mut malformed_cost: u64 = 0;
-    let mut first_output: Option<Value> = None;
 
     // Typed solutions
     for run in 0..config.typed_runs {
         if typed_cost >= typed_budget {
-            report.typed.inconclusive += 1;
+            // Don't count a phantom inconclusive run: the run never happened
             report.out_of_cost = true;
             break;
         }
@@ -282,11 +370,10 @@ fn compare_entrypoint(
         let spent_after = reference_runner.spent() + other_runner.spent();
         typed_cost = typed_cost.saturating_add(spent_after.saturating_sub(spent_before));
 
-        // Track whether the reference returns different outputs
         if let RunOutcome::Output(ref output) = ref_outcome {
             match &first_output {
                 None => first_output = Some(output.clone()),
-                Some(first) if first != output => report.outputs_vary = true,
+                Some(f) if f != output => report.outputs_vary = true,
                 _ => {}
             }
         }
@@ -307,7 +394,7 @@ fn compare_entrypoint(
     // Malformed solutions
     for run in 0..config.malformed_runs {
         if malformed_cost >= malformed_budget {
-            report.malformed.inconclusive += 1;
+            // Don't count a phantom inconclusive run: the run never happened
             report.out_of_cost = true;
             break;
         }
@@ -331,6 +418,14 @@ fn compare_entrypoint(
         let other_outcome = run_outcome(&mut other_runner, other_program, &arguments);
         let spent_after = reference_runner.spent() + other_runner.spent();
         malformed_cost = malformed_cost.saturating_add(spent_after.saturating_sub(spent_before));
+
+        if let RunOutcome::Output(ref output) = ref_outcome {
+            match &first_output {
+                None => first_output = Some(output.clone()),
+                Some(f) if f != output => report.outputs_vary = true,
+                _ => {}
+            }
+        }
 
         record(
             counts,
@@ -519,5 +614,79 @@ mod tests {
         assert_eq!(entrypoint.typed.same, config.typed_runs);
         assert_eq!(entrypoint.typed.accepted, config.typed_runs);
         assert_eq!(entrypoint.malformed.total(), 0);
+    }
+
+    /// An entrypoint with no parameters at all.
+    fn no_param_entrypoint() -> Entrypoint {
+        let mut shapes = Shapes::default();
+        let int = shapes.add(Shape::Atom(AtomShape::Int));
+        let _ = int;
+        Entrypoint {
+            name: "main".to_string(),
+            reference_program: serialize(&quote(Value::int(42))),
+            other_program: serialize(&quote(Value::int(42))),
+            target: Target {
+                program: Vec::new(),
+                flags: ClvmFlags::empty(),
+                parameters: vec![],
+                spread: false,
+                shapes,
+            },
+            examples: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn no_parameter_programs_run_more_than_nil() {
+        // E3: a no-parameter program used to run only with nil. It now runs several solutions.
+        let config = CompareConfig::default();
+        let report = compare(&config, &[no_param_entrypoint()]).unwrap();
+        let ep = &report.entrypoints[0];
+        // 5 solutions are tried: nil, 0, 1, -1, (1 2)
+        assert_eq!(ep.typed.total(), 5);
+    }
+
+    #[test]
+    fn budget_split_gives_full_budget_to_malformed_when_no_typed_runs() {
+        // When typed_runs is 0, malformed runs should get the full budget, not half.
+        let config = CompareConfig {
+            typed_runs: 0,
+            malformed_runs: 100,
+            max_total_cost: 1_000_000,
+            ..CompareConfig::default()
+        };
+        let report = compare(&config, &[entrypoint()]).unwrap();
+        let ep = &report.entrypoints[0];
+        // All 100 malformed runs should complete (not stopped early by budget)
+        assert_eq!(ep.malformed.total() + ep.typed.total(), 100);
+        assert!(!ep.out_of_cost);
+    }
+
+    #[test]
+    fn early_stop_does_not_count_a_phantom_run() {
+        // When the budget runs out, no inconclusive run is counted for a run that never
+        // happened.
+        let config = CompareConfig {
+            typed_runs: 1000,
+            malformed_runs: 0,
+            max_total_cost: 1, // Tiny budget: stops after the first run
+            ..CompareConfig::default()
+        };
+        let report = compare(&config, &[entrypoint()]).unwrap();
+        let ep = &report.entrypoints[0];
+        // The total should be much less than 1000 (stopped early), and the inconclusive
+        // count should not include a phantom run
+        assert!(ep.typed.total() < 1000);
+        assert!(ep.out_of_cost);
+        // The inconclusive count should be 0 (no phantom run added on early stop)
+        assert_eq!(ep.typed.inconclusive, 0);
+    }
+
+    #[test]
+    fn never_accepted_considers_all_run_kinds() {
+        let config = CompareConfig::default();
+        let report = compare(&config, &[entrypoint()]).unwrap();
+        // The entrypoint accepts typed solutions, so it should not be in never_accepted
+        assert!(report.never_accepted().is_empty());
     }
 }

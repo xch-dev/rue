@@ -5,13 +5,45 @@ use clvmr::error::EvalErr;
 use rue_attack::{Runner, Target, Value};
 
 use crate::{
-    CompareConfig, Difference, Entrypoint, SolutionKind, Verdict, compare::run_outcome,
+    CompareConfig, Difference, Entrypoint, RunOutcome, SolutionKind, Verdict, compare::run_outcome,
     relation::compare_outcomes,
 };
 
+/// How many runs shrinking may spend before it stops, as a fraction of the total cost budget.
+const SHRINK_BUDGET_FRACTION: u64 = 4;
+
+/// The broad class of a run outcome, for keeping the same pair of classes while shrinking.
+/// A difference that was `Output` against `Failed` must stay `Output` against `Failed`: going
+/// from typed to malformed, or from one failure kind to another, swaps the difference for a
+/// different one the user didn't ask about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutcomeClass {
+    Output,
+    Failed,
+    RanOut,
+    TooLarge,
+    FunctionValue,
+}
+
+fn outcome_class(outcome: &RunOutcome) -> OutcomeClass {
+    match outcome {
+        RunOutcome::Output(_) => OutcomeClass::Output,
+        RunOutcome::Failed | RunOutcome::WrongShape | RunOutcome::MissingValue => {
+            OutcomeClass::Failed
+        }
+        RunOutcome::CostExceeded | RunOutcome::ResourceLimit => OutcomeClass::RanOut,
+        RunOutcome::OutputTooLarge => OutcomeClass::TooLarge,
+        RunOutcome::FunctionValue => OutcomeClass::FunctionValue,
+    }
+}
+
 /// Tries to make a difference smaller: replaces parts of the solution with nil or one, while
-/// the verdict is still `Different`. The kind is recomputed for each candidate, since a shrunk
-/// solution may no longer match the declared types.
+/// the verdict is still `Different`, the solution kind is unchanged, and the pair of outcome
+/// classes is unchanged. A shrunk solution that would change any of these is rejected, so the
+/// difference the user sees is the one that was found, only smaller.
+///
+/// Shrinking stops when the cost budget runs out. The budget is a fraction of the total cost
+/// budget, so that shrinking one difference doesn't starve the comparison.
 ///
 /// Returns the smallest difference found, which may be the original.
 pub fn shrink(
@@ -27,30 +59,60 @@ pub fn shrink(
     let other_program = other_runner.load(&entrypoint.other_program)?;
 
     let mut best = difference.clone();
+    let original_kind = difference.kind;
+    let original_ref_class = outcome_class(&difference.reference);
+    let original_other_class = outcome_class(&difference.other);
+    let shrink_budget = config.max_total_cost / SHRINK_BUDGET_FRACTION;
+    let mut spent: u64 = 0;
 
     let solution_size = best.solution.size();
-    for index in 0..solution_size {
+    'outer: for index in 0..solution_size {
         for replacement in [Value::nil(), Value::int(1)] {
+            if spent >= shrink_budget {
+                break 'outer;
+            }
+
             let candidate = best.solution.with_part(index, replacement);
             if candidate == best.solution {
                 continue;
             }
 
+            // Check the weight before running: a candidate that isn't smaller isn't worth
+            // the cost of running it.
+            if candidate.weight() >= best.solution.weight() {
+                continue;
+            }
+
             let arguments = Target::arguments(&best.curried, &candidate);
+            let spent_before = reference_runner.spent() + other_runner.spent();
             let ref_outcome = run_outcome(&mut reference_runner, reference_program, &arguments);
             let other_outcome = run_outcome(&mut other_runner, other_program, &arguments);
+            let spent_after = reference_runner.spent() + other_runner.spent();
+            spent = spent.saturating_add(spent_after.saturating_sub(spent_before));
 
-            // Recompute the kind: a shrunk solution may no longer match the types
+            // The kind must not change: a typed difference must stay typed, and a malformed
+            // one must stay malformed. Going from typed to malformed swaps the difference for
+            // a missing-argument witness the user never asked for.
             let kind = if target.is_typed(&candidate) {
                 SolutionKind::Typed
             } else {
                 SolutionKind::Malformed
             };
-            let malformed = kind != SolutionKind::Typed;
+            if kind != original_kind {
+                continue;
+            }
 
-            // Keep the candidate only if the verdict is still Different and it's smaller
+            // The pair of outcome classes must not change either.
+            if outcome_class(&ref_outcome) != original_ref_class
+                || outcome_class(&other_outcome) != original_other_class
+            {
+                continue;
+            }
+
+            // Keep the candidate only if the verdict is still Different
+            let malformed = kind != SolutionKind::Typed;
             let verdict = compare_outcomes(&ref_outcome, &other_outcome, malformed);
-            if verdict == Verdict::Different && candidate.weight() < best.solution.weight() {
+            if verdict == Verdict::Different {
                 best = Difference {
                     curried: best.curried.clone(),
                     solution: candidate,

@@ -1464,7 +1464,6 @@ fn load_equiv_allow_list(base_path: &Path) -> HashSet<String> {
     }
 }
 
-/// Finds the function that an entrypoint symbol refers to, looking through constants.
 /// The release and debug compilers for a snapshot, with the target it sets by hand.
 fn compilers(file: &TestFile) -> Result<(Compiler, Compiler)> {
     let target = |options: CompilerOptions| CompilerOptions {

@@ -125,11 +125,14 @@ impl Report {
             .any(EntrypointReport::has_unexplained_difference)
     }
 
-    /// The entrypoints that accepted no typed solution at all.
+    /// The entrypoints that accepted no solution at all, across typed, malformed and example
+    /// runs.
     pub fn never_accepted(&self) -> Vec<&str> {
         self.entrypoints
             .iter()
-            .filter(|ep| ep.typed.accepted == 0)
+            .filter(|ep| {
+                ep.typed.accepted == 0 && ep.malformed.accepted == 0 && ep.examples.accepted == 0
+            })
             .map(|ep| ep.name.as_str())
             .collect()
     }

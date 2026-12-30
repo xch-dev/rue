@@ -100,8 +100,6 @@ pub struct AttackArgs {
 /// costs to run (12.4 million).
 const DEFAULT_MAX_COST: u64 = 20_000_000;
 
-/// The function that a symbol is built as when it's the program: the function itself, or the one
-/// that an exported constant names, through casts and other constants.
 /// The value as CLVM text.
 fn text(value: &Value) -> String {
     let mut allocator = Allocator::new();

@@ -176,11 +176,13 @@ fn load_source_side(args: &EquivArgs, path: &str) -> Result<Side> {
 }
 
 /// Loads a hex file as the serialized program, validating that it parses as CLVM.
+/// Whitespace (including the line breaks of `rue build --split`) is stripped.
 fn load_hex_side(path: &str) -> Result<Side> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| wrong_call(format!("Cannot read `{path}`: {e}")))?;
-    let trimmed = text.trim();
-    let hex_str = trimmed.strip_prefix("0x").unwrap_or(trimmed);
+    // Strip all whitespace, so that the line breaks of `rue build --split` are accepted
+    let hex_str: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let hex_str = hex_str.strip_prefix("0x").unwrap_or(&hex_str);
     let program =
         hex::decode(hex_str).map_err(|e| wrong_call(format!("Invalid hex in `{path}`: {e}")))?;
     // Validate that the bytes parse as CLVM, so that an invalid program is a wrong call
@@ -451,9 +453,24 @@ pub fn equiv(args: &EquivArgs) -> Result<()> {
 
     let reference_file = &args.reference;
 
-    // Always print the allowed_difference count with a witness, so that cases where the other
-    // side accepts what the reference refuses are visible even without `--malformed`.
-    if allowed_difference > 0 {
+    // Check whether any allowed difference has the reference refusing and the other accepting.
+    // This is the case the module doc calls a difference: "what it refuses, the other must
+    // refuse." On malformed solutions the optimizer trusts declared types, so a wrong-shape
+    // failure on one side is excused — but the other side accepting what the reference refuses
+    // still means the builds disagree about which solutions are valid.
+    let reference_refused_other_accepted = ep_report.allowed.iter().any(|diff| {
+        matches!(
+            diff.reference,
+            RunOutcome::Failed | RunOutcome::WrongShape | RunOutcome::MissingValue
+        ) && matches!(
+            diff.other,
+            RunOutcome::Output(_) | RunOutcome::OutputTooLarge
+        )
+    });
+
+    // Always print the allowed_difference count, including 0 when --malformed is given, so
+    // that cases where the other side accepts what the reference refuses are visible.
+    if allowed_difference > 0 || args.malformed {
         println!(
             "allowed_difference: {allowed_difference} run(s) where one side accepted what the other refused (allowed for malformed solutions)"
         );
@@ -495,12 +512,44 @@ pub fn equiv(args: &EquivArgs) -> Result<()> {
         process::exit(1);
     }
 
+    // R5: the reference refused and the other accepted — the builds disagree about which
+    // solutions are valid, even if the mismatch is on a malformed solution.
+    if reference_refused_other_accepted {
+        println!(
+            "different: the other side accepted {} run(s) that the reference refused",
+            ep_report
+                .allowed
+                .iter()
+                .filter(|diff| {
+                    matches!(
+                        diff.reference,
+                        RunOutcome::Failed | RunOutcome::WrongShape | RunOutcome::MissingValue
+                    ) && matches!(
+                        diff.other,
+                        RunOutcome::Output(_) | RunOutcome::OutputTooLarge
+                    )
+                })
+                .count()
+        );
+        process::exit(1);
+    }
+
     // Exit 3 unless at least one run had both outputs compared and equal. "Same" includes runs
     // where both sides failed, where no output was compared, and OutputTooLarge counts as
     // accepted without the outputs being compared.
     if compared_equal == 0 {
         println!(
             "not checked: no run compared two outputs and found them equal ({total} runs, {accepted} accepted, {inconclusive} inconclusive, out_of_cost={})",
+            ep_report.out_of_cost
+        );
+        process::exit(3);
+    }
+
+    // R4: exit 3 when inconclusive runs outnumber equal ones. One equal run among many
+    // inconclusive ones is not enough evidence that the builds agree.
+    if inconclusive > compared_equal {
+        println!(
+            "not checked: inconclusive runs outnumber equal ones ({total} runs, {accepted} accepted, {compared_equal} compared equal, {inconclusive} inconclusive, out_of_cost={})",
             ep_report.out_of_cost
         );
         process::exit(3);

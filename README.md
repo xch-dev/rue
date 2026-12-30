@@ -88,6 +88,7 @@ The [docs](https://rue-lang.com) are the reference for the language, the standar
 | `rue fmt [paths...] [--check]`   | Format Rue source files, or check that they're already formatted. |
 | `rue debug <program> [solution]` | Run a CLVM program against a solution and print the result.       |
 | `rue attack <file> [properties]` | Search for solutions that make a puzzle break a property, and print each one with the `rue debug` command that replays it. |
+| `rue equiv <reference> <other>`  | Check whether two programs behave the same on generated solutions. Each side is a `.rue` file or a hex file; at least one must be source. |
 | `rue lints`                      | List every lint and its default level, and the lint groups.       |
 | `rue explain <code>`             | Print the cause and fix for an error code or lint name.          |
 | `rue info <file>:<line>:<col>`   | What's at a position: declaration, documentation, definition.   |

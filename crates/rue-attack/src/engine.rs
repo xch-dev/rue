@@ -10,8 +10,8 @@ use clvmr::{ClvmFlags, NodePtr, error::EvalErr};
 use rue_hir::{Database, Hir, Symbol, SymbolId};
 
 use crate::{
-    CoinFacts, Generator, Keys, Pool, Rng, RunFailure, Runner, Shape, ShapeId, Shapes, Side,
-    Signature, Spend, Value, coin_id, judge, public_keys, puzzle_hash, value::MAX_NESTING,
+    CoinFacts, Generator, Keys, Pool, Rng, RunFailure, Runner, ShapeId, Shapes, Side, Signature,
+    Spend, Value, coin_id, judge, public_keys, puzzle_hash, value::MAX_NESTING,
 };
 
 /// How many solutions that were accepted are kept to be changed again.
@@ -206,6 +206,81 @@ impl Target {
         current.is_nil()
     }
 
+    /// Whether the curried values match the curried parameter types: one value per curried
+    /// parameter, each matching its shape.
+    pub fn curried_are_typed(&self, curried: &[Value]) -> bool {
+        let count = self.curried();
+        curried.len() == count
+            && curried
+                .iter()
+                .zip(&self.parameters[..count])
+                .all(|(value, parameter)| self.shapes.matches(parameter.shape, value))
+    }
+
+    /// Whether a mutation of an accepted solution still matches the declared types. A parameter
+    /// whose value is unchanged from the original counts as typed (the original was accepted);
+    /// only changed values are checked against their shapes. This avoids the limitation of
+    /// [`Shapes::matches`] for function values, which only accepts a quoted value.
+    pub fn mutation_is_typed(&self, original: &Value, mutated: &Value) -> bool {
+        let parameters = &self.parameters[self.curried()..];
+        let (orig_items, orig_end) = original.items();
+        let (mut_items, mut_end) = mutated.items();
+
+        for (index, parameter) in parameters.iter().enumerate() {
+            if self.spread && index + 1 == parameters.len() {
+                // The spread parameter takes the rest of the list
+                let orig_rest = Value::list_with_end(
+                    orig_items[index.min(orig_items.len())..]
+                        .iter()
+                        .map(|v| (*v).clone()),
+                    orig_end.clone(),
+                );
+                let mut_rest = Value::list_with_end(
+                    mut_items[index.min(mut_items.len())..]
+                        .iter()
+                        .map(|v| (*v).clone()),
+                    mut_end.clone(),
+                );
+                if orig_rest == mut_rest {
+                    continue;
+                }
+                if !self.shapes.matches(parameter.shape, &mut_rest) {
+                    return false;
+                }
+                continue;
+            }
+
+            let orig_value = orig_items.get(index);
+            let mut_value = mut_items.get(index);
+
+            match (orig_value, mut_value) {
+                (Some(o), Some(m)) if o == m => continue, // Unchanged: counts as typed
+                (Some(_), Some(m)) => {
+                    if !self.shapes.matches(parameter.shape, m) {
+                        return false;
+                    }
+                }
+                (Some(_), None) => return false, // Value removed
+                (None, Some(m)) => {
+                    if !self.shapes.matches(parameter.shape, m) {
+                        return false;
+                    }
+                }
+                (None, None) => continue,
+            }
+        }
+
+        // Nothing after the last parameter (unless spread)
+        if !self.spread && mut_items.len() > parameters.len() {
+            return false;
+        }
+        if !self.spread && !mut_end.is_nil() {
+            return false;
+        }
+
+        true
+    }
+
     /// The curried values and the solution of an argument list, or `None` if it's shorter than
     /// the curried parameters.
     pub fn split(&self, arguments: &Value) -> Option<(Vec<Value>, Value)> {
@@ -219,24 +294,6 @@ impl Target {
             current = rest;
         }
         Some((curried, current.clone()))
-    }
-
-    /// A target for a program given as hex, with no type information: one spread parameter of
-    /// `Shape::Any`. Used when both sides of a comparison are hex and no source is available.
-    pub fn untyped(program: Vec<u8>, flags: ClvmFlags) -> Self {
-        let mut shapes = Shapes::default();
-        let any = shapes.add(Shape::Any);
-        Self {
-            program,
-            flags,
-            parameters: vec![Parameter {
-                name: "#0".to_string(),
-                curried: false,
-                shape: any,
-            }],
-            spread: true,
-            shapes,
-        }
     }
 }
 
