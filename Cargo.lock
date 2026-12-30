@@ -1777,6 +1777,7 @@ dependencies = [
  "rue-clvm",
  "rue-compiler",
  "rue-diagnostic",
+ "rue-equiv",
  "rue-formatter",
  "rue-hir",
  "rue-lir",
