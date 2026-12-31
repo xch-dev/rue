@@ -33,4 +33,6 @@ diagnostics:
     note: A `{` after `Summary` starts the body here, so a struct initializer needs parentheses: `(Summary { ... })`
 - Expected `;`, found `{` at struct_initializer_before_body.rue:67:5
 - Value returned by statement is unused at struct_initializer_before_body.rue:67:5
-- Undeclared symbol `item` at struct_initializer_before_body.rue:68:54
+- |-
+  Undeclared symbol `item` at struct_initializer_before_body.rue:68:54
+    note: did you mean `items`?

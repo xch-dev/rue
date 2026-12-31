@@ -1,0 +1,3 @@
+# The agent skill's generated reference tables are pinned byte-for-byte by tests in
+# rue-diagnostic, so keep them LF even on checkouts that convert line endings
+skills/rue/references/*.md text eol=lf

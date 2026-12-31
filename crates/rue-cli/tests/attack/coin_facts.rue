@@ -1,0 +1,181 @@
+// Puzzles whose spends say which coin they're of. Two spends are only compared if one coin can be
+// what both assert.
+
+// Anyone may poke it: it pays the owner a block's worth for the height that the coin was created
+// at. A coin has one birth height, so no two of these spends are of the same coin.
+export fn pays_per_block(#[curried] owner: Bytes32, birth: Int) -> List<Condition> {
+    assert birth > 0;
+    [AssertMyBirthHeight { height: birth }, CreateCoin { puzzle_hash: owner, amount: birth }]
+}
+
+// The same with the time, and with a signature that doesn't cover it.
+export fn pays_per_second(
+    #[curried] public_key: PublicKey,
+    #[curried] owner: Bytes32,
+    birth: Int,
+) -> List<Condition> {
+    assert birth > 0;
+    [
+        AggSigMe { public_key, message: tree_hash(owner) },
+        AssertMyBirthSeconds { seconds: birth },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}
+
+// The birth is asserted, and the amount is left to the solution all the same: two spends with the
+// same birth are of the same coin, and pay out differently.
+export fn birth_and_unsigned_amount(
+    #[curried] public_key: PublicKey,
+    #[curried] owner: Bytes32,
+    birth: Int,
+    amount: Int,
+) -> List<Condition> {
+    assert birth > 0;
+    [
+        AggSigMe { public_key, message: tree_hash(owner) },
+        AssertMyBirthHeight { height: birth },
+        CreateCoin { puzzle_hash: owner, amount },
+    ]
+}
+
+// A coin that holds nothing can be swept by anyone, and any other needs the owner: no coin goes
+// both ways.
+export fn dust(
+    #[curried] public_key: PublicKey,
+    #[curried] owner: Bytes32,
+    my_amount: Int,
+) -> List<Condition> {
+    if my_amount == 0 {
+        return [AssertMyAmount { amount: 0 }];
+    }
+    [
+        AggSigMe { public_key, message: tree_hash(owner) },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: owner, amount: my_amount },
+    ]
+}
+
+// Both ways assert the amount that the solution names, so a coin that holds it goes either way.
+export fn either_way(
+    #[curried] public_key: PublicKey,
+    #[curried] owner: Bytes32,
+    my_amount: Int,
+    signed: Bool,
+) -> List<Condition> {
+    let payment = [
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: owner, amount: my_amount },
+    ];
+    if signed {
+        return [AggSigMe { public_key, message: tree_hash(owner) }, ...payment];
+    }
+    payment
+}
+
+// The signed way says nothing about its coin, so it's also the way of a coin that holds nothing,
+// which the other way lets anyone spend.
+export fn dust_of_any_coin(
+    #[curried] public_key: PublicKey,
+    #[curried] owner: Bytes32,
+    my_amount: Int,
+) -> List<Condition> {
+    if my_amount == 0 {
+        return [AssertMyAmount { amount: 0 }];
+    }
+    [
+        AggSigMe { public_key, message: tree_hash(owner) },
+        CreateCoin { puzzle_hash: owner, amount: my_amount },
+    ]
+}
+
+// A receipt for the coin: an announcement of its id, which the solution gives as it is or by its
+// parts. A coin has one id, so it has one receipt, whichever way it's named.
+export fn receipt(
+    by_id: Bool,
+    id: Bytes32,
+    me: Bytes32,
+    parent: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    if by_id {
+        return [AssertMyCoinId { coin_id: id }, CreateCoinAnnouncement { message: id }];
+    }
+    [
+        AssertMyParentId { parent_id: parent },
+        AssertMyPuzzleHash { puzzle_hash: me },
+        AssertMyAmount { amount },
+        CreateCoinAnnouncement { message: coinid(parent, me, amount) },
+    ]
+}
+
+// The same, with a note that the solution adds to the receipt: one coin, as many receipts as
+// there are notes.
+export fn receipt_with_a_note(
+    by_id: Bool,
+    id: Bytes32,
+    me: Bytes32,
+    parent: Bytes32,
+    amount: Int,
+    note: Bytes32,
+) -> List<Condition> {
+    if by_id {
+        return [AssertMyCoinId { coin_id: id }, CreateCoinAnnouncement { message: id + note }];
+    }
+    [
+        AssertMyParentId { parent_id: parent },
+        AssertMyPuzzleHash { puzzle_hash: me },
+        AssertMyAmount { amount },
+        CreateCoinAnnouncement { message: coinid(parent, me, amount) + note },
+    ]
+}
+
+// Asserts the coin's id, its parent and its amount, and pays out a mojo too much only if the
+// three aren't one coin's. The chain refuses every such spend, so the coin is never overspent.
+export fn overpays_with_a_wrong_id(
+    id: Bytes32,
+    parent: Bytes32,
+    me: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    let real = coinid(parent, me, amount) == id;
+    [
+        AssertMyCoinId { coin_id: id },
+        AssertMyParentId { parent_id: parent },
+        AssertMyPuzzleHash { puzzle_hash: me },
+        AssertMyAmount { amount },
+        CreateCoin {
+            puzzle_hash: me,
+            amount: if real {
+                amount
+            } else {
+                amount + 1
+            },
+        },
+    ]
+}
+
+// The owner names the coin by its id and signs, and anyone else names it by its parts and
+// doesn't: the same coin, spent both ways.
+export fn signed_by_id_or_unsigned_by_parts(
+    #[curried] public_key: PublicKey,
+    #[curried] owner: Bytes32,
+    by_id: Bool,
+    id: Bytes32,
+    me: Bytes32,
+    parent: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    if by_id {
+        return [
+            AggSigMe { public_key, message: tree_hash(owner) },
+            AssertMyCoinId { coin_id: id },
+            CreateCoin { puzzle_hash: owner, amount: 1 },
+        ];
+    }
+    [
+        AssertMyParentId { parent_id: parent },
+        AssertMyPuzzleHash { puzzle_hash: me },
+        AssertMyAmount { amount },
+        CreateCoin { puzzle_hash: owner, amount: 1 },
+    ]
+}

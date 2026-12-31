@@ -26,6 +26,33 @@ fn attributes_go_on_their_own_lines() {
 }
 
 #[test]
+fn parameter_attributes_stay_on_the_parameter_line() {
+    check(
+        "fn main(#[curried] key: Bytes32, amount: Int) -> Int { amount }",
+        expect![[r#"
+            fn main(#[curried] key: Bytes32, amount: Int) -> Int {
+                amount
+            }
+        "#]],
+    );
+    // A parameter list that doesn't fit on one line still keeps the attribute with its parameter
+    check(
+        "fn main(#[curried] public_key: PublicKey, puzzle_hash: Bytes32, amount: Int, another_long_parameter_name: Bytes32, yet_another_parameter: Int) -> Int { amount }",
+        expect![[r#"
+            fn main(
+                #[curried] public_key: PublicKey,
+                puzzle_hash: Bytes32,
+                amount: Int,
+                another_long_parameter_name: Bytes32,
+                yet_another_parameter: Int,
+            ) -> Int {
+                amount
+            }
+        "#]],
+    );
+}
+
+#[test]
 fn long_attributes_wrap_inside_the_brackets() {
     check(
         "#[allow(unused_function, unused_parameter, unused_generic_type, unnecessary_cast, unnecessary_guard)]\nfn helper<T>(a: Int) -> Int { 1 }",

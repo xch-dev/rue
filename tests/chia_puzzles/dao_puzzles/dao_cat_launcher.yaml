@@ -10,3 +10,13 @@ tests:
   runtime_cost: 175479
   byte_cost: 16128000
   total_cost: 16303479
+diagnostics:
+- |-
+  `new_puzzle_hash` comes from the solution and flows into the `memos` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at dao_cat_launcher.rue:24:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `new_puzzle_hash` comes from the solution and flows into the `puzzle_hash` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at dao_cat_launcher.rue:24:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  The announcement that this `AssertCoinAnnouncement` expects is built from the solution alone (`treasury_singleton_struct`, `treasury_singleton_struct.mod_hash`, `treasury_inner_puzzle_hash` and 2 more): its id isn't bound to a coin id or puzzle hash that whoever provides the solution can't choose, so an announcement they make themselves satisfies it at dao_cat_launcher.rue:30:9
+    note: Mark the parameters `#[curried]` if they are fixed when the coin is created (the marker only documents this; actually currying the values is what fixes them), build the coin id or puzzle hash from a `#[curried]` value or from one that an `AssertMy*` condition pins, or allow `unbound_announcement` if any coin may satisfy this assertion

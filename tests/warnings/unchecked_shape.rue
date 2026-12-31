@@ -1,0 +1,586 @@
+#![warn(unchecked_shape)]
+
+// Cases that are reported are marked "reported"; the snapshot records each warning. A declared
+// type is an assumption nothing checks at run time. Most operations fail loudly on a malformed
+// value, but a comparison against nil where only its truthiness is observed is compiled to a
+// truthiness test that a pair passes, so a malformed value takes a branch instead of failing
+// the spend.
+
+struct Wrapper {
+    inner: Int,
+}
+
+const ZERO: Int = 0;
+
+fn helper(x: Int) -> Int {
+    // Not reported: a helper function's own parameters aren't followed (guard at the
+    // entrypoint instead)
+    if x == 0 {
+        1
+    } else {
+        2
+    }
+}
+
+fn main(#[curried] fixed: Int, amount: Int, other: Int, flag: Bool) -> Int {
+    // Reported: the parameter itself against nil in a branch condition
+    if amount == 0 {
+        return 1;
+    }
+
+    // Reported: `!=` against nil (a pair comes out non-nil, so the branch is taken)
+    if amount != 0 {
+        return 2;
+    }
+
+    // Reported: nil on the left side
+    if 0 == amount {
+        return 3;
+    }
+
+    // Reported: through a binding that's read once, which is lowered where it's read
+    let equal = amount == 0;
+    if equal {
+        return 4;
+    }
+
+    // Reported: through a chain of bindings read once each
+    let first = amount == 0;
+    let second = first;
+    if second {
+        return 5;
+    }
+
+    // Reported: an operand of `&&`
+    if (amount == 0) && flag {
+        return 6;
+    }
+
+    // Reported: an operand of `||`
+    if (amount == 0) || flag {
+        return 7;
+    }
+
+    // Reported: under a `not` in a condition
+    if !(amount == 0) {
+        return 8;
+    }
+
+    // Reported: an assert that a pair passes (see the `assert amount == 0` below, which still
+    // raises)
+    assert amount != 0;
+
+    // Reported: a `match` arm on a nil pattern, which is compiled to a truthiness test
+    let matched = match amount {
+        0 => 1,
+        _ => 2,
+    };
+    if matched == 1 {
+        return 9;
+    }
+
+    // Reported: a `Bool` parameter against `false`, which is nil
+    if flag == false {
+        return 10;
+    }
+
+    // Reported: through a struct field
+    let wrapper = Wrapper { inner: amount };
+    if wrapper.inner == 0 {
+        return 11;
+    }
+
+    // Reported: inside a closure that captures the parameter
+    let closure = fn() => {
+        if amount == 0 {
+            12
+        } else {
+            0
+        }
+    };
+    if closure() == 12 {
+        return 12;
+    }
+
+    // Reported: against a constant that's nil
+    if amount == ZERO {
+        return 13;
+    }
+
+    // Reported: a same-type guard compiles to nothing (the declaration is trusted), so it
+    // doesn't suppress the warning
+    assert amount is Int;
+    if amount == 0 {
+        return 14;
+    }
+
+    // Not reported: a comparison against a non-nil value still fails on a pair
+    if amount == 5 {
+        return 15;
+    }
+
+    // Not reported: a comparison between two solution values still fails on a pair
+    if amount == other {
+        return 16;
+    }
+
+    // Not reported: a binding read more than once is bound, so the comparison is evaluated as
+    // a value and still fails on a pair
+    let shared = amount == 0;
+    let left = if shared {
+        1
+    } else {
+        2
+    };
+    let right = if shared {
+        3
+    } else {
+        4
+    };
+    if left + right == 0 {
+        return 17;
+    }
+
+    // Not reported: `assert amount == 0` still raises for a pair, since the rewritten
+    // condition comes out falsy, so the spend still fails
+    assert amount == 0;
+
+    // Not reported: a guard that emits a runtime check suppresses the warning
+    assert (other as Any) is Int;
+    if other == 0 {
+        return 18;
+    }
+
+    // Not reported: a narrowing `if` guards its branch
+    if (other as Any) is Int {
+        if other == 0 {
+            return 19;
+        }
+    }
+
+    // Not reported: a guard-and-return guards the rest of the block
+    if !(other as Any) is Int {
+        return 20;
+    }
+    if other == 0 {
+        return 21;
+    }
+
+    // Not reported: the left operand of `&&` guards the right one
+    if (other as Any) is Int && other == 0 {
+        return 22;
+    }
+
+    // Not reported: the parameter is marked `#[curried]`, so the spender can't change it
+    if fixed == 0 {
+        return 23;
+    }
+
+    // Not reported: an operation that fails on pairs comes first, so its result is only
+    // reached with a well-shaped value
+    let incremented = amount + 1;
+    if incremented == 0 {
+        return 24;
+    }
+
+    // Not reported: a helper function's parameters aren't followed (documented limit)
+    if helper(amount) == 0 {
+        return 25;
+    }
+
+    // Not reported: a closure's own parameters aren't followed either (documented limit)
+    let takes = fn(x: Int) => {
+        if x == 0 {
+            1
+        } else {
+            2
+        }
+    };
+    if takes(amount) == 0 {
+        return 26;
+    }
+
+    0
+}
+
+// Reported: a double `not` in a value position is collapsed by the optimizer, which drops the
+// comparison, so a pair no longer fails there
+export fn double_not(amount: Int) -> Bool {
+    !!(amount == 0)
+}
+
+// Not reported: a single `not` in a value position keeps the comparison, which still fails on
+// a pair
+export fn single_not(amount: Int) -> Bool {
+    !(amount == 0)
+}
+
+// Not reported: a comparison evaluated as a value (a return value) still fails on a pair
+export fn as_value(amount: Int) -> Bool {
+    amount == 0
+}
+
+// Cases from the adversarial review (round 24), each verified at runtime with a pair solution.
+
+struct Flag {
+    on: Bool,
+}
+
+struct Pair2 {
+    x: Int,
+    y: Int,
+}
+
+const ALSO_ZERO: Int = 0;
+
+enum Mode {
+    Off,
+    On,
+}
+
+// Reported: a guard on a value that may derive from several parameters checks none of them
+// exactly, so it suppresses nothing
+export fn guard_on_maybe(a: Int, b: Int, f: Bool) -> Int {
+    let chosen = if f {
+        a
+    } else {
+        b
+    };
+    assert (chosen as Any) is Int;
+    if a == 0 {
+        1
+    } else {
+        2
+    }
+}
+
+// Not reported: a guard on the parameter itself, through a binding, still suppresses
+export fn guard_through_binding(a: Int) -> Int {
+    let v = a;
+    assert (v as Any) is Int;
+    if a == 0 {
+        1
+    } else {
+        2
+    }
+}
+
+// Reported: the body of a `for` loop runs with the enclosing environment
+export fn for_body(a: Int, xs: List<Int>) -> List<Int> {
+    for x in xs {
+        assert a != 0;
+        x
+    }
+}
+
+// Reported: `&` lowers to `all`, whose arguments are always truthiness-observed
+export fn bitwise_and(a: Int, f: Bool) -> Int {
+    assert (a != 0) & f;
+    7
+}
+
+// Reported: `!=` is a `not`, so this is a double `not` in a value position, which the
+// optimizer collapses, dropping the comparison
+export fn not_ne(a: Int) -> Bool {
+    !(a != 0)
+}
+
+// Reported: a binding read once carries the position of the read into its value, even a
+// value position under a `not`
+export fn not_binding(a: Int) -> Bool {
+    let z = !(a == 0);
+    !z
+}
+
+// Reported: the rewrite turns `(= x ())` into `not x`, so the other side's truthiness is
+// observed too — a comparison of comparisons flips
+export fn comparison_of_comparison(a: Int) -> Int {
+    if (a == 0) == false {
+        1
+    } else {
+        2
+    }
+}
+
+// Reported: an `inline let` is substituted at every read, so both reads observe the comparison
+export fn inline_let_twice(a: Int) -> Int {
+    inline let z = a == 0;
+    let p = if z {
+        1
+    } else {
+        2
+    };
+    let q = if z {
+        3
+    } else {
+        4
+    };
+    p + q
+}
+
+// Reported: a `match` on a comparison observes the comparison's truthiness
+export fn match_on_comparison(a: Int) -> Int {
+    match a == 0 {
+        false => 1,
+        true => 2,
+    }
+}
+
+// Reported: a field of a visible constructor is extracted at compile time, so the field's
+// value takes the access's position
+export fn struct_field_extraction(a: Int) -> Int {
+    if (Flag { on: a == 0 }).on {
+        1
+    } else {
+        2
+    }
+}
+
+// Reported: a field resolved through its constructor blames the parameter it holds
+export fn struct_field_direct(a: Int) -> Int {
+    let s = Pair2 { x: a, y: 1 };
+    if s.x == 0 {
+        1
+    } else {
+        2
+    }
+}
+
+// Not reported: `s.y` holds `b + 1`, which fails on a pair, so the comparison is only reached
+// with an atom — and the warning wouldn't blame `a`, which the field doesn't hold
+export fn struct_field_blame(a: Int, b: Int) -> Int {
+    let s = Pair2 { x: a, y: b + 1 };
+    if s.y == 0 {
+        1
+    } else {
+        2
+    }
+}
+
+// Not reported: `.length` fails on a pair, so the comparison is only reached with an atom
+export fn length_check(a: Bytes) -> Int {
+    if a.length == 0 {
+        1
+    } else {
+        2
+    }
+}
+
+// Not reported: a nil constant read more than once is bound, so the comparison still fails on
+// a pair (ZERO above is read once, in `main`, and is reported there)
+export fn const_read_twice(a: Int, b: Int) -> Int {
+    if a == ALSO_ZERO {
+        5
+    } else if b == ALSO_ZERO {
+        6
+    } else {
+        7
+    }
+}
+
+// Reported: an enum variant encodes as its discriminant atom, so a match on the nil-encoded
+// variant is a nil check
+export fn enum_match(mode: Mode) -> Int {
+    match mode {
+        Mode::Off => 1,
+        Mode::On => 2,
+    }
+}
+
+// Cases from the adversarial review (round 25).
+
+// Reported: a read inside a guarded region must not mark a binding as walked for a later
+// unguarded read
+export fn guarded_read_then_unguarded(a: Int) -> Int {
+    inline let z = a == 0;
+    let p = if (a as Any) is Int {
+        if z {
+            1
+        } else {
+            2
+        }
+    } else {
+        3
+    };
+    let q = if z {
+        4
+    } else {
+        5
+    };
+    p + q
+}
+
+// Reported: an enum variant constant is nil when its discriminant is, so `==` against it flips
+export fn enum_equality(mode: Mode) -> Int {
+    if mode == Mode::Off {
+        1
+    } else {
+        2
+    }
+}
+
+// Not reported: a binding a loop captures from outside is bound unless it's a literal, so the
+// comparison is evaluated once, as a value, and still fails on a pair
+export fn loop_capture(a: Int, xs: List<Int>) -> List<Int> {
+    let z = a == 0;
+    for x in xs {
+        if z {
+            x
+        } else {
+            2
+        }
+    }
+}
+
+// Reported: a literal captured by a loop is substituted, so the comparison observes it
+export fn loop_literal(a: Int, xs: List<Int>) -> List<Int> {
+    let z = 0;
+    for x in xs {
+        if a == z {
+            x
+        } else {
+            2
+        }
+    }
+}
+
+// Not reported: a field of a bound struct was already evaluated as a value when the struct was
+// constructed
+export fn bound_struct_field(a: Int) -> Int {
+    let s = Flag { on: a == 0 };
+    let first = if s.on {
+        1
+    } else {
+        2
+    };
+    let second = if s.on {
+        3
+    } else {
+        4
+    };
+    first + second
+}
+
+// Reported: a single `not` around an `if` observes the taken branch's truthiness
+export fn not_around_if(a: Int, f: Bool) -> Bool {
+    !(
+        if f {
+            a == 0
+        } else {
+            true
+        }
+    )
+}
+
+// Not reported: a single `not` around a plain comparison keeps it, and around a block too
+export fn not_around_comparison(a: Int) -> Bool {
+    !(a == 0)
+}
+
+// Reported: a single `not` around the operands of a nil comparison observes them
+export fn not_around_operands(a: Int) -> Bool {
+    (a == 0) != false
+}
+
+// Reported: the fields of a constructor are evaluated where it's written, so a condition in an
+// unread field is still observed
+export fn unread_field(a: Int, f: Bool) -> Int {
+    let s = Pair2 {
+        x: if a == 0 {
+            1
+        } else {
+            2
+        },
+        y: 0,
+    };
+    if f {
+        s.y
+    } else {
+        0
+    }
+}
+
+// Cases from the adversarial review (round 26): nested field resolution.
+
+struct Inner {
+    z: Bool,
+    v: Int,
+}
+
+struct Outer {
+    inner: Inner,
+}
+
+// Reported: a nested field resolved through its constructor blames the parameter it holds
+export fn nested_field(a: Int) -> Int {
+    let s = Outer { inner: Inner { z: a == 0, v: 5 } };
+    if s.inner.z {
+        1
+    } else {
+        2
+    }
+}
+
+// Reported: a tuple field access resolves through the pair constructor
+export fn tuple_field(a: Int) -> Int {
+    if (a == 0, 5).first {
+        1
+    } else {
+        2
+    }
+}
+
+// Not reported: a guard on the nested field's parameter suppresses the warning
+export fn nested_field_guarded(x: Int) -> Int {
+    let s = Outer { inner: Inner { z: false, v: x } };
+    assert (s.inner.v as Any) is Int;
+    if x == 0 {
+        1
+    } else {
+        2
+    }
+}
+
+// Reported: tuple destructuring resolves each binding to the component it holds, so only the
+// parameter the compared binding holds is blamed
+export fn tuple_destructure(a: Int, b: Int) -> Int {
+    let (x, y) = (b, a);
+    assert (x as Any) is Int;
+    if y == 0 {
+        x
+    } else {
+        2
+    }
+}
+
+// Cases from the adversarial review (round 27).
+
+// Reported: a nested `#[warn]` re-enables the lint inside an allowed function — the walk
+// must not skip allowed functions, or inner scopes that re-enable the lint are dropped
+#[allow(unchecked_shape)]
+export fn allow_outer_warn_inner(a: Int) -> Int {
+    #[warn(unchecked_shape)]
+    if a == 0 {
+        1
+    } else {
+        2
+    }
+}
+
+// Reported: `&&` lowers to an `if` whose value is the raw right operand, so a nil check on
+// the whole expression flips on a pair in the right operand (the left operand comes out as
+// a constant atom and is not blamed)
+export fn logic_value(x: Bool, f: Bool) -> Int {
+    match x && f {
+        false => 1,
+        true => 2,
+    }
+}
+
+// Reported: same through `||`, whose value is the right operand when the left is falsy
+export fn logic_value_or(x: Bool, f: Bool) -> Int {
+    match x || f {
+        false => 1,
+        true => 2,
+    }
+}

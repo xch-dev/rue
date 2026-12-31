@@ -1,0 +1,3869 @@
+#![warn(unsigned_fee)]
+// Most cases here pay what the solution says to whom it says, which `malleable_condition` would
+// report where the signature is one that it doesn't count (`AggSigUnsafe`, a key from the
+// solution), and some don't use every parameter. The first section turns it back on.
+#![allow(malleable_condition, passthrough_conditions, unused_parameter)]
+// A variant of the cases' own enum that has the layout of a condition, and a mode that's read
+// from the solution without a check
+#![allow(indistinguishable_union_member, unchecked_shape)]
+
+// Cases that are reported are marked "Reported"; the snapshot records each warning. A spend's fee
+// isn't written in any condition: it's the amount that the coin holds, minus the amounts of the
+// coins that the spend creates. A fee that the solution chooses is an amount that nothing signs,
+// which is `malleable_condition`'s to report (the first section). This lint reports the other
+// half: a signature that doesn't cover what the coin holds (`AggSigParent`, `AggSigPuzzle`,
+// `AggSigParentPuzzle`, `AggSigUnsafe`), output with nothing else that says it. The same
+// signature spends another coin that holds more, with the same outputs, and the difference is a
+// fee that whoever relays the spend can take.
+
+struct Payment {
+    puzzle_hash: Bytes32,
+    amount: Int,
+}
+
+inline fn pay(payment: Payment) -> Condition {
+    CreateCoin { puzzle_hash: payment.puzzle_hash, amount: payment.amount }
+}
+
+// ---- A fee that the solution chooses: `malleable_condition` ----
+
+// Not reported by `unsigned_fee`: nobody signs. `malleable_condition` reports `fee` twice, in the
+// amount of the `CreateCoin` and in the `ReserveFee`: whoever relays the spend can raise it up to
+// all that the coin holds.
+#[warn(malleable_condition)]
+fn main(#[curried] dest: Bytes32, my_amount: Int, fee: Int) -> List<Condition> {
+    [
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: dest, amount: my_amount - fee },
+        ReserveFee { amount: fee },
+    ]
+}
+
+// Not reported by `unsigned_fee`: the signature is an `AggSigMe`. It covers the payment and not
+// the fee, which `malleable_condition` reports twice.
+#[warn(malleable_condition)]
+export fn fee_beside_signature(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+    fee: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: my_amount - payment.amount - fee },
+        ReserveFee { amount: fee },
+    ]
+}
+
+// Not reported by either: the fee is signed.
+#[warn(malleable_condition)]
+export fn fee_signed(
+    #[curried] owner: PublicKey,
+    #[curried] dest: Bytes32,
+    my_amount: Int,
+    fee: Int,
+) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash((my_amount, fee)) },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: dest, amount: my_amount - fee },
+        ReserveFee { amount: fee },
+    ]
+}
+
+// Reported: every amount is signed, so `malleable_condition` has nothing to report, and the
+// signature is valid for every coin with this puzzle. The fee is what such a coin holds beyond
+// the payment, which nothing here says.
+#[warn(malleable_condition)]
+export fn fee_is_the_rest(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// ---- Which signatures are reported, and what a signature next to one says ----
+
+// Reported
+export fn kind_first(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Reported
+export fn kind_parent(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [AggSigParent { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Reported
+export fn kind_parent_puzzle(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [AggSigParentPuzzle { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Reported
+export fn kind_unsafe(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [AggSigUnsafe { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Not reported
+export fn kind_me(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [AggSigMe { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Not reported
+export fn kind_amount(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [AggSigAmount { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Not reported
+export fn kind_puzzle_amount(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [AggSigPuzzleAmount { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Not reported
+export fn kind_parent_amount(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [AggSigParentAmount { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Not reported: nobody signs
+export fn kind_nobody(#[curried] dest: Bytes32, #[curried] price: Int) -> List<Condition> {
+    [CreateCoin { puzzle_hash: dest, amount: price }]
+}
+
+// Reported: a constant message, and a fixed payment: nothing that `malleable_condition` reports
+export fn kind_constant(#[curried] owner: PublicKey, #[curried] dest: Bytes32) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key: owner, message: "pay" },
+        CreateCoin { puzzle_hash: dest, amount: 100 },
+    ]
+}
+
+// Reported: only a signature, for a layer around it
+export fn kind_member(
+    #[curried] owner: PublicKey,
+    delegated_puzzle_hash: Bytes32,
+) -> List<Condition> {
+    [AggSigPuzzle { public_key: owner, message: delegated_puzzle_hash }]
+}
+
+// Reported: the conditions are signed, and may or may not assert the coin's id
+export fn kind_delegated(
+    #[curried] owner: PublicKey,
+    conditions: List<Condition>,
+) -> List<Condition> {
+    [AggSigPuzzle { public_key: owner, message: tree_hash(conditions) }, ...conditions]
+}
+
+// Not reported: a second key signs for this coin
+export fn kind_two_keys(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AggSigMe { public_key: cosigner, message: tree_hash(payment) },
+        pay(payment),
+    ]
+}
+
+// Not reported: whatever the other signature's message is
+export fn kind_two_keys_constant(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AggSigAmount { public_key: cosigner, message: "ok" },
+        pay(payment),
+    ]
+}
+
+// Reported: the key that signs for this coin is from the solution
+export fn kind_solution_cosigner(
+    #[curried] owner: PublicKey,
+    cosigner: PublicKey,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AggSigMe { public_key: cosigner, message: tree_hash(payment) },
+        pay(payment),
+    ]
+}
+
+// Reported: the key of the reported signature is from the solution, which `malleable_condition`
+// reports too
+export fn kind_solution_key(key: PublicKey, payment: Payment) -> List<Condition> {
+    [AggSigPuzzle { public_key: key, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Reported: the other signature is only in one branch
+export fn kind_one_branch(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+    both: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: owner, message: tree_hash(payment) };
+    if both {
+        [signature, AggSigMe { public_key: cosigner, message: tree_hash(payment) }, pay(payment)]
+    } else {
+        [signature, pay(payment)]
+    }
+}
+
+// Not reported: in both
+export fn kind_both_branches(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+    first: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: owner, message: tree_hash(payment) };
+    if first {
+        [signature, AggSigMe { public_key: cosigner, message: "first" }, pay(payment)]
+    } else {
+        [signature, AggSigMe { public_key: cosigner, message: "second" }, pay(payment)]
+    }
+}
+
+// Reported: only the branch with `AggSigPuzzle` in it
+export fn kind_either(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    this_coin: Bool,
+) -> List<Condition> {
+    if this_coin {
+        [AggSigMe { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+    } else {
+        [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+    }
+}
+
+// Reported: a loop may not run
+export fn kind_cosigners(
+    #[curried] owner: PublicKey,
+    #[curried] keys: List<PublicKey>,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        ...for key in keys { AggSigMe { public_key: key, message: tree_hash(payment) } },
+        pay(payment),
+    ]
+}
+
+// Reported: in a Remark it's data
+export fn kind_remark(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        Remark { rest: AggSigMe { public_key: cosigner, message: tree_hash(payment) } },
+        pay(payment),
+    ]
+}
+
+fn kind_cosign(cosigner: PublicKey, payment: Payment) -> Condition {
+    AggSigMe { public_key: cosigner, message: tree_hash(payment) }
+}
+
+// Not reported: through a helper
+export fn kind_helper_cosigner(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        kind_cosign(cosigner, payment),
+        pay(payment),
+    ]
+}
+
+// Not reported: after an `if` that returns early
+export fn kind_after_if(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+    stop: Bool,
+) -> List<Condition> {
+    if stop {
+        return [AggSigMe { public_key: cosigner, message: "stop" }];
+    }
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AggSigMe { public_key: cosigner, message: tree_hash(payment) },
+        pay(payment),
+    ]
+}
+
+// Reported: the early return is the path with the reported signature
+export fn kind_early(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+    stop: Bool,
+) -> List<Condition> {
+    if stop {
+        return [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, pay(payment)];
+    }
+    [AggSigMe { public_key: cosigner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// ---- An assertion of the coin's amount: when it says what the coin holds ----
+
+struct AmountVault {
+    owner: PublicKey,
+    balance: Int,
+}
+
+struct AmountClaim {
+    amount: Int,
+    nonce: Int,
+}
+
+const AMOUNT_BALANCE: Int = 1000;
+
+// Not reported: the puzzle fixes the amount
+export fn amount_first(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: 1 },
+        pay(payment),
+    ]
+}
+
+// Not reported: a constant
+export fn amount_constant(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigParent { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: AMOUNT_BALANCE - 1 },
+        pay(payment),
+    ]
+}
+
+// Not reported: a curried amount, and a signature for this puzzle hash
+export fn amount_curried_puzzle(
+    #[curried] vault: AmountVault,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: vault.owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: vault.balance },
+        pay(payment),
+    ]
+}
+
+// Not reported
+export fn amount_curried_parent_puzzle(
+    #[curried] vault: AmountVault,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigParentPuzzle { public_key: vault.owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: vault.balance },
+        pay(payment),
+    ]
+}
+
+// Reported: the same puzzle with another balance curried in asks for the same signature
+export fn amount_curried_unsafe(
+    #[curried] vault: AmountVault,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key: vault.owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: vault.balance },
+        pay(payment),
+    ]
+}
+
+// Reported
+export fn amount_curried_parent(
+    #[curried] vault: AmountVault,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigParent { public_key: vault.owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: vault.balance },
+        pay(payment),
+    ]
+}
+
+// Reported: asserted, but neither signed nor fixed, and no coin with what's left
+export fn amount_unsigned(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+    ]
+}
+
+// Not reported: the amount is in what's signed
+export fn amount_signed(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((my_amount, payment)) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+    ]
+}
+
+// Not reported: by another signature, of any kind
+export fn amount_signed_apart(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash(payment) },
+        AggSigUnsafe { public_key: owner, message: tree_hash(my_amount) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+    ]
+}
+
+// Reported twice: the key that signs the amount is from the solution, and that signature is
+// reported as well
+export fn amount_signed_by_anyone(
+    #[curried] owner: PublicKey,
+    key: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AggSigPuzzle { public_key: key, message: tree_hash(my_amount) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+    ]
+}
+
+// Reported: signed, but not asserted
+export fn amount_not_asserted(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [AggSigPuzzle { public_key: owner, message: tree_hash((my_amount, payment)) }, pay(payment)]
+}
+
+// Reported: the sum is hashed, which signs neither part of it
+export fn amount_signed_sum(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(my_amount + payment.amount) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+    ]
+}
+
+// Not reported: a field of a struct that's signed whole
+export fn amount_signed_field(
+    #[curried] owner: PublicKey,
+    claim: AmountClaim,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((claim, payment)) },
+        AssertMyAmount { amount: claim.amount },
+        pay(payment),
+    ]
+}
+
+// Reported: another field of it is
+export fn amount_signed_sibling(
+    #[curried] owner: PublicKey,
+    claim: AmountClaim,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((claim.nonce, payment)) },
+        AssertMyAmount { amount: claim.amount },
+        pay(payment),
+    ]
+}
+
+// Reported: an `if` on a value that nobody signs picks the amount
+export fn amount_picked(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount {
+            amount: if big {
+                1000
+            } else {
+                1
+            },
+        },
+        pay(payment),
+    ]
+}
+
+// Reported: the same through a binding
+export fn amount_picked_binding(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let expected = if big {
+        1000
+    } else {
+        1
+    };
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: expected },
+        pay(payment),
+    ]
+}
+
+fn amount_expected_amount(big: Bool) -> Int {
+    if big {
+        return 1000;
+    }
+    1
+}
+
+// Reported: and through a helper
+export fn amount_picked_helper(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: amount_expected_amount(big) },
+        pay(payment),
+    ]
+}
+
+// Reported: a signed amount on one path, a fixed one on the other, picked by what nobody signs
+export fn amount_picked_signed(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((my_amount, payment)) },
+        AssertMyAmount {
+            amount: if big {
+                1000
+            } else {
+                my_amount
+            },
+        },
+        pay(payment),
+    ]
+}
+
+// Not reported: both of the amounts that it can be are signed
+export fn amount_picked_both_signed(
+    #[curried] owner: PublicKey,
+    low: Int,
+    high: Int,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((low, (high, payment))) },
+        AssertMyAmount {
+            amount: if big {
+                high
+            } else {
+                low
+            },
+        },
+        pay(payment),
+    ]
+}
+
+// Reported: computed from signed values, which isn't looked into
+export fn amount_computed(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    extra: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((my_amount, (extra, payment))) },
+        AssertMyAmount { amount: my_amount + extra },
+        pay(payment),
+    ]
+}
+
+// Reported: the assertion is only in one branch
+export fn amount_asserted_in_branch(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+    check: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: owner, message: tree_hash((my_amount, payment)) };
+    if check {
+        [signature, AssertMyAmount { amount: my_amount }, pay(payment)]
+    } else {
+        [signature, pay(payment)]
+    }
+}
+
+// Not reported: the coin's id is signed
+export fn amount_signed_id(
+    #[curried] owner: PublicKey,
+    my_id: Bytes32,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash((my_id, payment)) },
+        AssertMyCoinId { coin_id: my_id },
+        pay(payment),
+    ]
+}
+
+// Reported: an id that nobody signs
+export fn amount_unsigned_id(
+    #[curried] owner: PublicKey,
+    my_id: Bytes32,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash(payment) },
+        AssertMyCoinId { coin_id: my_id },
+        pay(payment),
+    ]
+}
+
+// Not reported: the amount in the id is signed
+export fn amount_signed_coinid(
+    #[curried] owner: PublicKey,
+    parent: Bytes32,
+    puzzle_hash: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((my_amount, payment)) },
+        AssertMyCoinId { coin_id: coinid(parent, puzzle_hash, my_amount) },
+        pay(payment),
+    ]
+}
+
+// Reported: the parent is signed, the amount isn't
+export fn amount_unsigned_coinid(
+    #[curried] owner: PublicKey,
+    parent: Bytes32,
+    puzzle_hash: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((parent, payment)) },
+        AssertMyCoinId { coin_id: coinid(parent, puzzle_hash, my_amount) },
+        pay(payment),
+    ]
+}
+
+// Reported: another assertion says nothing about the amount
+export fn amount_other_assertion(
+    #[curried] owner: PublicKey,
+    my_parent: Bytes32,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((my_parent, payment)) },
+        AssertMyParentId { parent_id: my_parent },
+        pay(payment),
+    ]
+}
+
+fn amount_assert_amount(amount: Int) -> Condition {
+    AssertMyAmount { amount }
+}
+
+// Reported: a fixed amount that's passed to a helper isn't known to be fixed (a limit: safe code)
+export fn amount_fixed_through_helper(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        amount_assert_amount(1),
+        pay(payment),
+    ]
+}
+
+// Not reported: a signed amount that's passed to a helper is
+export fn amount_signed_through_helper(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((my_amount, payment)) },
+        amount_assert_amount(my_amount),
+        pay(payment),
+    ]
+}
+
+// Not reported: a fixed amount in an id that's built with `coinid`, whose other parts the solution says
+export fn amount_fixed_coinid(
+    #[curried] owner: PublicKey,
+    parent: Bytes32,
+    puzzle_hash: Bytes32,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash(payment) },
+        AssertMyCoinId { coin_id: coinid(parent, puzzle_hash, 1) },
+        pay(payment),
+    ]
+}
+
+// Reported: an `if` on what nobody signs picks the amount in the id
+export fn amount_picked_coinid(
+    #[curried] owner: PublicKey,
+    parent: Bytes32,
+    puzzle_hash: Bytes32,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash(payment) },
+        AssertMyCoinId {
+            coin_id: coinid(
+                parent,
+                puzzle_hash,
+                if big {
+                    1000
+                } else {
+                    1
+                },
+            ),
+        },
+        pay(payment),
+    ]
+}
+
+// Reported: or picks between two ids
+export fn amount_picked_ids(
+    #[curried] owner: PublicKey,
+    parent: Bytes32,
+    puzzle_hash: Bytes32,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let id = if big {
+        coinid(parent, puzzle_hash, 1000)
+    } else {
+        coinid(parent, puzzle_hash, 1)
+    };
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash(payment) },
+        AssertMyCoinId { coin_id: id },
+        pay(payment),
+    ]
+}
+
+// Not reported: a curried id
+export fn amount_curried_id(
+    #[curried] owner: PublicKey,
+    #[curried] id: Bytes32,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyCoinId { coin_id: id },
+        pay(payment),
+    ]
+}
+
+// ---- A coin that's created with what's left ----
+
+// Not reported: change
+export fn rest_first(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: my_amount - payment.amount },
+    ]
+}
+
+// Not reported: a sweep, which is what a signature for every coin of a puzzle is for
+export fn rest_sweep(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    dest: Bytes32,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: dest },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: dest, amount: my_amount },
+    ]
+}
+
+// Reported: the amount that the new coin is computed from isn't asserted
+export fn rest_unasserted(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: my_amount - payment.amount },
+    ]
+}
+
+// Reported: the rest is reserved as a fee, which is still a fee
+export fn rest_reserved(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        ReserveFee { amount: my_amount - payment.amount },
+    ]
+}
+
+// Reported: the change is only created on one path
+export fn rest_change_in_branch(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+    keep: Bool,
+) -> List<Condition> {
+    let conditions = [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) } as Condition,
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+    ];
+    if keep {
+        [CreateCoin { puzzle_hash: change, amount: my_amount - payment.amount }, ...conditions]
+    } else {
+        conditions
+    }
+}
+
+// Reported: its amount is only what's left on one path
+export fn rest_change_picked(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+    keep: Bool,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin {
+            puzzle_hash: change,
+            amount: if keep {
+                my_amount - payment.amount
+            } else {
+                0
+            },
+        },
+    ]
+}
+
+// Reported: a loop may not run
+export fn rest_change_in_loop(
+    #[curried] owner: PublicKey,
+    #[curried] heirs: List<Bytes32>,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        ...for heir in heirs {
+            CreateCoin { puzzle_hash: heir, amount: my_amount - payment.amount }
+        },
+    ]
+}
+
+fn rest_rest(change: Bytes32, my_amount: Int, spent: Int) -> Condition {
+    CreateCoin { puzzle_hash: change, amount: my_amount - spent }
+}
+
+// Not reported: through a helper
+export fn rest_change_helper(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        rest_rest(change, my_amount, payment.amount),
+    ]
+}
+
+// Not reported: through a binding, with the id asserted
+export fn rest_change_coinid(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    parent: Bytes32,
+    puzzle_hash: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    let left = my_amount - payment.amount;
+    [
+        AggSigParent { public_key: owner, message: tree_hash(payment) },
+        AssertMyCoinId { coin_id: coinid(parent, puzzle_hash, my_amount) },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: left },
+    ]
+}
+
+// Reported: the assertion is in the other branch
+export fn rest_assertion_elsewhere(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+    check: Bool,
+) -> List<Condition> {
+    if check {
+        [AssertMyAmount { amount: my_amount }]
+    } else {
+        [
+            AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+            pay(payment),
+            CreateCoin { puzzle_hash: change, amount: my_amount - payment.amount },
+        ]
+    }
+}
+
+// Reported: what an inner puzzle creates isn't known to be what's left
+export fn rest_inner_puzzle(
+    #[curried] owner: PublicKey,
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    my_amount: Int,
+    inner_solution: Any,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(inner_solution) },
+        AssertMyAmount { amount: my_amount },
+        ...inner(...inner_solution),
+    ]
+}
+
+// ---- Where the signature is written, and what it's recognized by ----
+
+// Not reported: in a Remark it's data, and nobody has to sign
+export fn where_first(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [Remark { rest: AggSigPuzzle { public_key: owner, message: tree_hash(payment) } }, pay(payment)]
+}
+
+// Not reported: the path raises
+export fn where_raising(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    ok: Bool,
+) -> List<Condition> {
+    if ok {
+        return [AggSigMe { public_key: owner, message: tree_hash(payment) }, pay(payment)];
+    }
+    let conditions: List<Condition> = [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+    ];
+    raise conditions;
+}
+
+fn where_sign(owner: PublicKey, payment: Payment) -> Condition {
+    AggSigPuzzle { public_key: owner, message: tree_hash(payment) }
+}
+
+// Reported, in `where_sign`
+export fn where_helper(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [where_sign(owner, payment), pay(payment)]
+}
+
+// Reported: once for each key
+export fn where_each_key(#[curried] keys: List<PublicKey>, payment: Payment) -> List<Condition> {
+    [
+        ...for key in keys { AggSigPuzzle { public_key: key, message: tree_hash(payment) } },
+        pay(payment),
+    ]
+}
+
+// Reported: in a fold
+export fn where_folded(#[curried] keys: List<PublicKey>, payment: Payment) -> List<Condition> {
+    for key in keys fold conditions: List<Condition> = [pay(payment)] {
+        [AggSigParent { public_key: key, message: tree_hash(payment) }, ...conditions]
+    }
+}
+
+fn where_sign_all(keys: List<PublicKey>, payment: Payment) -> List<Condition> {
+    if keys is nil {
+        return [pay(payment)];
+    }
+    [
+        AggSigUnsafe { public_key: keys.first, message: tree_hash(payment) },
+        ...where_sign_all(keys.rest, payment),
+    ]
+}
+
+// Reported, in `where_sign_all`
+export fn where_recursive(#[curried] keys: List<PublicKey>, payment: Payment) -> List<Condition> {
+    where_sign_all(keys, payment)
+}
+
+struct WhereOut {
+    signatures: List<Condition>,
+    coins: List<Condition>,
+}
+
+fn where_build(owner: PublicKey, payment: Payment) -> WhereOut {
+    WhereOut {
+        signatures: [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }],
+        coins: [pay(payment)],
+    }
+}
+
+// Reported, in `where_build`
+export fn where_field(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    let out = where_build(owner, payment);
+    [...out.signatures, ...out.coins]
+}
+
+enum WhereOwn {
+    Sign = 44 { key: PublicKey, message: Bytes },
+    AggSigMe = 48 { key: PublicKey, message: Bytes },
+    AggSigPuzzle = 50 { key: PublicKey, message: Bytes },
+}
+
+// Reported: recognized by its opcode
+export fn where_own_variant(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+) -> List<WhereOwn | Condition> {
+    [WhereOwn::Sign { key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Reported: and not by its name
+export fn where_named_me(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+) -> List<WhereOwn | Condition> {
+    [WhereOwn::AggSigMe { key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Not reported
+export fn where_named_puzzle(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+) -> List<WhereOwn | Condition> {
+    [WhereOwn::AggSigPuzzle { key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Reported twice: a variant that's named `AggSigMe` with the opcode of `AggSigParentPuzzle` says
+// nothing about the amount, so the one with opcode 44 next to it is reported, and so is it
+export fn where_named_me_cosigner(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+) -> List<WhereOwn | Condition> {
+    [
+        WhereOwn::Sign { key: owner, message: tree_hash(payment) },
+        WhereOwn::AggSigMe { key: cosigner, message: tree_hash(payment) },
+        pay(payment),
+    ]
+}
+
+// Not reported: allowed
+#[allow(unsigned_fee)]
+export fn where_allowed(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, pay(payment)]
+}
+
+// Reported: each iteration drops the first of what there is so far, which is the signature for
+// this coin after the first one
+export fn where_dropped_cosigner(
+    #[curried] owner: PublicKey,
+    #[curried] keys: List<PublicKey>,
+    payment: Payment,
+) -> List<Condition> {
+    let start: List<Condition> = [
+        AggSigMe { public_key: owner, message: "x" },
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+    ];
+    for key in keys fold conditions: List<Condition> = start {
+        if conditions is nil {
+            nil
+        } else {
+            [Remark { rest: key }, ...conditions.rest]
+        }
+    }
+}
+
+// Reported: the same in the body: every iteration signs for the coin, and the next one drops it
+export fn where_dropped_in_body(
+    #[curried] owner: PublicKey,
+    #[curried] keys: List<PublicKey>,
+    payment: Payment,
+) -> List<Condition> {
+    for key in keys fold conditions: List<Condition> = [pay(payment)] {
+        if conditions is nil {
+            nil
+        } else {
+            [
+                AggSigMe { public_key: key, message: "k" },
+                AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+                ...conditions.rest,
+            ]
+        }
+    }
+}
+
+// Not reported: a signature that's built as a raw pair isn't examined (a limit: silent on harm)
+export fn where_raw(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    let signature = unchecked_cast::<Condition>((44, (owner, (tree_hash(payment), nil))));
+    [signature, pay(payment)]
+}
+
+// Not reported: and neither is one that an inner puzzle returns
+export fn where_returned_by_inner(
+    #[curried] inner: fn(...solution: Any) -> List<Condition>,
+    inner_solution: Any,
+) -> List<Condition> {
+    inner(...inner_solution)
+}
+
+// Not reported: a test isn't an entrypoint
+test fn where_in_test() {
+    let owner = unchecked_cast::<PublicKey>(sha256("owner") + sha256("owner"));
+    let conditions: List<Condition> = [AggSigPuzzle { public_key: owner, message: "x" }];
+    assert !(conditions is nil);
+}
+
+// ---- Paths, helpers and loops: what's output on every path ----
+
+fn path_maybe_cosign(cosigner: PublicKey, sign: Bool) -> List<Condition> {
+    if !sign {
+        return nil;
+    }
+    [AggSigMe { public_key: cosigner, message: "x" }]
+}
+
+// Reported: the helper returns the other signature on one path only
+export fn path_first(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+    sign: Bool,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        ...path_maybe_cosign(cosigner, sign),
+        pay(payment),
+    ]
+}
+
+// Reported: a binding whose value an `if` picks
+export fn path_bound_if(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+    sign: Bool,
+) -> List<Condition> {
+    let extra: List<Condition> = if sign {
+        [AggSigMe { public_key: cosigner, message: "x" }]
+    } else {
+        nil
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, ...extra, pay(payment)]
+}
+
+// Not reported: every iteration outputs both, and keeps what there is so far
+export fn path_pairs(#[curried] keys: List<PublicKey>, payment: Payment) -> List<Condition> {
+    for key in keys fold conditions: List<Condition> = [pay(payment)] {
+        [
+            AggSigPuzzle { public_key: key, message: tree_hash(payment) },
+            AggSigMe { public_key: key, message: "x" },
+            ...conditions,
+        ]
+    }
+}
+
+fn path_sign_all(keys: List<PublicKey>, payment: Payment) -> List<Condition> {
+    if keys is nil {
+        return nil;
+    }
+    [
+        AggSigPuzzle { public_key: keys.first, message: tree_hash(payment) },
+        ...path_sign_all(keys.rest, payment),
+    ]
+}
+
+// Not reported: the signature for this coin is output whatever the recursion does
+export fn path_around_recursion(
+    #[curried] owner: PublicKey,
+    #[curried] keys: List<PublicKey>,
+    payment: Payment,
+) -> List<Condition> {
+    [AggSigMe { public_key: owner, message: "x" }, ...path_sign_all(keys, payment), pay(payment)]
+}
+
+fn path_sign_then_end(
+    owner: PublicKey,
+    keys: List<PublicKey>,
+    payment: Payment,
+) -> List<Condition> {
+    if keys is nil {
+        return [AggSigMe { public_key: owner, message: "x" }];
+    }
+    [
+        AggSigParent { public_key: keys.first, message: tree_hash(payment) },
+        ...path_sign_then_end(owner, keys.rest, payment),
+    ]
+}
+
+// Reported, in `path_sign_then_end`: every run ends with the signature for this coin, which isn't seen
+// through the recursion (a limit: safe code)
+export fn path_base_case(
+    #[curried] owner: PublicKey,
+    #[curried] keys: List<PublicKey>,
+    payment: Payment,
+) -> List<Condition> {
+    [...path_sign_then_end(owner, keys, payment), pay(payment)]
+}
+
+struct PathOut {
+    signatures: List<Condition>,
+    asserts: List<Condition>,
+}
+
+fn path_build(owner: PublicKey, my_amount: Int, payment: Payment) -> PathOut {
+    PathOut {
+        signatures: [AggSigPuzzle { public_key: owner, message: tree_hash((my_amount, payment)) }],
+        asserts: [AssertMyAmount { amount: my_amount }],
+    }
+}
+
+// Not reported: two fields of what a helper returns
+export fn path_fields(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    let out = path_build(owner, my_amount, payment);
+    [...out.signatures, ...out.asserts, pay(payment)]
+}
+
+fn path_build2(owner: PublicKey, my_amount: Int, payment: Payment) -> PathOut {
+    PathOut {
+        signatures: [AggSigPuzzle { public_key: owner, message: tree_hash((my_amount, payment)) }],
+        asserts: [AssertMyAmount { amount: my_amount }],
+    }
+}
+
+// Reported, in `path_build2`
+export fn path_one_field(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    let out = path_build2(owner, my_amount, payment);
+    [...out.signatures, pay(payment)]
+}
+
+const PATH_KEY: PublicKey = unchecked_cast::<PublicKey>(sha256("k") + sha256("k"));
+
+// Not reported: a constant key
+export fn path_constant_key(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AggSigMe { public_key: PATH_KEY, message: "x" },
+        pay(payment),
+    ]
+}
+
+// Reported: the key comes out of a call that can't be seen into (a limit: may be safe code)
+export fn path_opaque_key(
+    #[curried] owner: PublicKey,
+    #[curried] derive: fn(key: PublicKey) -> PublicKey,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AggSigMe { public_key: derive(owner), message: "x" },
+        pay(payment),
+    ]
+}
+
+// Not reported: an amount that's cast from the solution, asserted and swept, as in the DID inner puzzle
+export fn path_cast_sweep(
+    #[curried] owner: PublicKey,
+    amount_or_solution: Any,
+    dest: Bytes32,
+) -> List<Condition> {
+    let my_amount = unchecked_cast::<Int>(amount_or_solution);
+    [
+        AggSigUnsafe { public_key: owner, message: dest },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: dest, amount: my_amount },
+    ]
+}
+
+// Not reported: and signed
+export fn path_cast_signed(
+    #[curried] owner: PublicKey,
+    amount_or_solution: Any,
+    payment: Payment,
+) -> List<Condition> {
+    let my_amount = unchecked_cast::<Int>(amount_or_solution);
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash((amount_or_solution, payment)) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+    ]
+}
+
+enum PathMode {
+    ThisCoin = 0,
+    AnyCoin = 1,
+}
+
+// Reported: one arm of a match
+export fn path_matched(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    mode: PathMode,
+) -> List<Condition> {
+    match mode {
+        PathMode::ThisCoin => [
+            AggSigMe { public_key: owner, message: tree_hash(payment) },
+            pay(payment),
+        ],
+        PathMode::AnyCoin => [
+            AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+            pay(payment),
+        ],
+    }
+}
+
+fn path_shared(owner: PublicKey, payment: Payment) -> Condition {
+    AggSigPuzzle { public_key: owner, message: tree_hash(payment) }
+}
+
+// Reported, in `path_shared`
+export fn path_shared_unsafe(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [path_shared(owner, payment), pay(payment)]
+}
+
+// Not reported: this one signs for the coin as well; the helper is reported for the one before
+export fn path_shared_safe(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [path_shared(owner, payment), AggSigMe { public_key: owner, message: "x" }, pay(payment)]
+}
+
+// ---- A value that's read by another layout than it's signed or asserted in ----
+
+struct LayoutClaim {
+    amount: Int,
+    nonce: Int,
+}
+
+struct LayoutSwapped {
+    nonce: Int,
+    amount: Int,
+}
+
+// Reported: what's signed is where the nonce is, under the name of the amount
+export fn layout_first(
+    #[curried] owner: PublicKey,
+    claim: LayoutClaim,
+    payment: Payment,
+) -> List<Condition> {
+    let swapped = unchecked_cast::<LayoutSwapped>(claim);
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((swapped.amount, payment)) },
+        AssertMyAmount { amount: claim.amount },
+        pay(payment),
+    ]
+}
+
+// Reported: what's asserted is where the nonce is, and the amount is what's signed
+export fn layout_asserted_swapped(
+    #[curried] owner: PublicKey,
+    claim: LayoutClaim,
+    payment: Payment,
+) -> List<Condition> {
+    let swapped = unchecked_cast::<LayoutSwapped>(claim);
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((claim.nonce, payment)) },
+        AssertMyAmount { amount: swapped.nonce },
+        pay(payment),
+    ]
+}
+
+// Not reported: the whole claim is signed, whichever layout the amount is read by
+export fn layout_whole_signed(
+    #[curried] owner: PublicKey,
+    claim: LayoutClaim,
+    payment: Payment,
+) -> List<Condition> {
+    let swapped = unchecked_cast::<LayoutSwapped>(claim);
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((claim, payment)) },
+        AssertMyAmount { amount: swapped.amount },
+        pay(payment),
+    ]
+}
+
+// Reported: the change is built from where the nonce is, under the name of the asserted amount
+export fn layout_change_swapped(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    claim: LayoutClaim,
+    payment: Payment,
+) -> List<Condition> {
+    let swapped = unchecked_cast::<LayoutSwapped>(claim);
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: claim.amount },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: swapped.amount - payment.amount },
+    ]
+}
+
+// Reported: the same place by both layouts, the first of each, which isn't known to be the same
+// value (a limit: safe code)
+export fn layout_change_same_slot(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    claim: LayoutClaim,
+    payment: Payment,
+) -> List<Condition> {
+    let swapped = unchecked_cast::<LayoutSwapped>(claim);
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: claim.amount },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: swapped.nonce - payment.amount },
+    ]
+}
+
+// ---- What the asserted amount is computed from, and what's computed from it: the limits ----
+
+struct LeftClaim {
+    amount: Int,
+    memo: Bytes,
+}
+
+// Not reported: a field of the solution that's asserted, and written again for the change
+export fn left_first(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    claim: LeftClaim,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((claim.memo, payment)) },
+        AssertMyAmount { amount: claim.amount },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: claim.amount - payment.amount },
+    ]
+}
+
+// Reported: the sum is asserted, and the change is built from one part of it: if the coin holds
+// more, the other part says so and the change stays the same
+export fn left_part_of_sum(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    a: Int,
+    b: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((a, payment)) },
+        AssertMyAmount { amount: a + b },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: a - payment.amount },
+    ]
+}
+
+// Not reported: the sum is bound, asserted, and the change built from the binding
+export fn left_bound_sum(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    a: Int,
+    b: Int,
+    payment: Payment,
+) -> List<Condition> {
+    let total = a + b;
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: total },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: total - payment.amount },
+    ]
+}
+
+// Reported: the new coin's amount only compares the asserted one
+export fn left_compared(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin {
+            puzzle_hash: change,
+            amount: if my_amount > 5 {
+                1
+            } else {
+                0
+            },
+        },
+    ]
+}
+
+// Reported: up to a cap, the rest goes to the change; above it, to the fee
+export fn left_capped(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    #[curried] cap: Int,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin {
+            puzzle_hash: change,
+            amount: if my_amount > cap {
+                cap
+            } else {
+                my_amount
+            },
+        },
+    ]
+}
+
+// Not reported: an amount that's computed from the asserted one is taken for what's left, though
+// nothing of what the coin holds reaches this coin (a limit: silent on harm)
+export fn left_times_nothing(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: my_amount * 0 },
+    ]
+}
+
+// Not reported: and so is half of it (a limit: silent on harm)
+export fn left_half(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: my_amount / 2 },
+    ]
+}
+
+// Not reported: and what's left over when it's divided (a limit: silent on harm)
+export fn left_modulo(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: my_amount % 2 },
+    ]
+}
+
+// Not reported: and a hash of it that's read as a number (a limit: silent on harm)
+export fn left_hashed(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin {
+            puzzle_hash: change,
+            amount: unchecked_cast::<Int>(sha256(my_amount as Bytes)),
+        },
+    ]
+}
+
+// Not reported: and a comparison of it that's cast to a number, which the same comparison in an `if`
+// isn't (a limit: silent on harm)
+export fn left_compared_cast(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin { puzzle_hash: change, amount: unchecked_cast::<Int>(my_amount > 5) },
+    ]
+}
+
+// Reported: a value that's cast to `Any` where it's signed isn't recognized as signed, here or by
+// `malleable_condition` (a limit: safe code)
+export fn left_cast_to_any(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((my_amount as Any, payment)) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+    ]
+}
+
+// ---- A value that's picked where it isn't computed, and a condition that's built without a branch ----
+
+struct PickVault {
+    owner: PublicKey,
+    balance: Int,
+    big: Bool,
+}
+
+// Reported: a constant on one path and a curried amount on the other, picked by the solution
+export fn pick_first(#[curried] vault: PickVault, payment: Payment, big: Bool) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: vault.owner, message: tree_hash(payment) },
+        AssertMyAmount {
+            amount: if big {
+                1000
+            } else {
+                vault.balance
+            },
+        },
+        pay(payment),
+    ]
+}
+
+// Not reported: picked by a curried flag, for a signature that's for this puzzle hash only
+export fn pick_curried_pick(#[curried] vault: PickVault, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: vault.owner, message: tree_hash(payment) },
+        AssertMyAmount {
+            amount: if vault.big {
+                1000
+            } else {
+                vault.balance
+            },
+        },
+        pay(payment),
+    ]
+}
+
+// Reported: and not for one that any coin's puzzle can ask for
+export fn pick_curried_pick_unsafe(
+    #[curried] vault: PickVault,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key: vault.owner, message: tree_hash(payment) },
+        AssertMyAmount {
+            amount: if vault.big {
+                1000
+            } else {
+                vault.balance
+            },
+        },
+        pay(payment),
+    ]
+}
+
+// Not reported: a lambda that takes nothing returns a constant
+export fn pick_lambda_constant(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    let amount = fn() => 1000;
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: amount() },
+        pay(payment),
+    ]
+}
+
+// Reported: the solution picks the lambda
+export fn pick_lambda_picked(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let amount: fn() -> Int = if big {
+        fn() => 1000
+    } else {
+        fn() => 1
+    };
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: amount() },
+        pay(payment),
+    ]
+}
+
+// Reported: the amount is a part of a pair from the solution that nobody signs
+export fn pick_destructured(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    pair: (Int, Int),
+) -> List<Condition> {
+    let (amount, _nonce) = pair;
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount },
+        pay(payment),
+    ]
+}
+
+// Not reported: and that's signed whole
+export fn pick_destructured_signed(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    pair: (Int, Int),
+) -> List<Condition> {
+    let (amount, _nonce) = pair;
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash((pair, payment)) },
+        AssertMyAmount { amount },
+        pay(payment),
+    ]
+}
+
+// Reported: the signature for this coin is only output where the flag is set: the right operand of
+// `&&` is the value there
+export fn pick_and_operand(
+    #[curried] owner: PublicKey,
+    #[curried] cosigner: PublicKey,
+    payment: Payment,
+    sign: Bool,
+) -> List<Condition> {
+    let extra: List<Condition> = [AggSigMe { public_key: cosigner, message: "x" }];
+    let maybe = unchecked_cast::<List<Condition>>(sign && unchecked_cast::<Bool>(extra));
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, ...maybe, pay(payment)]
+}
+
+// Reported: the same with the assertion of a fixed amount
+export fn pick_and_assertion(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    check: Bool,
+) -> List<Condition> {
+    let extra: List<Condition> = [AssertMyAmount { amount: 1 }];
+    let maybe = unchecked_cast::<List<Condition>>(check && unchecked_cast::<Bool>(extra));
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, ...maybe, pay(payment)]
+}
+
+// ---- A condition that an `if` picks: what each branch says ----
+
+struct BranchVault {
+    owner: PublicKey,
+    low: Int,
+    high: Int,
+}
+
+struct BranchFlipped {
+    owner: PublicKey,
+    high: Int,
+    low: Int,
+}
+
+struct BranchFlagged {
+    owner: PublicKey,
+    big: Bool,
+}
+
+const BRANCH_ONE: Int = 1;
+const BRANCH_ID_A: Bytes32 = sha256("a");
+const BRANCH_ID_B: Bytes32 = sha256("b");
+
+// Reported: each branch asserts an amount that the puzzle fixes, but not the same one, and
+// nobody signs `big`. A signature for the coin that holds 1 spends the one that holds 1000, with
+// the same payment.
+export fn branch_two_amounts(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        AssertMyAmount { amount: 1000 }
+    } else {
+        AssertMyAmount { amount: 1 }
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Not reported: the same amount in both, written as a literal and as a constant
+export fn branch_same_amount(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        AssertMyAmount { amount: BRANCH_ONE }
+    } else {
+        AssertMyAmount { amount: 1 }
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Not reported: and in each of three
+export fn branch_same_in_three(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    let own: Condition = if kind == 1 {
+        AssertMyAmount { amount: 1 }
+    } else if kind == 2 {
+        AssertMyAmount { amount: 1 }
+    } else {
+        AssertMyAmount { amount: BRANCH_ONE }
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported: one of three is another amount
+export fn branch_other_in_three(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    let own: Condition = if kind == 1 {
+        AssertMyAmount { amount: 1 }
+    } else if kind == 2 {
+        AssertMyAmount { amount: 1 }
+    } else {
+        AssertMyAmount { amount: 1000 }
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported: a fixed amount on one path and a cosigner on the other. The path with the fixed
+// amount needs no cosigner.
+export fn branch_fixed_or_cosigner(
+    #[curried] owner: PublicKey,
+    #[curried] co: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        AssertMyAmount { amount: 1000 }
+    } else {
+        AggSigMe { public_key: co, message: "x" }
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported: a fixed amount on one path and the signed one on the other
+export fn branch_fixed_or_signed(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    my_amount: Int,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        AssertMyAmount { amount: 1000 }
+    } else {
+        AssertMyAmount { amount: my_amount }
+    };
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash((my_amount, payment)) },
+        own,
+        pay(payment),
+    ]
+}
+
+// Not reported: both of the amounts that it can be are signed, as for an amount that an `if`
+// picks (`amount_picked_both_signed`)
+export fn branch_both_signed(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    low: Int,
+    high: Int,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        AssertMyAmount { amount: high }
+    } else {
+        AssertMyAmount { amount: low }
+    };
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(((low, high), payment)) },
+        own,
+        pay(payment),
+    ]
+}
+
+// Not reported: a cosigner for this coin on one path, a coin with what's left on the other. Each
+// says what the coin holds by itself, whichever path is taken.
+export fn branch_cosigner_or_change(
+    #[curried] owner: PublicKey,
+    #[curried] co: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+    w: Bool,
+) -> List<Condition> {
+    let own: Condition = if w {
+        AggSigMe { public_key: co, message: "x" }
+    } else {
+        CreateCoin { puzzle_hash: change, amount: my_amount - payment.amount }
+    };
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        own,
+        pay(payment),
+    ]
+}
+
+// Not reported: the cosigner signs on every path, whatever the `if` picks
+export fn branch_beside_cosigner(
+    #[curried] owner: PublicKey,
+    #[curried] co: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        AssertMyAmount { amount: 1000 }
+    } else {
+        AssertMyAmount { amount: 1 }
+    };
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AggSigMe { public_key: co, message: "x" },
+        own,
+        pay(payment),
+    ]
+}
+
+// Reported: two curried amounts
+export fn branch_two_curried(
+    #[curried] vault: BranchVault,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        AssertMyAmount { amount: vault.high }
+    } else {
+        AssertMyAmount { amount: vault.low }
+    };
+    [AggSigPuzzle { public_key: vault.owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Not reported: the same curried amount, read twice
+export fn branch_same_curried(
+    #[curried] vault: BranchVault,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let low = vault.low;
+    let own: Condition = if big {
+        AssertMyAmount { amount: low }
+    } else {
+        AssertMyAmount { amount: vault.low }
+    };
+    [AggSigPuzzle { public_key: vault.owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported: a curried amount says nothing for a signature that a coin with another puzzle hash
+// can ask for
+export fn branch_same_curried_unsafe(
+    #[curried] vault: BranchVault,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let low = vault.low;
+    let own: Condition = if big {
+        AssertMyAmount { amount: low }
+    } else {
+        AssertMyAmount { amount: vault.low }
+    };
+    [AggSigUnsafe { public_key: vault.owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported: the field of the same name in another layout is another part of the vault
+export fn branch_other_layout(
+    #[curried] vault: BranchVault,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let flipped = vault as BranchFlipped;
+    let own: Condition = if big {
+        AssertMyAmount { amount: flipped.low }
+    } else {
+        AssertMyAmount { amount: vault.low }
+    };
+    [AggSigPuzzle { public_key: flipped.owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Not reported: and the field that's laid out in the same place is the same part
+export fn branch_same_place(
+    #[curried] vault: BranchVault,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let flipped = vault as BranchFlipped;
+    let own: Condition = if big {
+        AssertMyAmount { amount: flipped.high }
+    } else {
+        AssertMyAmount { amount: vault.low }
+    };
+    [AggSigPuzzle { public_key: vault.owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Not reported: an amount that's computed once, and asserted in both
+export fn branch_computed_once(
+    #[curried] vault: BranchVault,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let total = vault.low + 1;
+    let again = total;
+    let own: Condition = if big {
+        AssertMyAmount { amount: total }
+    } else {
+        AssertMyAmount { amount: again }
+    };
+    [AggSigPuzzle { public_key: vault.owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported (a limit): the same amount, computed twice, isn't known to be the same
+export fn branch_computed_twice(
+    #[curried] vault: BranchVault,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        AssertMyAmount { amount: vault.low + 1 }
+    } else {
+        AssertMyAmount { amount: 1 + vault.low }
+    };
+    [AggSigPuzzle { public_key: vault.owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported: two ids with different amounts
+export fn branch_two_coinids(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    parent: Bytes32,
+    puzzle_hash: Bytes32,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        AssertMyCoinId { coin_id: coinid(parent, puzzle_hash, 1000) }
+    } else {
+        AssertMyCoinId { coin_id: coinid(parent, puzzle_hash, 1) }
+    };
+    [AggSigParentPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Not reported: two ids with the same amount, and an id or an amount
+export fn branch_coinid_same_amount(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    parent: Bytes32,
+    other: Bytes32,
+    puzzle_hash: Bytes32,
+    kind: Int,
+) -> List<Condition> {
+    let own: Condition = if kind == 1 {
+        AssertMyCoinId { coin_id: coinid(parent, puzzle_hash, 1) }
+    } else if kind == 2 {
+        AssertMyCoinId { coin_id: coinid(other, puzzle_hash, 1) }
+    } else {
+        AssertMyAmount { amount: 1 }
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported: two fixed ids are two coins
+export fn branch_two_ids(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        AssertMyCoinId { coin_id: BRANCH_ID_A }
+    } else {
+        AssertMyCoinId { coin_id: BRANCH_ID_B }
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+enum BranchAct {
+    Pay { x: Int },
+    Skip { y: Int },
+}
+
+// Reported: the arms of a `match`
+export fn branch_matched(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    act: BranchAct,
+) -> List<Condition> {
+    let own: Condition = match act {
+        BranchAct::Pay { x } if x > 5 => AssertMyAmount { amount: 1000 },
+        _ => AssertMyAmount { amount: 1 },
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, pay(payment), own]
+}
+
+fn branch_own_of(big: Bool) -> Condition {
+    if big {
+        return AssertMyAmount { amount: 1000 };
+    }
+    AssertMyAmount { amount: 1 }
+}
+
+// Reported: a helper that returns one or the other
+export fn branch_helper(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    [
+        AggSigUnsafe { public_key: owner, message: tree_hash(payment) },
+        branch_own_of(big),
+        pay(payment),
+    ]
+}
+
+// Reported: two picks that nobody signs
+export fn branch_two_picks(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    a: Bool,
+    b: Bool,
+) -> List<Condition> {
+    let one: Condition = if a {
+        AssertMyAmount { amount: 1000 }
+    } else {
+        AssertMyAmount { amount: 1 }
+    };
+    let two: Condition = if b {
+        AssertMyAmount { amount: 1000 }
+    } else {
+        AssertMyAmount { amount: 1 }
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, one, two, pay(payment)]
+}
+
+// Reported (a limit): the signature covers `big`, so it says which branch, which isn't seen.
+// It's the same for an amount that an `if` on a signed value picks.
+export fn branch_signed_flag(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        AssertMyAmount { amount: 1000 }
+    } else {
+        AssertMyAmount { amount: 1 }
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash((big, payment)) }, own, pay(payment)]
+}
+
+// Reported (a limit): a curried flag picks the branch, so every coin of this puzzle takes the
+// same one, which isn't seen
+export fn branch_curried_flag(
+    #[curried] vault: BranchFlagged,
+    payment: Payment,
+) -> List<Condition> {
+    let own: Condition = if vault.big {
+        AssertMyAmount { amount: 1000 }
+    } else {
+        AssertMyAmount { amount: 1 }
+    };
+    [AggSigPuzzle { public_key: vault.owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Not reported: the same pick, written in the amount
+export fn branch_curried_flag_value(
+    #[curried] vault: BranchFlagged,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: vault.owner, message: tree_hash(payment) },
+        AssertMyAmount {
+            amount: if vault.big {
+                1000
+            } else {
+                1
+            },
+        },
+        pay(payment),
+    ]
+}
+
+// ---- A signature that's output on more than one path ----
+
+struct TwiceTill {
+    owner: PublicKey,
+    small: Int,
+    large: Int,
+    other: PublicKey,
+}
+
+// Reported twice: each branch outputs the signature with another fixed amount, and the solution
+// picks the branch. Each signature is as valid on the other path.
+export fn twice_two_amounts(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    if big {
+        [
+            AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+            AssertMyAmount { amount: 1000 },
+            pay(payment),
+        ]
+    } else {
+        [
+            AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+            AssertMyAmount { amount: 1 },
+            pay(payment),
+        ]
+    }
+}
+
+// Reported: the same with the signature bound once, and two curried amounts
+export fn twice_bound_once(
+    #[curried] till: TwiceTill,
+    payment: Payment,
+    large: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: till.owner, message: tree_hash(payment) };
+    if large {
+        [signature, AssertMyAmount { amount: till.large }, pay(payment)]
+    } else {
+        [signature, AssertMyAmount { amount: till.small }, pay(payment)]
+    }
+}
+
+// Not reported: the same amount on both paths
+export fn twice_same_amount(
+    #[curried] till: TwiceTill,
+    payment: Payment,
+    large: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: till.owner, message: tree_hash(payment) };
+    if large {
+        [signature, AssertMyAmount { amount: till.small }, pay(payment)]
+    } else {
+        [signature, AssertMyAmount { amount: till.small }, Remark { rest: nil }, pay(payment)]
+    }
+}
+
+// Not reported: the message says which path, with a tag in what's hashed, so a signature for one
+// isn't valid on the other
+export fn twice_tagged(
+    #[curried] till: TwiceTill,
+    payment: Payment,
+    large: Bool,
+) -> List<Condition> {
+    if large {
+        [
+            AggSigPuzzle { public_key: till.owner, message: tree_hash(("large", payment)) },
+            AssertMyAmount { amount: till.large },
+            pay(payment),
+        ]
+    } else {
+        [
+            AggSigPuzzle { public_key: till.owner, message: tree_hash(("small", payment)) },
+            AssertMyAmount { amount: till.small },
+            pay(payment),
+        ]
+    }
+}
+
+// Reported twice: the same tag on both
+export fn twice_same_tag(
+    #[curried] till: TwiceTill,
+    payment: Payment,
+    large: Bool,
+) -> List<Condition> {
+    if large {
+        [
+            AggSigPuzzle { public_key: till.owner, message: tree_hash(("pay", payment)) },
+            AssertMyAmount { amount: till.large },
+            pay(payment),
+        ]
+    } else {
+        [
+            AggSigPuzzle { public_key: till.owner, message: tree_hash(("pay", payment)) },
+            AssertMyAmount { amount: till.small },
+            pay(payment),
+        ]
+    }
+}
+
+// Reported twice: only one message has a tag, and the solution can give the other that shape
+export fn twice_tag_on_one(
+    #[curried] till: TwiceTill,
+    payment: Payment,
+    other: Any,
+    large: Bool,
+) -> List<Condition> {
+    if large {
+        [
+            AggSigPuzzle { public_key: till.owner, message: tree_hash(("large", payment)) },
+            AssertMyAmount { amount: till.large },
+            pay(payment),
+        ]
+    } else {
+        [
+            AggSigPuzzle { public_key: till.owner, message: tree_hash(other) },
+            AssertMyAmount { amount: till.small },
+            pay(payment),
+        ]
+    }
+}
+
+// Reported twice: two values from the solution can be the same one
+export fn twice_other_value(
+    #[curried] till: TwiceTill,
+    payment: Payment,
+    second: Payment,
+    large: Bool,
+) -> List<Condition> {
+    if large {
+        [
+            AggSigPuzzle { public_key: till.owner, message: tree_hash(payment) },
+            AssertMyAmount { amount: till.large },
+            pay(payment),
+        ]
+    } else {
+        [
+            AggSigPuzzle { public_key: till.owner, message: tree_hash(second) },
+            AssertMyAmount { amount: till.small },
+            pay(second),
+        ]
+    }
+}
+
+// Reported twice (a limit): a tag that's concatenated isn't looked for
+export fn twice_tag_concatenated(
+    #[curried] till: TwiceTill,
+    payment: Payment,
+    large: Bool,
+) -> List<Condition> {
+    if large {
+        [
+            AggSigPuzzle { public_key: till.owner, message: sha256("large" + payment.puzzle_hash) },
+            AssertMyAmount { amount: till.large },
+            pay(payment),
+        ]
+    } else {
+        [
+            AggSigPuzzle { public_key: till.owner, message: sha256("small" + payment.puzzle_hash) },
+            AssertMyAmount { amount: till.small },
+            pay(payment),
+        ]
+    }
+}
+
+// Reported twice (a limit): two keys aren't known to be different keys
+export fn twice_two_keys(
+    #[curried] till: TwiceTill,
+    payment: Payment,
+    large: Bool,
+) -> List<Condition> {
+    if large {
+        [
+            AggSigPuzzle { public_key: till.owner, message: tree_hash(payment) },
+            AssertMyAmount { amount: till.large },
+            pay(payment),
+        ]
+    } else {
+        [
+            AggSigPuzzle { public_key: till.other, message: tree_hash(payment) },
+            AssertMyAmount { amount: till.small },
+            pay(payment),
+        ]
+    }
+}
+
+// Not reported: a signature of another kind isn't valid for this one
+export fn twice_other_kind(
+    #[curried] till: TwiceTill,
+    payment: Payment,
+    large: Bool,
+) -> List<Condition> {
+    if large {
+        [
+            AggSigPuzzle { public_key: till.owner, message: tree_hash(payment) },
+            AssertMyAmount { amount: till.large },
+            pay(payment),
+        ]
+    } else {
+        [
+            AggSigParentPuzzle { public_key: till.owner, message: tree_hash(payment) },
+            AssertMyAmount { amount: till.small },
+            pay(payment),
+        ]
+    }
+}
+
+// Reported: a cosigner on one path, a fixed amount on the other
+export fn twice_cosigner_or_fixed(
+    #[curried] till: TwiceTill,
+    #[curried] co: PublicKey,
+    payment: Payment,
+    w: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: till.owner, message: tree_hash(payment) };
+    if w {
+        [signature, AggSigMe { public_key: co, message: "x" }, pay(payment)]
+    } else {
+        [signature, AssertMyAmount { amount: 1000 }, pay(payment)]
+    }
+}
+
+// Not reported: a cosigner on one path, a coin with what's left on the other
+export fn twice_cosigner_or_change(
+    #[curried] till: TwiceTill,
+    #[curried] co: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+    w: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: till.owner, message: tree_hash(payment) };
+    if w {
+        [signature, AggSigMe { public_key: co, message: "x" }, pay(payment)]
+    } else {
+        [
+            signature,
+            AssertMyAmount { amount: my_amount },
+            pay(payment),
+            CreateCoin { puzzle_hash: change, amount: my_amount - payment.amount },
+        ]
+    }
+}
+
+// Reported: a coin with what's left on one path, a fixed amount and no such coin on the other
+export fn twice_change_or_fixed(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    payment: Payment,
+    my_amount: Int,
+    all: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: owner, message: tree_hash(payment) };
+    if all {
+        [signature, pay(payment), AssertMyAmount { amount: 1000 }]
+    } else {
+        [
+            signature,
+            pay(payment),
+            AssertMyAmount { amount: my_amount },
+            CreateCoin { puzzle_hash: change, amount: my_amount - payment.amount },
+        ]
+    }
+}
+
+// Not reported: the amount is signed on both paths. That nobody signs `w`, which switches the
+// second coin off, is another question (a known limit of the solution lints).
+export fn twice_change_or_signed(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    payment: Payment,
+    my_amount: Int,
+    w: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: owner, message: tree_hash((payment, my_amount)) };
+    if w {
+        [
+            signature,
+            AssertMyAmount { amount: my_amount },
+            pay(payment),
+            CreateCoin { puzzle_hash: change, amount: my_amount - payment.amount },
+        ]
+    } else {
+        [signature, AssertMyAmount { amount: my_amount }, pay(payment)]
+    }
+}
+
+// Reported: an early return
+export fn twice_early_return(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: owner, message: tree_hash(payment) };
+    if big {
+        return [signature, AssertMyAmount { amount: 1000 }, pay(payment)];
+    }
+    [signature, AssertMyAmount { amount: 1 }, pay(payment)]
+}
+
+// Reported: two returns, and a third way that fails
+export fn twice_two_or_raise(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: owner, message: tree_hash(payment) };
+    if kind == 1 {
+        return [signature, AssertMyAmount { amount: 1 }, pay(payment)];
+    }
+    if kind == 2 {
+        return [signature, AssertMyAmount { amount: 1000 }, pay(payment)];
+    }
+    raise "neither";
+}
+
+// Not reported: one return, or it fails
+export fn twice_one_or_raise(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: owner, message: tree_hash(payment) };
+    if kind == 1 {
+        return [signature, AssertMyAmount { amount: 1 }, pay(payment)];
+    }
+    raise "not that kind";
+}
+
+// Not reported: the other path has no signature, so there's nobody's to use there
+export fn twice_one_signs(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    w: Bool,
+) -> List<Condition> {
+    if w {
+        [
+            AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+            AssertMyAmount { amount: 1000 },
+            pay(payment),
+        ]
+    } else {
+        [AssertMyAmount { amount: 1 }, pay(payment)]
+    }
+}
+
+// Reported: two picks, so each of the two can be output without the other
+export fn twice_two_picks(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    a: Bool,
+    b: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: owner, message: tree_hash(payment) };
+    let one: List<Condition> = if a {
+        [signature, AssertMyAmount { amount: 1 }]
+    } else {
+        []
+    };
+    let two: List<Condition> = if b {
+        [signature, AssertMyAmount { amount: 1000 }]
+    } else {
+        []
+    };
+    [pay(payment), ...one, ...two]
+}
+
+fn twice_outputs(signature: Condition, own: Condition, payment: Payment) -> List<Condition> {
+    [signature, own, pay(payment)]
+}
+
+// Reported: through the arguments of a helper
+export fn twice_through_arguments(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: owner, message: tree_hash(payment) };
+    if big {
+        twice_outputs(signature, AssertMyAmount { amount: 1000 }, payment)
+    } else {
+        twice_outputs(signature, AssertMyAmount { amount: 1 }, payment)
+    }
+}
+
+fn twice_sign(key: PublicKey, message: Bytes32) -> Condition {
+    AggSigPuzzle { public_key: key, message }
+}
+
+// Reported (a limit): the messages have tags, but the signature is built by a helper, whose
+// parameter holds whatever it's called with
+export fn twice_helper_tagged(
+    #[curried] till: TwiceTill,
+    payment: Payment,
+    large: Bool,
+) -> List<Condition> {
+    if large {
+        [
+            twice_sign(till.owner, tree_hash(("large", payment))),
+            AssertMyAmount { amount: till.large },
+            pay(payment),
+        ]
+    } else {
+        [
+            twice_sign(till.owner, tree_hash(("small", payment))),
+            AssertMyAmount { amount: till.small },
+            pay(payment),
+        ]
+    }
+}
+
+// ---- A condition that's written in a const expression ----
+
+const CONST_KEY: PublicKey = unchecked_cast::<PublicKey>(sha256("k") + sha256("k"));
+const CONST_CO: PublicKey = unchecked_cast::<PublicKey>(sha256("c") + sha256("c"));
+
+// Reported: the signature is output as it's written, const expression or not
+export fn const_signature(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [
+        const { AggSigUnsafe { public_key: CONST_KEY, message: "pay" } },
+        CreateCoin { puzzle_hash: dest, amount: 100 },
+    ]
+}
+
+// Reported: the whole list
+export fn const_list(nonce: Int) -> List<Condition> {
+    const {
+        [
+            AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+            CreateCoin { puzzle_hash: sha256("dest"), amount: 100 },
+        ] as List<Condition>
+    }
+}
+
+fn const_fixed_signature() -> Condition {
+    AggSigPuzzle { public_key: CONST_KEY, message: "pay" }
+}
+
+// Reported: a helper that's called in one
+export fn const_helper(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [const { const_fixed_signature() }, CreateCoin { puzzle_hash: dest, amount: 100 }]
+}
+
+// Not reported: it's data in a `Remark`
+export fn const_in_remark(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [
+        Remark { rest: const { AggSigUnsafe { public_key: CONST_KEY, message: "pay" } } },
+        CreateCoin { puzzle_hash: dest, amount: 100 },
+    ]
+}
+
+// Not reported: an assertion of a fixed amount in a const expression
+export fn const_assertion(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        const { AssertMyAmount { amount: 1 } },
+        pay(payment),
+    ]
+}
+
+// Not reported: and a signature for this coin
+export fn const_cosigner(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...const { [AggSigMe { public_key: CONST_CO, message: "x" }] as List<Condition> },
+    ]
+}
+
+// Reported: two of them with different amounts, picked by what nobody signs
+export fn const_assertion_picked(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    big: Bool,
+) -> List<Condition> {
+    let own: Condition = if big {
+        const { AssertMyAmount { amount: 1000 } }
+    } else {
+        const { AssertMyAmount { amount: 1 } }
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported: an assertion that's data in a `Remark` says nothing
+export fn const_assertion_remark(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        Remark { rest: const { AssertMyAmount { amount: 1 } } },
+        pay(payment),
+    ]
+}
+
+struct ConstPlan {
+    own: Condition,
+    spare: Condition,
+}
+
+struct ConstCallee {
+    f: fn() -> List<Condition>,
+}
+
+// Not reported: a field that's read from a const struct is what's written for it there, like a
+// field of a struct that's written without `const`, so the signature in the other field isn't
+// output
+export fn const_field_unread(nonce: Int) -> List<Condition> {
+    let plan = const { ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+    } };
+    [plan.own]
+}
+
+// Reported: the field with the signature is the one that's read
+export fn const_field_read(nonce: Int) -> List<Condition> {
+    let plan = const { ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+    } };
+    [plan.spare]
+}
+
+// Not reported: an assertion that's read from a const struct counts
+export fn const_field_assertion(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    let plan = const { ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: Remark { rest: nil },
+    } };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, plan.own, pay(payment)]
+}
+
+// Reported: the assertion is in the field that isn't read
+export fn const_field_assertion_unread(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+) -> List<Condition> {
+    let plan = const { ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: Remark { rest: nil },
+    } };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, plan.spare, pay(payment)]
+}
+
+// Not reported: a part of a const tuple
+export fn const_tuple_assertion(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    let both: (Condition, Condition) = const { (
+        Remark { rest: nil },
+        AssertMyAmount { amount: 1 },
+    ) };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, both.rest, pay(payment)]
+}
+
+fn const_plan() -> ConstPlan {
+    ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+    }
+}
+
+// Not reported: a field of what a call in a const expression returns
+export fn const_call_field(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        const { const_plan() }.own,
+        pay(payment),
+    ]
+}
+
+fn const_plan_returned() -> ConstPlan {
+    const { ConstPlan {
+        own: AssertMyAmount { amount: 1 },
+        spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+    } }
+}
+
+// Not reported: a field of a const struct that a helper returns
+export fn const_returned_field(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        const_plan_returned().own,
+        pay(payment),
+    ]
+}
+
+fn const_own_of(plan: ConstPlan) -> Condition {
+    plan.own
+}
+
+// Not reported: and of one that a helper is given
+export fn const_given_field(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        const_own_of(const { ConstPlan {
+            own: AssertMyAmount { amount: 1 },
+            spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+        } }),
+        pay(payment),
+    ]
+}
+
+fn const_first_of(conditions: List<Condition>) -> Condition {
+    assert !(conditions is nil);
+    conditions.first
+}
+
+fn const_rest_of(conditions: List<Condition>) -> List<Condition> {
+    assert !(conditions is nil);
+    conditions.rest
+}
+
+// Not reported: an item of a const list that a helper is given is read like an item of a list
+// that's written without `const`, so the assertion that's read counts
+export fn const_given_item(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        const_first_of(const { [AssertMyAmount { amount: 1 }] }),
+    ]
+}
+
+// Not reported: the signature is an item that isn't read, so it isn't output
+export fn const_given_item_unread(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: dest, amount: 100 },
+        const_first_of(const { [
+            Remark { rest: nil },
+            AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+        ] }),
+    ]
+}
+
+// Not reported: the rest of one, with the assertion in it
+export fn const_given_rest(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...const_rest_of(const { [Remark { rest: nil }, AssertMyAmount { amount: 1 }] }),
+    ]
+}
+
+// Reported: the signature is the item that's read
+export fn const_given_item_read(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: dest, amount: 100 },
+        const_first_of(const { [
+            AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+            Remark { rest: nil },
+        ] }),
+    ]
+}
+
+// Reported: the signature is in the rest that's read
+export fn const_given_rest_read(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: dest, amount: 100 },
+        ...const_rest_of(const { [
+            Remark { rest: nil },
+            AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+        ] }),
+    ]
+}
+
+// Reported: the assertion is an item that isn't read
+export fn const_given_item_assertion_unread(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        const_first_of(const { [Remark { rest: nil }, AssertMyAmount { amount: 1 }] }),
+    ]
+}
+
+const CONST_FLAG: Bool = true;
+
+// Reported (a limit): a const expression that picks is walked as the `if` that it's written as, so
+// the field isn't resolved, and the signature in the other field may be output
+export fn const_field_picked(nonce: Int) -> List<Condition> {
+    let plan = const {
+        if CONST_FLAG {
+            ConstPlan {
+                own: AssertMyAmount { amount: 1 },
+                spare: AggSigUnsafe { public_key: CONST_KEY, message: "pay" },
+            }
+        } else {
+            ConstPlan { own: AssertMyAmount { amount: 2 }, spare: Remark { rest: nil } }
+        }
+    };
+    [plan.own]
+}
+
+extern fn const_extern() -> List<Condition> from "./unsigned_fee_remark.hex";
+
+fn const_notes() -> List<Condition> {
+    [Remark { rest: nil }]
+}
+
+fn const_with_own(conditions: List<Condition>) -> List<Condition> {
+    [AssertMyAmount { amount: 1 }, ...conditions]
+}
+
+// Not reported, by `passthrough_conditions` either: the call is made when the puzzle is compiled,
+// and what it returned is in the program as data. Nothing chooses it when the coin is spent.
+#[warn(passthrough_conditions)]
+export fn const_extern_call(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [CreateCoin { puzzle_hash: dest, amount: 1 }, ...const { const_extern() }]
+}
+
+// Not reported here: `passthrough_conditions` reports the same call where it's made as the coin
+// is spent
+#[warn(passthrough_conditions)]
+export fn const_extern_spent(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [CreateCoin { puzzle_hash: dest, amount: 1 }, ...const_extern()]
+}
+
+// Not reported, by `passthrough_conditions` either: next to an assertion that's written in the
+// const expression, which counts
+#[warn(passthrough_conditions)]
+export fn const_extern_assertion(#[curried] owner: PublicKey, payment: Payment) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...const { const_with_own(const_extern()) },
+    ]
+}
+
+// Not reported, by `passthrough_conditions` either: a callee that's computed in the const
+// expression
+#[warn(passthrough_conditions)]
+export fn const_computed_callee(#[curried] dest: Bytes32, nonce: Int) -> List<Condition> {
+    [CreateCoin { puzzle_hash: dest, amount: 1 }, ...const { ConstCallee { f: const_notes }.f() }]
+}
+
+fn const_cosign(key: PublicKey) -> Condition {
+    AggSigMe { public_key: key, message: "x" }
+}
+
+// Reported: the helper is called with a constant in the const expression, which is data in a
+// `Remark`, and after it with a key from the solution, which isn't walked as a constant. A
+// cosigner that the solution picks says nothing.
+export fn const_then_spent(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    key: PublicKey,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        Remark { rest: const { const_cosign(CONST_CO) } },
+        const_cosign(key),
+    ]
+}
+
+fn const_sum_0(x: Int) -> Int {
+    x + 1
+}
+
+fn const_sum_1(x: Int) -> Int {
+    const_sum_0(x) + const_sum_0(x + 1)
+}
+
+fn const_sum_2(x: Int) -> Int {
+    const_sum_1(x) + const_sum_1(x + 1)
+}
+
+fn const_sum_3(x: Int) -> Int {
+    const_sum_2(x) + const_sum_2(x + 1)
+}
+
+fn const_sum_4(x: Int) -> Int {
+    const_sum_3(x) + const_sum_3(x + 1)
+}
+
+fn const_sum_5(x: Int) -> Int {
+    const_sum_4(x) + const_sum_4(x + 1)
+}
+
+fn const_sum_6(x: Int) -> Int {
+    const_sum_5(x) + const_sum_5(x + 1)
+}
+
+fn const_sum_7(x: Int) -> Int {
+    const_sum_6(x) + const_sum_6(x + 1)
+}
+
+fn const_sum_8(x: Int) -> Int {
+    const_sum_7(x) + const_sum_7(x + 1)
+}
+
+fn const_sum_9(x: Int) -> Int {
+    const_sum_8(x) + const_sum_8(x + 1)
+}
+
+fn const_sum_10(x: Int) -> Int {
+    const_sum_9(x) + const_sum_9(x + 1)
+}
+
+fn const_sum_11(x: Int) -> Int {
+    const_sum_10(x) + const_sum_10(x + 1)
+}
+
+fn const_sum_12(x: Int) -> Int {
+    const_sum_11(x) + const_sum_11(x + 1)
+}
+
+fn const_sum_13(x: Int) -> Int {
+    const_sum_12(x) + const_sum_12(x + 1)
+}
+
+fn const_sum_14(x: Int) -> Int {
+    const_sum_13(x) + const_sum_13(x + 1)
+}
+
+fn const_sum_15(x: Int) -> Int {
+    const_sum_14(x) + const_sum_14(x + 1)
+}
+
+fn const_sum_16(x: Int) -> Int {
+    const_sum_15(x) + const_sum_15(x + 1)
+}
+
+fn const_pick_0(x: Int) -> Int {
+    x + 1
+}
+
+fn const_pick_1(x: Int) -> Int {
+    if x > 1 {
+        const_pick_0(x)
+    } else {
+        const_pick_0(x + 1)
+    }
+}
+
+fn const_pick_2(x: Int) -> Int {
+    if x > 2 {
+        const_pick_1(x)
+    } else {
+        const_pick_1(x + 1)
+    }
+}
+
+fn const_pick_3(x: Int) -> Int {
+    if x > 3 {
+        const_pick_2(x)
+    } else {
+        const_pick_2(x + 1)
+    }
+}
+
+fn const_pick_4(x: Int) -> Int {
+    if x > 4 {
+        const_pick_3(x)
+    } else {
+        const_pick_3(x + 1)
+    }
+}
+
+fn const_pick_5(x: Int) -> Int {
+    if x > 5 {
+        const_pick_4(x)
+    } else {
+        const_pick_4(x + 1)
+    }
+}
+
+fn const_pick_6(x: Int) -> Int {
+    if x > 6 {
+        const_pick_5(x)
+    } else {
+        const_pick_5(x + 1)
+    }
+}
+
+fn const_pick_7(x: Int) -> Int {
+    if x > 7 {
+        const_pick_6(x)
+    } else {
+        const_pick_6(x + 1)
+    }
+}
+
+fn const_pick_8(x: Int) -> Int {
+    if x > 8 {
+        const_pick_7(x)
+    } else {
+        const_pick_7(x + 1)
+    }
+}
+
+fn const_pick_9(x: Int) -> Int {
+    if x > 9 {
+        const_pick_8(x)
+    } else {
+        const_pick_8(x + 1)
+    }
+}
+
+fn const_pick_10(x: Int) -> Int {
+    if x > 10 {
+        const_pick_9(x)
+    } else {
+        const_pick_9(x + 1)
+    }
+}
+
+fn const_pick_11(x: Int) -> Int {
+    if x > 11 {
+        const_pick_10(x)
+    } else {
+        const_pick_10(x + 1)
+    }
+}
+
+fn const_pick_12(x: Int) -> Int {
+    if x > 12 {
+        const_pick_11(x)
+    } else {
+        const_pick_11(x + 1)
+    }
+}
+
+fn const_pick_13(x: Int) -> Int {
+    if x > 13 {
+        const_pick_12(x)
+    } else {
+        const_pick_12(x + 1)
+    }
+}
+
+fn const_pick_14(x: Int) -> Int {
+    if x > 14 {
+        const_pick_13(x)
+    } else {
+        const_pick_13(x + 1)
+    }
+}
+
+fn const_pick_15(x: Int) -> Int {
+    if x > 15 {
+        const_pick_14(x)
+    } else {
+        const_pick_14(x + 1)
+    }
+}
+
+fn const_pick_16(x: Int) -> Int {
+    if x > 16 {
+        const_pick_15(x)
+    } else {
+        const_pick_15(x + 1)
+    }
+}
+
+// Not reported, and no lint runs out of its step budget: the amount is a constant, which the
+// analysis doesn't work out again from the 65,536 calls that it's written as
+#[warn(malleable_condition, passthrough_conditions)]
+export fn const_large_amount(#[curried] owner: PublicKey, nonce: Int) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash(nonce) },
+        const { CreateCoin { puzzle_hash: sha256("x"), amount: const_sum_16(1) } },
+    ]
+}
+
+// Reported: the signature after it is still judged
+#[warn(malleable_condition, passthrough_conditions)]
+export fn const_large_then_signature(#[curried] owner: PublicKey, nonce: Int) -> List<Condition> {
+    [
+        const { CreateCoin { puzzle_hash: sha256("x"), amount: const_sum_16(1) } },
+        AggSigPuzzle { public_key: owner, message: tree_hash(nonce) },
+    ]
+}
+
+// Not reported, and within the budget: a const expression that writes no condition is walked as
+// its result, so the `if` in each of the calls isn't looked into
+#[warn(malleable_condition, passthrough_conditions)]
+export fn const_large_value(#[curried] owner: PublicKey, nonce: Int) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash(nonce) },
+        CreateCoin { puzzle_hash: sha256("x"), amount: const { const_pick_16(1) } },
+    ]
+}
+
+// Not reported, and within the budget: nor is a call that writes none, inside of one that does
+#[warn(malleable_condition, passthrough_conditions)]
+export fn const_large_call(#[curried] owner: PublicKey, nonce: Int) -> List<Condition> {
+    [
+        AggSigMe { public_key: owner, message: tree_hash(nonce) },
+        const { CreateCoin { puzzle_hash: sha256("x"), amount: const_pick_16(1) } },
+    ]
+}
+
+// ---- A coin whose amount a struct update takes from another ----
+
+// Not reported: the coin with what's left is an update of another coin, whose amount it keeps
+export fn update_change(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    let base = CreateCoin { puzzle_hash: payment.puzzle_hash, amount: my_amount - payment.amount };
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin { ...base, puzzle_hash: change },
+    ]
+}
+
+// Not reported: through two updates
+export fn update_twice(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    let base = CreateCoin { puzzle_hash: payment.puzzle_hash, amount: my_amount - payment.amount };
+    let next = CreateCoin { ...base, puzzle_hash: sha256("next") };
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+        CreateCoin { ...next, puzzle_hash: change },
+    ]
+}
+
+// Not reported: a coin from the solution whose amount is asserted, swept to another puzzle hash
+export fn update_template(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    template: CreateCoin,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(template.puzzle_hash) },
+        AssertMyAmount { amount: template.amount },
+        CreateCoin { ...template, puzzle_hash: change },
+    ]
+}
+
+// Reported: the amount that it keeps is the payment's
+export fn update_payment(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    let base = CreateCoin { puzzle_hash: payment.puzzle_hash, amount: payment.amount };
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { ...base, puzzle_hash: change },
+    ]
+}
+
+// Reported: the amount is written in the update, so the one that's left of the base isn't kept
+export fn update_amount_written(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    let base = CreateCoin { puzzle_hash: change, amount: my_amount - payment.amount };
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { ...base, amount: payment.amount },
+    ]
+}
+
+// Reported: the base is what's left on one path only
+export fn update_picked(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    my_amount: Int,
+    payment: Payment,
+    w: Bool,
+) -> List<Condition> {
+    let base = if w {
+        CreateCoin { puzzle_hash: payment.puzzle_hash, amount: my_amount - payment.amount }
+    } else {
+        CreateCoin { puzzle_hash: payment.puzzle_hash, amount: payment.amount }
+    };
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { ...base, puzzle_hash: change },
+    ]
+}
+
+// Reported (a limit): a signature that's an update of another one, whose message covers the
+// amount. What's spread into a signature could be its key, so its key isn't trusted.
+export fn update_signature(
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    payment: Payment,
+) -> List<Condition> {
+    let template = AggSigPuzzle { public_key: owner, message: tree_hash((my_amount, payment)) };
+    [
+        AggSigPuzzle { ...template, public_key: owner },
+        AssertMyAmount { amount: my_amount },
+        pay(payment),
+    ]
+}
+
+// ---- A branch that fails through a helper ----
+
+fn refuse_always() -> Condition {
+    raise "refused";
+}
+
+fn refuse_through() -> Condition {
+    refuse_always()
+}
+
+fn refuse_sometimes_(kind: Int) -> Condition {
+    assert kind != 2;
+    Remark { rest: nil }
+}
+
+fn refuse_or_large(kind: Int) -> Condition {
+    if kind == 2 {
+        return AssertMyAmount { amount: 1000 };
+    }
+    raise "refused";
+}
+
+fn refuse_keep(condition: Condition) -> Condition {
+    condition
+}
+
+// Not reported: the other branch calls a helper that always raises, so the spend fails there,
+// and the assertion is output on every path that outputs the signature
+export fn refuse_helper(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    let own: Condition = if kind == 1 {
+        AssertMyAmount { amount: 1 }
+    } else {
+        refuse_always()
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Not reported: through another helper, after a binding
+export fn refuse_two_helpers(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    let own: Condition = if kind == 1 {
+        AssertMyAmount { amount: 1 }
+    } else {
+        let why = kind + 1;
+        if why == 3 {
+            refuse_through()
+        } else {
+            refuse_always()
+        }
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported: the helper only raises some of the time
+export fn refuse_sometimes(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    let own: Condition = if kind == 1 {
+        AssertMyAmount { amount: 1 }
+    } else {
+        refuse_sometimes_(kind)
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported: it returns another amount before it raises
+export fn refuse_returns_first(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    let own: Condition = if kind == 1 {
+        AssertMyAmount { amount: 1 }
+    } else {
+        refuse_or_large(kind)
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported: two amounts, and a third way that fails
+export fn refuse_two_amounts(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    let own: Condition = if kind == 1 {
+        AssertMyAmount { amount: 1 }
+    } else if kind == 2 {
+        AssertMyAmount { amount: 1000 }
+    } else {
+        refuse_always()
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported (a limit): a call that's given what raises isn't seen to raise
+export fn refuse_as_argument(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    let own: Condition = if kind == 1 {
+        AssertMyAmount { amount: 1 }
+    } else {
+        refuse_keep(refuse_always())
+    };
+    [AggSigPuzzle { public_key: owner, message: tree_hash(payment) }, own, pay(payment)]
+}
+
+// Reported (a limit): and neither is a list with an item that raises
+export fn refuse_in_list(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    let signature = AggSigPuzzle { public_key: owner, message: tree_hash(payment) };
+    if kind == 1 {
+        [signature, AssertMyAmount { amount: 1 }, pay(payment)]
+    } else {
+        [signature, refuse_always(), pay(payment)]
+    }
+}
+
+fn refuse_list() -> List<Condition> {
+    raise "refused";
+}
+
+fn refuse_list_sometimes(kind: Int) -> List<Condition> {
+    assert kind != 2;
+    []
+}
+
+fn refuse_returned(kind: Int) -> List<Condition> {
+    if kind != 1 {
+        return refuse_list();
+    }
+    [AssertMyAmount { amount: 1 }]
+}
+
+// Not reported: a `return` of a helper that always raises fails the spend like a `raise`, so the
+// assertion is output on every path that outputs anything
+export fn refuse_return(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...refuse_returned(kind),
+    ]
+}
+
+fn refuse_returned_sometimes(kind: Int) -> List<Condition> {
+    if kind != 1 {
+        return refuse_list_sometimes(kind);
+    }
+    [AssertMyAmount { amount: 1 }]
+}
+
+// Reported: what's returned only raises some of the time
+export fn refuse_return_sometimes(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...refuse_returned_sometimes(kind),
+    ]
+}
+
+fn refuse_returned_then_value(kind: Int) -> List<Condition> {
+    if kind == 2 {
+        return refuse_list();
+    }
+    if kind == 3 {
+        return [Remark { rest: nil }];
+    }
+    [AssertMyAmount { amount: 1 }]
+}
+
+// Reported: the second `return` has a value
+export fn refuse_return_then_value(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...refuse_returned_then_value(kind),
+    ]
+}
+
+fn refuse_returned_if(kind: Int) -> List<Condition> {
+    if kind != 1 {
+        return if kind == 2 {
+            refuse_list()
+        } else {
+            []
+        };
+    }
+    [AssertMyAmount { amount: 1 }]
+}
+
+// Reported: an `if` is returned, and one of its branches has a value
+export fn refuse_return_if(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        ...refuse_returned_if(kind),
+    ]
+}
+
+fn refuse_signed(owner: PublicKey, payment: Payment, kind: Int) -> List<Condition> {
+    if kind != 1 {
+        return refuse_list();
+    }
+    [AggSigMe { public_key: owner, message: tree_hash(payment) }]
+}
+
+// Not reported, by `malleable_condition` either: the signature is output on every path that
+// doesn't fail
+#[warn(malleable_condition)]
+export fn refuse_return_signed(
+    #[curried] owner: PublicKey,
+    payment: Payment,
+    kind: Int,
+) -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: payment.puzzle_hash, amount: payment.amount },
+        ...refuse_signed(owner, payment, kind),
+    ]
+}
+
+fn refuse_amount() -> Int {
+    raise "refused";
+}
+
+fn refuse_amount_checked(kind: Int, my_amount: Int) -> Int {
+    assert kind == 1;
+    my_amount
+}
+
+fn refuse_amount_returned(kind: Int, my_amount: Int) -> Int {
+    if kind != 1 {
+        return refuse_amount();
+    }
+    my_amount
+}
+
+// Not reported: the helper returns the asserted amount or fails, so the coin for what's left is
+// built from it on every path
+export fn refuse_check_amount(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    payment: Payment,
+    my_amount: Int,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        AssertMyAmount { amount: my_amount },
+        CreateCoin {
+            puzzle_hash: change,
+            amount: refuse_amount_checked(kind, my_amount) - payment.amount,
+        },
+    ]
+}
+
+// Reported (a limit): where a helper works out a value, an early `return` of what always raises
+// is still a value that it may return, so the amount isn't known to be built from the asserted
+// one on every path
+export fn refuse_return_amount(
+    #[curried] owner: PublicKey,
+    #[curried] change: Bytes32,
+    payment: Payment,
+    my_amount: Int,
+    kind: Int,
+) -> List<Condition> {
+    [
+        AggSigPuzzle { public_key: owner, message: tree_hash(payment) },
+        pay(payment),
+        AssertMyAmount { amount: my_amount },
+        CreateCoin {
+            puzzle_hash: change,
+            amount: refuse_amount_returned(kind, my_amount) - payment.amount,
+        },
+    ]
+}
+
+// ---- The step budget ----
+
+struct BudgetLayer {
+    mod_hash: Bytes32,
+    launcher_id: Bytes32,
+}
+
+inline fn budget_hash(layer: BudgetLayer, inner: Bytes32) -> Bytes32 {
+    curry_tree_hash(layer.mod_hash, [tree_hash(layer), inner])
+}
+
+// More coins than the analysis looks at before its step budget runs out.
+fn budget_coins(layer: BudgetLayer, coin: CreateCoin) -> List<Condition> {
+    [
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 0 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 2 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 4 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 6 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 8 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 10 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 12 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 14 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 16 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 18 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 20 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 22 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 24 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 26 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 28 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 30 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 32 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 34 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 36 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 38 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 40 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 42 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 44 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 46 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 48 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 50 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 52 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 54 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 56 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 58 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 60 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 62 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 64 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 66 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 68 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 70 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 72 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 74 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 76 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 78 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 80 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 82 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 84 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 86 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 88 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 90 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 92 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 94 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 96 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 98 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 100 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 102 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 104 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 106 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 108 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 110 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 112 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 114 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 116 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 118 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 120 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 122 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 124 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 126 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 128 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 130 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 132 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 134 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 136 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 138 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 140 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 142 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 144 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 146 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 148 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 150 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 152 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 154 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 156 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 158 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 160 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 162 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 164 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 166 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 168 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 170 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 172 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 174 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 176 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 178 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 180 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 182 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 184 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 186 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 188 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 190 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 192 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 194 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 196 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 198 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 200 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 202 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 204 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 206 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 208 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 210 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 212 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 214 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 216 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 218 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 220 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 222 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 224 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 226 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 228 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 230 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 232 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 234 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 236 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 238 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 240 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 242 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 244 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 246 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 248 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 250 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 252 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 254 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 256 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 258 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 260 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 262 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 264 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 266 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 268 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 270 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 272 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 274 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 276 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 278 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 280 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 282 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 284 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 286 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 288 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 290 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 292 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 294 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 296 },
+        CreateCoin { puzzle_hash: budget_hash(layer, coin.puzzle_hash), amount: coin.amount + 298 },
+    ]
+}
+
+// Reported: the budget runs out before the signature is reached, and the function builds one
+// that doesn't cover the amount, so the lint says that it may have missed it. The other lints
+// that share the walk say the same for themselves, and are allowed here.
+#[allow(unbound_announcement, unchecked_recreate, singleton_parity)]
+export fn budget_blind(
+    #[curried] layer: BudgetLayer,
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    coin: CreateCoin,
+) -> List<Condition> {
+    [
+        AssertMyAmount { amount: my_amount },
+        ...budget_coins(layer, coin),
+        AggSigPuzzle { public_key: owner, message: tree_hash(coin) },
+    ]
+}
+
+// Not reported: the budget runs out here too, but the function builds no signature that the lint
+// would report, so there's nothing that it could have missed.
+#[allow(unbound_announcement, unchecked_recreate, singleton_parity)]
+export fn budget_me(
+    #[curried] layer: BudgetLayer,
+    #[curried] owner: PublicKey,
+    my_amount: Int,
+    coin: CreateCoin,
+) -> List<Condition> {
+    [
+        AssertMyAmount { amount: my_amount },
+        ...budget_coins(layer, coin),
+        AggSigMe { public_key: owner, message: tree_hash(coin) },
+    ]
+}

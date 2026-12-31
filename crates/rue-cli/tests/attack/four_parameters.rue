@@ -1,0 +1,8 @@
+export fn reads_too_far(
+    _conditions: List<Condition>,
+    _solution: Any,
+    _curried: Any,
+    extra: Int,
+) -> Bool {
+    extra > 5
+}

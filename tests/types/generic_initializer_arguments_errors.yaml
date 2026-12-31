@@ -19,7 +19,9 @@ diagnostics:
 - Unused function `fields` at generic_initializer_arguments_errors.rue:53:4
 - Missing generic arguments for `Box`, which aren't inferred from its fields; specify them explicitly, e.g. `Box::<...> { ... }` at generic_initializer_arguments_errors.rue:54:19
 - "Struct `Box` is missing required fields: value at generic_initializer_arguments_errors.rue:54:19"
-- Unknown field `valu` on type `Box` at generic_initializer_arguments_errors.rue:54:25
+- |-
+  Unknown field `valu` on type `Box` at generic_initializer_arguments_errors.rue:54:25
+    note: did you mean `value`?
 - Missing generic arguments for `Box`, which aren't inferred from its fields; specify them explicitly, e.g. `Box::<...> { ... }` at generic_initializer_arguments_errors.rue:55:19
 - "Struct `Box` is missing required fields: value at generic_initializer_arguments_errors.rue:55:19"
 - Unused function `updates` at generic_initializer_arguments_errors.rue:61:4

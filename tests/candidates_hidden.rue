@@ -1,0 +1,25 @@
+// Tests that a failed import's name hides what has its name in an outer scope, so that it isn't
+// suggested, but not an item of its own scope in another namespace, and that a rest binding isn't
+// taken for a field that's already written.
+
+import Alphb;
+import inner::Alpha;
+import inner::sha256;
+
+mod inner {
+    export fn one() -> Int {
+        1
+    }
+}
+
+struct Alpha {
+    host: Int,
+    port: Int,
+}
+
+fn main() -> Int {
+    let _hash = sha265("x");
+    let alpha = Alpha { host: 1, port: 2 };
+    let { hots, ...host } = alpha;
+    hots + host.port + inner::one()
+}

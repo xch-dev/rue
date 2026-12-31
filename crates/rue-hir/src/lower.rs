@@ -2326,6 +2326,7 @@ mod tests {
         db.alloc_symbol(Symbol::Parameter(ParameterSymbol {
             name: None,
             ty: builtins.int,
+            curried: false,
         }))
     }
 

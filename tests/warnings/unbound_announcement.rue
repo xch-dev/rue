@@ -1,0 +1,464 @@
+#![warn(unbound_announcement)]
+
+// Cases that are reported are marked "Reported"; the snapshot records each warning. An
+// announcement's id is `sha256(announcer + message)`: the announcer is the id of the coin that
+// makes it, or that coin's puzzle hash. Each of the two parts is bound when it holds something
+// that whoever provides the solution can't choose: a `#[curried]` value, or solution data that an
+// `AssertMy*` condition pins to this coin or a trusted signature covers. A part with no solution
+// data at all is fixed by the puzzle. A part that's built from the solution alone is reported.
+
+struct CoinProof {
+    parent: Bytes32,
+    puzzle_hash: Bytes32,
+    amount: Int,
+}
+
+struct Sol {
+    announcer: Bytes32,
+    nonce: Bytes32,
+}
+
+enum Mine {
+    Heard = 61 { id: Bytes32 },
+    AssertCoinAnnouncement = 1 { id: Bytes32 },
+}
+
+// Reported (id): the solution names the announcement, so one that whoever provides it makes
+// themselves satisfies the assertion.
+fn main(id: Bytes32) -> List<Condition> {
+    [AssertCoinAnnouncement { id }]
+}
+
+// Not reported: the id is signed under a key that's curried.
+export fn signed_id(#[curried] key: PublicKey, id: Bytes32) -> List<Condition> {
+    [AggSigMe { public_key: key, message: id }, AssertCoinAnnouncement { id }]
+}
+
+// Reported (id): a key from the solution signs nothing (`malleable_condition` reports the key
+// and the message as well).
+export fn solution_key(key: PublicKey, id: Bytes32) -> List<Condition> {
+    [AggSigMe { public_key: key, message: id }, AssertCoinAnnouncement { id }]
+}
+
+// Reported (announcer): the message is pinned to this coin, but the coin that has to announce
+// it is whichever one the solution names.
+export fn solution_coin(announcer: Bytes32, my_id: Bytes32) -> List<Condition> {
+    [AssertMyCoinId { coin_id: my_id }, AssertCoinAnnouncement { id: sha256(announcer + my_id) }]
+}
+
+// Reported (announcer): the same for a puzzle hash.
+export fn solution_puzzle_hash(puzzle_hash: Bytes32, my_id: Bytes32) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertPuzzleAnnouncement { id: sha256(puzzle_hash + my_id) },
+    ]
+}
+
+// Not reported: the announcer is a curried puzzle hash, and the message is this coin's id.
+export fn curried_puzzle_hash(
+    #[curried] singleton_puzzle_hash: Bytes32,
+    my_id: Bytes32,
+) -> List<Condition> {
+    [
+        AssertPuzzleAnnouncement { id: sha256(singleton_puzzle_hash + my_id) },
+        AssertMyCoinId { coin_id: my_id },
+    ]
+}
+
+// Not reported: the announcing coin is named by the solution, but its puzzle hash is curried, so
+// it's one of the puzzle's own kind.
+export fn curried_coin(
+    #[curried] puzzle_hash: Bytes32,
+    parent: Bytes32,
+    amount: Int,
+    my_id: Bytes32,
+) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertCoinAnnouncement { id: sha256(coinid(parent, puzzle_hash, amount) + my_id) },
+    ]
+}
+
+// Not reported: the announcing coin has this coin's own puzzle hash, which is pinned.
+export fn pinned_coin(
+    my_puzzle_hash: Bytes32,
+    parent: Bytes32,
+    amount: Int,
+    my_id: Bytes32,
+) -> List<Condition> {
+    [
+        AssertMyPuzzleHash { puzzle_hash: my_puzzle_hash },
+        AssertMyCoinId { coin_id: my_id },
+        AssertCoinAnnouncement { id: sha256(coinid(parent, my_puzzle_hash, amount) + my_id) },
+    ]
+}
+
+// Reported (announcer): every part of the announcing coin's id is from the solution.
+export fn solution_coin_proof(proof: CoinProof, my_id: Bytes32) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertCoinAnnouncement {
+            id: sha256(coinid(proof.parent, proof.puzzle_hash, proof.amount) + my_id),
+        },
+    ]
+}
+
+// Reported (message): the announcer is curried, but nothing in the message is tied to this coin,
+// so one payment satisfies every coin that asserts it.
+export fn replayed_payment(
+    #[curried] settlement_puzzle_hash: Bytes32,
+    nonce: Bytes32,
+    receiver: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    [AssertPuzzleAnnouncement {
+        id: sha256(settlement_puzzle_hash + tree_hash([nonce, [receiver, amount]])),
+    }]
+}
+
+// Not reported: the nonce is this coin's id.
+export fn pinned_payment(
+    #[curried] settlement_puzzle_hash: Bytes32,
+    my_id: Bytes32,
+    receiver: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertPuzzleAnnouncement {
+            id: sha256(settlement_puzzle_hash + tree_hash([my_id, [receiver, amount]])),
+        },
+    ]
+}
+
+// Not reported: the message holds a curried value (a singleton's launcher id is a nonce of its
+// own).
+export fn curried_nonce(
+    #[curried] settlement_puzzle_hash: Bytes32,
+    #[curried] launcher_id: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    [AssertPuzzleAnnouncement {
+        id: sha256(settlement_puzzle_hash + tree_hash([launcher_id, amount])),
+    }]
+}
+
+// Not reported: nothing in the id is from the solution. The same announcement satisfies every
+// coin of this puzzle, which is what a check that another puzzle is spent alongside looks like.
+export fn fixed_announcement(#[curried] treasury_puzzle_hash: Bytes32) -> List<Condition> {
+    [
+        AssertPuzzleAnnouncement { id: sha256(treasury_puzzle_hash) },
+        AssertPuzzleAnnouncement { id: sha256(treasury_puzzle_hash + "$") },
+        AssertCoinAnnouncement { id: sha256("announcement") },
+    ]
+}
+
+// Reported (id): both parts are from the solution.
+export fn solution_parts(sol: Sol) -> List<Condition> {
+    [AssertPuzzleAnnouncement { id: sha256(sol.announcer + sol.nonce) }]
+}
+
+// Reported (announcer): an announcement without a message, by a coin the solution names.
+export fn no_message(announcer: Bytes32) -> List<Condition> {
+    [AssertCoinAnnouncement { id: sha256(announcer) }]
+}
+
+// Reported (message): the pin is only on one path, so the message isn't bound on the other.
+export fn pinned_on_one_path(
+    #[curried] puzzle_hash: Bytes32,
+    my_id: Bytes32,
+    flag: Bool,
+) -> List<Condition> {
+    let pin: List<Condition> = if flag {
+        [AssertMyCoinId { coin_id: my_id }]
+    } else {
+        nil
+    };
+    [AssertPuzzleAnnouncement { id: sha256(puzzle_hash + my_id) }, ...pin]
+}
+
+// Reported (announcer): the hash is found through a binding.
+export fn through_binding(announcer: Bytes32, my_id: Bytes32) -> List<Condition> {
+    let preimage = announcer + my_id;
+    let id = sha256(preimage);
+    [AssertMyCoinId { coin_id: my_id }, AssertCoinAnnouncement { id }]
+}
+
+fn announcement_id(announcer: Bytes32, message: Bytes) -> Bytes32 {
+    sha256(announcer + message)
+}
+
+// Reported (announcer): and through a helper that computes the id.
+export fn through_helper(announcer: Bytes32, my_id: Bytes32) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertCoinAnnouncement { id: announcement_id(announcer, my_id) },
+    ]
+}
+
+// Not reported: the same helper with a curried announcer.
+export fn through_helper_curried(#[curried] announcer: Bytes32, my_id: Bytes32) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertCoinAnnouncement { id: announcement_id(announcer, my_id) },
+    ]
+}
+
+fn heard(announcer: Bytes32, message: Bytes) -> Condition {
+    AssertPuzzleAnnouncement { id: sha256(announcer + message) }
+}
+
+// Reported (message), in the helper that builds the condition: `curried_then_solution` passes it
+// a message from the solution.
+export fn curried_then_solution(
+    #[curried] puzzle_hash: Bytes32,
+    message: Bytes32,
+) -> List<Condition> {
+    [heard(puzzle_hash, message)]
+}
+
+// Reported (announcer): `sha256_inline` is the same hash.
+export fn inline_hash(announcer: Bytes32, my_id: Bytes32) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertCoinAnnouncement { id: sha256_inline(announcer + my_id) },
+    ]
+}
+
+// Not reported: the announcer is what a curried function returns.
+export fn curried_maker(
+    #[curried] cat_maker: fn(inner_puzzle_hash: Bytes32) -> Bytes32,
+    inner_puzzle_hash: Bytes32,
+    my_id: Bytes32,
+) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertPuzzleAnnouncement { id: sha256(cat_maker(inner_puzzle_hash) + my_id) },
+    ]
+}
+
+// Reported (announcer): a function from the solution returns whatever it's written to.
+export fn solution_maker(
+    cat_maker: fn(inner_puzzle_hash: Bytes32) -> Bytes32,
+    inner_puzzle_hash: Bytes32,
+    my_id: Bytes32,
+) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertPuzzleAnnouncement { id: sha256(cat_maker(inner_puzzle_hash) + my_id) },
+    ]
+}
+
+// Reported (message): an id that an `if` chooses is now split per path — the
+// curried announcer binds the announcer on both paths, but the message
+// (first vs second) is solution data on each path.
+export fn chosen_by_if(
+    #[curried] puzzle_hash: Bytes32,
+    first: Bytes32,
+    second: Bytes32,
+    flag: Bool,
+) -> List<Condition> {
+    [AssertPuzzleAnnouncement {
+        id: if flag {
+            sha256(puzzle_hash + first)
+        } else {
+            sha256(puzzle_hash + second)
+        },
+    }]
+}
+
+// Reported (announcer), once: each coin of the list announces to this one, and every part of
+// their ids is from the solution.
+export fn each_coin(coins: List<CoinProof>, my_id: Bytes32) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        ...for coin in coins {
+            AssertCoinAnnouncement {
+                id: sha256(coinid(coin.parent, coin.puzzle_hash, coin.amount) + my_id),
+            }
+        },
+    ]
+}
+
+// Not reported: the same loop over coins of a curried puzzle hash.
+export fn each_curried_coin(
+    #[curried] puzzle_hash: Bytes32,
+    coins: List<CoinProof>,
+    my_id: Bytes32,
+) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        ...for coin in coins {
+            AssertCoinAnnouncement {
+                id: sha256(coinid(coin.parent, puzzle_hash, coin.amount) + my_id),
+            }
+        },
+    ]
+}
+
+// Reported (message), and `malleable_condition` reports the announcement that's created: the
+// puzzle announces what the solution says and asserts it back, which is satisfied by itself.
+export fn asserted_back(message: Bytes, my_id: Bytes32) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        CreateCoinAnnouncement { message },
+        AssertCoinAnnouncement { id: sha256(my_id + message) },
+    ]
+}
+
+// Reported: the coin that has to be spent alongside is whichever one the solution names.
+export fn concurrent_spend(coin_id: Bytes32) -> List<Condition> {
+    [AssertConcurrentSpend { coin_id }]
+}
+
+// Reported: the same for a puzzle hash.
+export fn concurrent_puzzle(puzzle_hash: Bytes32) -> List<Condition> {
+    [AssertConcurrentPuzzle { puzzle_hash }]
+}
+
+// Not reported: the coin has a curried puzzle hash, and the puzzle hash is curried.
+export fn concurrent_curried(
+    #[curried] puzzle_hash: Bytes32,
+    parent: Bytes32,
+    amount: Int,
+) -> List<Condition> {
+    [
+        AssertConcurrentSpend { coin_id: coinid(parent, puzzle_hash, amount) },
+        AssertConcurrentPuzzle { puzzle_hash },
+    ]
+}
+
+// Reported (id): a variant with opcode 61 is an announcement assertion whatever it's named.
+// Not reported: a variant named `AssertCoinAnnouncement` with opcode 1 is a remark.
+export fn by_opcode(id: Bytes32) -> List<Mine> {
+    [Mine::Heard { id }, Mine::AssertCoinAnnouncement { id }]
+}
+
+// Not reported: the branch without the pin raises, so every path that outputs the assertion pins
+// its message.
+export fn raising_branch(
+    #[curried] puzzle_hash: Bytes32,
+    my_id: Bytes32,
+    flag: Bool,
+) -> List<Condition> {
+    let pin: List<Condition> = if flag {
+        [AssertMyCoinId { coin_id: my_id }]
+    } else {
+        raise "not pinned";
+    };
+    [AssertPuzzleAnnouncement { id: sha256(puzzle_hash + my_id) }, ...pin]
+}
+
+// Not reported: inside of a remark it's data, not an assertion.
+export fn in_a_remark(id: Bytes32) -> List<Condition> {
+    [Remark { rest: [AssertCoinAnnouncement { id }] }]
+}
+
+// Not reported: messages are matched one to one by the chain, and which coin sends one depends
+// on the mode, which this lint doesn't examine.
+export fn received_message(sender: Bytes32, message: Bytes) -> List<Condition> {
+    [ReceiveMessage { mode: 63, message, sender: [sender] }]
+}
+
+// Not reported: allowed on the statement.
+export fn allowed_statement(id: Bytes32) -> List<Condition> {
+    #[allow(unbound_announcement)]
+    let assertion = AssertCoinAnnouncement { id };
+    [assertion]
+}
+
+// Reported (id), with the solution values it's built from counted past the third.
+export fn many_values(
+    a: Bytes32,
+    b: Bytes32,
+    c: Bytes32,
+    d: Bytes32,
+    e: Bytes32,
+) -> List<Condition> {
+    [AssertCoinAnnouncement { id: sha256(a + b + c + d + e) }]
+}
+
+// Not reported: tests aren't entrypoints.
+test fn test_case(id: Bytes32) -> List<Condition> {
+    [AssertCoinAnnouncement { id }]
+}
+
+// Reported (announcer): a curried value on one `if` path must not silence the
+// solution value on the other .
+export fn curried_one_path(
+    #[curried] default_announcer: Bytes32,
+    announcer: Bytes32 | nil,
+    my_id: Bytes32,
+) -> List<Condition> {
+    let source = if announcer is nil {
+        default_announcer
+    } else {
+        announcer
+    };
+    [AssertMyCoinId { coin_id: my_id }, AssertPuzzleAnnouncement { id: sha256(source + my_id) }]
+}
+
+// Reported (announcer): the preimage built inside a helper is still split
+// .
+fn preimage(announcer: Bytes32, message: Bytes32) -> Bytes {
+    announcer + message
+}
+
+export fn helper_preimage(announcer: Bytes32, my_id: Bytes32) -> List<Condition> {
+    [
+        AssertMyCoinId { coin_id: my_id },
+        AssertCoinAnnouncement { id: sha256(preimage(announcer, my_id)) },
+    ]
+}
+
+// Reported (spend): a curried sibling in a struct must not vouch for an
+// unrelated solution field .
+struct Two {
+    cur: Bytes32,
+    sol: Bytes32,
+}
+
+fn mk(c: Bytes32, s: Bytes32) -> Two {
+    Two { cur: c, sol: s }
+}
+
+export fn sibling_vouch(#[curried] cur: Bytes32, ann: Bytes32) -> List<Condition> {
+    let t = mk(cur, ann);
+    [AssertConcurrentPuzzle { puzzle_hash: t.sol }]
+}
+
+// Reported (spend): a solution-supplied function is not trusted because its
+// argument is curried — it can ignore the argument .
+export fn opaque_callee(#[curried] cur: Bytes32, f: fn(x: Bytes32) -> Bytes32) -> List<Condition> {
+    [AssertConcurrentPuzzle { puzzle_hash: f(cur) }]
+}
+
+// Not reported: a lone unconditional `return x;` is the block's value, so a
+// signature or pin made through such a helper still counts .
+struct Pair2 {
+    a: Bytes32,
+    b: Bytes32,
+}
+
+fn ret(x: Pair2) -> Pair2 {
+    return x;
+}
+
+export fn ret_sig(#[curried] key: PublicKey, #[curried] n: Int, t: Pair2) -> List<Condition> {
+    let u = ret(t);
+    [
+        AggSigMe { public_key: key, message: tree_hash(u) },
+        CreateCoin { puzzle_hash: t.a, amount: n },
+    ]
+}
+
+// Reported (spend): a loop result joined with a list literal — the `repeats`
+// flag must hold on every path that has solution data .
+export fn rep_then(my_id: Bytes32, sol: Bytes32, xs: List<Bytes32>, f: Bool) -> List<Condition> {
+    let l = if f {
+        for x in xs { sha256(my_id + x) }
+    } else {
+        [my_id, my_id, sol]
+    };
+    [AssertMyCoinId { coin_id: my_id }, ...for q in l { AssertConcurrentSpend { coin_id: q } }]
+}

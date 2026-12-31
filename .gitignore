@@ -3,3 +3,6 @@ pkg/
 /target
 /main.rue
 /debug
+/speed-pr.log
+/speed-main.log
+/target-main/

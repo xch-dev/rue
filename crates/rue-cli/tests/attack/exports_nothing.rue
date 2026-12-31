@@ -1,0 +1,4 @@
+// Meant as a property, and not exported.
+fn forgotten(_conditions: List<Condition>) -> Bool {
+    false
+}

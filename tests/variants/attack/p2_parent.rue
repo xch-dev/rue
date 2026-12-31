@@ -1,0 +1,40 @@
+// An example and a property for attacking `p2_parent`, with its first parameter (the morpher)
+// curried.
+struct Curried {
+    morpher: fn(...inner_puzzle_hash: Bytes32) -> Bytes32,
+}
+
+struct Solution {
+    parent_parent_id: Bytes32,
+    parent_inner_puzzle: fn(...solution: Any) -> List<Condition>,
+    parent_amount: Int,
+    _parent_solution: Any,
+}
+
+// A morpher that hashes the inner puzzle hash again, and a parent whose inner puzzle is a quoted
+// list of conditions.
+export fn asserts_a_morphed_parent() -> Any {
+    let morpher = [11 as Any, (1, 1), 1];
+    let inner = (1, [CreateCoin { puzzle_hash: sha256("destination"), amount: 1 }]);
+    [morpher, sha256("parent_parent"), inner, 5, nil]
+}
+
+// The parent that's asserted is the one whose puzzle is the morphed inner puzzle.
+export fn parent_is_morphed(
+    conditions: List<Condition>,
+    solution: Solution,
+    curried: Curried,
+) -> Bool {
+    if conditions is nil {
+        return false;
+    }
+    let first = conditions.first;
+    if !(first is AssertMyParentId) {
+        return false;
+    }
+    first.parent_id == coinid(
+        solution.parent_parent_id,
+        curried.morpher(...tree_hash(solution.parent_inner_puzzle)),
+        solution.parent_amount,
+    )
+}

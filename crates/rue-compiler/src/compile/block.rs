@@ -10,7 +10,7 @@ use rue_types::{Type, TypeId, Union};
 
 use crate::{
     Compiler, CompletionContext, SyntaxItemKind, compile_branching_expr, compile_expr,
-    compile_type, create_binding,
+    compile_type, condition_hole_expected, create_binding,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,7 +270,8 @@ pub fn compile_block(
             }
             AstStmt::IfStmt(stmt) => {
                 let condition = if let Some(condition) = stmt.condition() {
-                    let value = compile_expr(ctx, &condition, None);
+                    let value =
+                        compile_expr(ctx, &condition, condition_hole_expected(&condition, ctx));
                     ctx.check_condition(condition.syntax(), value.ty);
                     value
                 } else {
@@ -384,7 +385,7 @@ pub fn compile_block(
             }
             AstStmt::AssertStmt(stmt) => {
                 let value = if let Some(expr) = stmt.expr() {
-                    let value = compile_expr(ctx, &expr, None);
+                    let value = compile_expr(ctx, &expr, condition_hole_expected(&expr, ctx));
                     ctx.check_condition(expr.syntax(), value.ty);
                     value
                 } else {

@@ -1,0 +1,14 @@
+// Pays out what the owner asks for, which is meant to be at most `limit`, but the check compares
+// the wrong way around.
+fn main(
+    #[curried] owner: PublicKey,
+    #[curried] limit: Int,
+    payout: Int,
+    destination: Bytes32,
+) -> List<Condition> {
+    assert payout > limit, "The payout is over the limit";
+    [
+        AggSigMe { public_key: owner, message: tree_hash([payout, destination]) },
+        CreateCoin { puzzle_hash: destination, amount: payout },
+    ]
+}

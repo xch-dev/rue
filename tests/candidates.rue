@@ -1,0 +1,85 @@
+// Tests that diagnostics name what's missing and list the candidates it could have meant: the
+// fields of a type for an unknown field, close matches in scope for an undeclared symbol or
+// type, and what a module exports for an unresolved import.
+
+import Point::x;
+import hidden::_secret;
+import pointz::zero;
+import shapes::{Point, origim};
+import shaps::origin;
+
+mod shapes {
+    export struct Point {
+        x: Int,
+        y: Int,
+    }
+
+    export fn origin() -> Point {
+        Point { x: 0, y: 0 }
+    }
+
+    export fn distance() -> Int {
+        0
+    }
+}
+
+mod hidden {
+    fn _secret() -> Int {
+        0
+    }
+
+    export fn secrets() -> Int {
+        _secret()
+    }
+}
+
+mod pointy {
+    export fn zero() -> Int {
+        0
+    }
+}
+
+enum Shape {
+    Circle { radius: Int },
+    Empty,
+}
+
+enum Pointy {
+    A,
+}
+
+fn points() -> Int {
+    0
+}
+
+fn main() -> Int {
+    // An unknown field in an initializer, on a field access, and in a struct binding
+    let point = shapes::Point { x: 1, y: 2, z: 3 };
+    let a = point.xs;
+    let { x, _ys }: Point = point;
+    // An unknown field whose closest match is written later in the same initializer or binding:
+    // it gets no suggestion, since applying one would repeat a field
+    let later = shapes::Point { xs: 1, x: 2, y: 3 };
+    let { xq: _p, x: _q, y: _r }: Point = later;
+    // An undeclared symbol and type, with close matches in scope
+    let b = shapes::distnce();
+    let _c: Poin = point;
+    // A module name in type position, and what the module an unresolved import names exports
+    let _s: shaps::Point = point;
+    let d = shapes::distance() + hidden::secrets();
+    let o = shapes::origin();
+    // An unknown field on bytes, on a pair, and on an enum variant; the discriminant isn't a field
+    // that can be named
+    let s = "hello";
+    let n = s.lenght;
+    let pair = (1, 2);
+    let f = pair.frist;
+    let circle = Shape::Circle { radus: 5 };
+    let r = circle.radus;
+    let _disc = circle.discriminan;
+    // A union without a pair in it has no `first` to suggest
+    let u: Bytes32 | nil = nil;
+    let _g = u.frist;
+    let _e = Pointy::A;
+    a + x + b + d + o.x + n + f + r + pointy::zero() + points() + _p + _q + _r + _disc + _g
+}

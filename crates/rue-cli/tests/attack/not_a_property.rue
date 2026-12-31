@@ -1,0 +1,7 @@
+export fn counts(conditions: List<Condition>) -> Int {
+    if conditions is nil {
+        0
+    } else {
+        1
+    }
+}

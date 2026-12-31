@@ -1,0 +1,2 @@
+// An example that's no spend of `signed_amount.rue`: it has one argument, and two are curried.
+export const TOO_SHORT: List<Int> = [5];

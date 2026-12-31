@@ -1,0 +1,25 @@
+// A property for attacking the singleton layer: whatever it lets through, its inner puzzle
+// created exactly one coin with an odd amount, which the layer wrapped or melted.
+struct Solution {
+    inner_puzzle: fn(...inner_solution: Any) -> List<Condition>,
+    _proof: Any,
+    _my_amount: Int,
+    inner_solution: Any,
+}
+
+fn odd_outputs(conditions: List<Condition>) -> Int {
+    if conditions is nil {
+        return 0;
+    }
+    let condition = conditions.first;
+    let rest = odd_outputs(conditions.rest);
+    if condition is CreateCoin && condition.amount % 2 == 1 {
+        rest + 1
+    } else {
+        rest
+    }
+}
+
+export fn recreated_or_melted(_conditions: List<Condition>, solution: Solution) -> Bool {
+    odd_outputs(solution.inner_puzzle(...solution.inner_solution)) == 1
+}

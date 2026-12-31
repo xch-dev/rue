@@ -17,3 +17,10 @@ tests:
   runtime_cost: 163741
   byte_cost: 16956000
   total_cost: 17119741
+diagnostics:
+- |-
+  `finishing_timelock` comes from the solution and flows into the `seconds` field of an `AssertSecondsRelative` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds at rekey_completion.rue:39:9
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  The puzzle hash that this `AssertPuzzleAnnouncement` expects the announcement from is built from the solution alone (`singleton_struct`, `singleton_struct.mod_hash` and `lineage_proof.parent_inner_puzzle_hash`): nothing in it is `#[curried]`, pinned to this coin or covered by a trusted signature, so whoever provides the solution can point it at a coin of their own that makes the announcement, and the assertion checks nothing at rekey_completion.rue:47:9
+    note: Mark the parameters `#[curried]` if they are fixed when the coin is created (the marker only documents this; actually currying the values is what fixes them), build the coin id or puzzle hash from a `#[curried]` value or from one that an `AssertMy*` condition pins, or allow `unbound_announcement` if any coin may satisfy this assertion
