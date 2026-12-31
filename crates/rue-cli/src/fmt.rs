@@ -62,7 +62,12 @@ fn format_files(
             }
         };
         let options = find_project(&path, false)
-            .map_err(|error| wrong_call(format!("{error}")))?
+            .map_err(|error| {
+                wrong_call(format!(
+                    "Failed to resolve project for {}: {error}",
+                    path.display()
+                ))
+            })?
             .map_or_else(FormatOptions::default, |project| project.format_options);
         let formatted = match format_source(&source, &options) {
             Ok(formatted) => formatted,

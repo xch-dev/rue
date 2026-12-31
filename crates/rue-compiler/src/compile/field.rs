@@ -221,14 +221,22 @@ pub fn compile_field(ctx: &mut Compiler, expr: Value, name: &Field<'_>) -> Field
     }
 }
 
-/// Reports a field that a value of the given type doesn't have.
-pub fn report_unknown_field(ctx: &mut Compiler, name: &SyntaxToken, ty: TypeId) {
+/// Reports a field that a value of the given type doesn't have. The fields that are already written
+/// in the same pattern aren't suggested, since applying the suggestion would repeat one.
+pub fn report_unknown_field(
+    ctx: &mut Compiler,
+    name: &SyntaxToken,
+    ty: TypeId,
+    written_fields: &[String],
+) {
     let count = ctx.diagnostic_count();
     let type_name = ctx.type_name(ty);
 
     let candidates = rue_diagnostic::closest_matches(
         name.text(),
-        field_name_candidates(ctx, ty),
+        field_name_candidates(ctx, ty)
+            .into_iter()
+            .filter(|field| !written_fields.contains(field)),
         rue_diagnostic::MAX_CANDIDATES,
     );
 
