@@ -28,6 +28,8 @@ mod comparison_limit_tests;
 #[cfg(test)]
 mod const_eval_tests;
 #[cfg(test)]
+mod curried_tests;
+#[cfg(test)]
 mod documentation_tests;
 #[cfg(test)]
 mod eager_operand_tests;
@@ -39,6 +41,8 @@ mod enum_tests;
 mod hex_int_tests;
 #[cfg(test)]
 mod hir_type_tests;
+#[cfg(test)]
+mod hole_tests;
 #[cfg(test)]
 mod import_pass_limit_tests;
 #[cfg(test)]

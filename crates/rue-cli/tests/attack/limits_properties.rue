@@ -1,0 +1,4 @@
+// A property for `delay` in `limits.rue`, whose whole solution is one number.
+export fn not_negative(_conditions: List<Condition>, solution: Int) -> Bool {
+    solution >= 0
+}

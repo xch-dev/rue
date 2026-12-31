@@ -1,0 +1,119 @@
+// Puzzles that test the limits of the search itself, and not what it finds.
+
+inline fn wrap(value: Any) -> Any {
+    ((((((((value, nil), nil), nil), nil), nil), nil), nil), nil)
+}
+
+fn nest(times: Int, value: Any) -> Any {
+    if times > 0 {
+        nest(times - 1, wrap(wrap(wrap(wrap(wrap(value))))))
+    } else {
+        value
+    }
+}
+
+// A remark that's nested forty pairs deep for every step that the solution asks for.
+export fn deep_output(times: Int) -> List<Condition> {
+    assert times > 0;
+    let output: Any = [[1, nest(times, nil)]];
+    unchecked_cast::<List<Condition>>(output)
+}
+
+fn double(times: Int, bytes: Bytes) -> Bytes {
+    if times > 0 {
+        double(times - 1, bytes + bytes)
+    } else {
+        bytes
+    }
+}
+
+fn copies(count: Int, atom: Bytes, list: Any) -> Any {
+    if count > 0 {
+        copies(count - 1, atom, (atom, list))
+    } else {
+        list
+    }
+}
+
+// A remark that has an atom of 128,000 bytes in as many places as the solution asks for, which
+// costs the program one pair for each.
+export fn large_output(count: Int) -> List<Condition> {
+    assert count > 0;
+    let output: Any = [(1, copies(count, double(17, "a"), nil))];
+    unchecked_cast::<List<Condition>>(output)
+}
+
+fn count_down(left: Int) -> Int {
+    if left > 0 {
+        count_down(left - 1)
+    } else {
+        0
+    }
+}
+
+// Costs a lot and then fails, for every solution.
+export fn burns_cost(_anything: Int) -> List<Condition> {
+    assert count_down(2000) == 1;
+    nil
+}
+
+// The whole solution is one number, which may be negative.
+export fn delay(...blocks: Int) -> List<Condition> {
+    [AssertHeightRelative { height: blocks }]
+}
+
+// Takes a list and does nothing with it, so every change of a long example is accepted.
+export fn ignores_a_list(_items: List<Int>) -> List<Condition> {
+    nil
+}
+
+fn grow(times: Int, tree: Any) -> Any {
+    if times > 0 {
+        grow(times - 1, (tree, tree))
+    } else {
+        tree
+    }
+}
+
+// A remark with a tree of 65,536 leaves that are one atom to the program: a few thousand cost
+// to build, and 131,071 atoms and pairs to read.
+export fn cheap_and_large(_anything: Int) -> List<Condition> {
+    let output: Any = [(1, grow(16, nil))];
+    unchecked_cast::<List<Condition>>(output)
+}
+
+// Ten pairings that aren't the identity together, whatever the message is: the operator does
+// all of its work and then fails.
+export fn fails_to_verify(#[curried] public_key: PublicKey, message: Bytes) -> List<Condition> {
+    let point = g2_map(message);
+    bls_pairing_identity(
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+        public_key,
+        point,
+    );
+    nil
+}
+
+// The same tree next to an amount that the solution names. Every amount is another coin, and
+// a spend of each would be kept to compare later ones with.
+export fn large_for_every_amount(amount: Int) -> List<Condition> {
+    let output: Any = [[73, amount], (1, grow(16, nil))];
+    unchecked_cast::<List<Condition>>(output)
+}

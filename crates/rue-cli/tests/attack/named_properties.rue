@@ -1,0 +1,29 @@
+// Properties for `signed_amount.rue`, in the ways that a property can be written.
+struct Solution {
+    amount: Int,
+}
+
+type Holds = Bool;
+
+// A return type that's `Bool` by another name.
+export fn amount_is_an_amount(_conditions: List<Condition>, solution: Solution) -> Holds {
+    solution.amount >= 0
+}
+
+fn pays_the_amount(conditions: List<Condition>, solution: Solution) -> Bool {
+    if conditions is nil {
+        return false;
+    }
+    let rest = conditions.rest;
+    if rest is nil {
+        return false;
+    }
+    let payment = rest.first;
+    payment is CreateCoin && payment.amount == solution.amount
+}
+
+// A property by the name of a constant.
+export const PAYS_THE_AMOUNT: fn(
+    conditions: List<Condition>,
+    solution: Solution,
+) -> Bool = pays_the_amount;

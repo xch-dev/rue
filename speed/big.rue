@@ -1,0 +1,1536 @@
+// Generated stress file for the CI speed job (roadmap 0.7): a large valid program,
+// timed by `rue-tests --time` alongside the examples. Not a snapshot test; do not --bless.
+
+fn f0(x: Int) -> Int {
+    let y = x * 2 + 0;
+    if y > 1000 { y - 1 } else { y + 0 }
+}
+
+fn f1(x: Int) -> Int {
+    let y = x * 3 + 1;
+    if y > 1000 { y - 2 } else { y + 1 }
+}
+
+fn f2(x: Int) -> Int {
+    let y = x * 4 + 2;
+    if y > 1000 { y - 3 } else { y + 2 }
+}
+
+fn f3(x: Int) -> Int {
+    let y = x * 5 + 3;
+    if y > 1000 { y - 4 } else { y + 3 }
+}
+
+fn f4(x: Int) -> Int {
+    let y = x * 6 + 4;
+    if y > 1000 { y - 5 } else { y + 4 }
+}
+
+fn f5(x: Int) -> Int {
+    let y = x * 7 + 5;
+    if y > 1000 { y - 6 } else { y + 5 }
+}
+
+fn f6(x: Int) -> Int {
+    let y = x * 8 + 6;
+    if y > 1000 { y - 7 } else { y + 6 }
+}
+
+fn f7(x: Int) -> Int {
+    let y = x * 9 + 0;
+    if y > 1000 { y - 8 } else { y + 7 }
+}
+
+fn f8(x: Int) -> Int {
+    let y = x * 10 + 1;
+    if y > 1000 { y - 9 } else { y + 8 }
+}
+
+fn f9(x: Int) -> Int {
+    let y = x * 11 + 2;
+    if y > 1000 { y - 10 } else { y + 9 }
+}
+
+fn f10(x: Int) -> Int {
+    let y = x * 12 + 3;
+    if y > 1000 { y - 11 } else { y + 10 }
+}
+
+fn f11(x: Int) -> Int {
+    let y = x * 13 + 4;
+    if y > 1000 { y - 12 } else { y + 11 }
+}
+
+fn f12(x: Int) -> Int {
+    let y = x * 14 + 5;
+    if y > 1000 { y - 13 } else { y + 12 }
+}
+
+fn f13(x: Int) -> Int {
+    let y = x * 15 + 6;
+    if y > 1000 { y - 14 } else { y + 0 }
+}
+
+fn f14(x: Int) -> Int {
+    let y = x * 16 + 0;
+    if y > 1000 { y - 15 } else { y + 1 }
+}
+
+fn f15(x: Int) -> Int {
+    let y = x * 17 + 1;
+    if y > 1000 { y - 16 } else { y + 2 }
+}
+
+fn f16(x: Int) -> Int {
+    let y = x * 18 + 2;
+    if y > 1000 { y - 17 } else { y + 3 }
+}
+
+fn f17(x: Int) -> Int {
+    let y = x * 19 + 3;
+    if y > 1000 { y - 18 } else { y + 4 }
+}
+
+fn f18(x: Int) -> Int {
+    let y = x * 20 + 4;
+    if y > 1000 { y - 19 } else { y + 5 }
+}
+
+fn f19(x: Int) -> Int {
+    let y = x * 21 + 5;
+    if y > 1000 { y - 20 } else { y + 6 }
+}
+
+fn f20(x: Int) -> Int {
+    let y = x * 22 + 6;
+    if y > 1000 { y - 21 } else { y + 7 }
+}
+
+fn f21(x: Int) -> Int {
+    let y = x * 23 + 0;
+    if y > 1000 { y - 22 } else { y + 8 }
+}
+
+fn f22(x: Int) -> Int {
+    let y = x * 24 + 1;
+    if y > 1000 { y - 23 } else { y + 9 }
+}
+
+fn f23(x: Int) -> Int {
+    let y = x * 25 + 2;
+    if y > 1000 { y - 24 } else { y + 10 }
+}
+
+fn f24(x: Int) -> Int {
+    let y = x * 26 + 3;
+    if y > 1000 { y - 25 } else { y + 11 }
+}
+
+fn f25(x: Int) -> Int {
+    let y = x * 27 + 4;
+    if y > 1000 { y - 26 } else { y + 12 }
+}
+
+fn f26(x: Int) -> Int {
+    let y = x * 28 + 5;
+    if y > 1000 { y - 27 } else { y + 0 }
+}
+
+fn f27(x: Int) -> Int {
+    let y = x * 29 + 6;
+    if y > 1000 { y - 28 } else { y + 1 }
+}
+
+fn f28(x: Int) -> Int {
+    let y = x * 30 + 0;
+    if y > 1000 { y - 29 } else { y + 2 }
+}
+
+fn f29(x: Int) -> Int {
+    let y = x * 31 + 1;
+    if y > 1000 { y - 30 } else { y + 3 }
+}
+
+fn f30(x: Int) -> Int {
+    let y = x * 32 + 2;
+    if y > 1000 { y - 31 } else { y + 4 }
+}
+
+fn f31(x: Int) -> Int {
+    let y = x * 33 + 3;
+    if y > 1000 { y - 32 } else { y + 5 }
+}
+
+fn f32(x: Int) -> Int {
+    let y = x * 34 + 4;
+    if y > 1000 { y - 33 } else { y + 6 }
+}
+
+fn f33(x: Int) -> Int {
+    let y = x * 35 + 5;
+    if y > 1000 { y - 34 } else { y + 7 }
+}
+
+fn f34(x: Int) -> Int {
+    let y = x * 36 + 6;
+    if y > 1000 { y - 35 } else { y + 8 }
+}
+
+fn f35(x: Int) -> Int {
+    let y = x * 37 + 0;
+    if y > 1000 { y - 36 } else { y + 9 }
+}
+
+fn f36(x: Int) -> Int {
+    let y = x * 38 + 1;
+    if y > 1000 { y - 37 } else { y + 10 }
+}
+
+fn f37(x: Int) -> Int {
+    let y = x * 39 + 2;
+    if y > 1000 { y - 38 } else { y + 11 }
+}
+
+fn f38(x: Int) -> Int {
+    let y = x * 40 + 3;
+    if y > 1000 { y - 39 } else { y + 12 }
+}
+
+fn f39(x: Int) -> Int {
+    let y = x * 41 + 4;
+    if y > 1000 { y - 40 } else { y + 0 }
+}
+
+fn f40(x: Int) -> Int {
+    let y = x * 42 + 5;
+    if y > 1000 { y - 41 } else { y + 1 }
+}
+
+fn f41(x: Int) -> Int {
+    let y = x * 43 + 6;
+    if y > 1000 { y - 42 } else { y + 2 }
+}
+
+fn f42(x: Int) -> Int {
+    let y = x * 44 + 0;
+    if y > 1000 { y - 43 } else { y + 3 }
+}
+
+fn f43(x: Int) -> Int {
+    let y = x * 45 + 1;
+    if y > 1000 { y - 44 } else { y + 4 }
+}
+
+fn f44(x: Int) -> Int {
+    let y = x * 46 + 2;
+    if y > 1000 { y - 45 } else { y + 5 }
+}
+
+fn f45(x: Int) -> Int {
+    let y = x * 47 + 3;
+    if y > 1000 { y - 46 } else { y + 6 }
+}
+
+fn f46(x: Int) -> Int {
+    let y = x * 48 + 4;
+    if y > 1000 { y - 47 } else { y + 7 }
+}
+
+fn f47(x: Int) -> Int {
+    let y = x * 49 + 5;
+    if y > 1000 { y - 48 } else { y + 8 }
+}
+
+fn f48(x: Int) -> Int {
+    let y = x * 50 + 6;
+    if y > 1000 { y - 49 } else { y + 9 }
+}
+
+fn f49(x: Int) -> Int {
+    let y = x * 51 + 0;
+    if y > 1000 { y - 50 } else { y + 10 }
+}
+
+fn f50(x: Int) -> Int {
+    let y = x * 52 + 1;
+    if y > 1000 { y - 51 } else { y + 11 }
+}
+
+fn f51(x: Int) -> Int {
+    let y = x * 53 + 2;
+    if y > 1000 { y - 52 } else { y + 12 }
+}
+
+fn f52(x: Int) -> Int {
+    let y = x * 54 + 3;
+    if y > 1000 { y - 53 } else { y + 0 }
+}
+
+fn f53(x: Int) -> Int {
+    let y = x * 55 + 4;
+    if y > 1000 { y - 54 } else { y + 1 }
+}
+
+fn f54(x: Int) -> Int {
+    let y = x * 56 + 5;
+    if y > 1000 { y - 55 } else { y + 2 }
+}
+
+fn f55(x: Int) -> Int {
+    let y = x * 57 + 6;
+    if y > 1000 { y - 56 } else { y + 3 }
+}
+
+fn f56(x: Int) -> Int {
+    let y = x * 58 + 0;
+    if y > 1000 { y - 57 } else { y + 4 }
+}
+
+fn f57(x: Int) -> Int {
+    let y = x * 59 + 1;
+    if y > 1000 { y - 58 } else { y + 5 }
+}
+
+fn f58(x: Int) -> Int {
+    let y = x * 60 + 2;
+    if y > 1000 { y - 59 } else { y + 6 }
+}
+
+fn f59(x: Int) -> Int {
+    let y = x * 61 + 3;
+    if y > 1000 { y - 60 } else { y + 7 }
+}
+
+fn f60(x: Int) -> Int {
+    let y = x * 62 + 4;
+    if y > 1000 { y - 61 } else { y + 8 }
+}
+
+fn f61(x: Int) -> Int {
+    let y = x * 63 + 5;
+    if y > 1000 { y - 62 } else { y + 9 }
+}
+
+fn f62(x: Int) -> Int {
+    let y = x * 64 + 6;
+    if y > 1000 { y - 63 } else { y + 10 }
+}
+
+fn f63(x: Int) -> Int {
+    let y = x * 65 + 0;
+    if y > 1000 { y - 64 } else { y + 11 }
+}
+
+fn f64(x: Int) -> Int {
+    let y = x * 66 + 1;
+    if y > 1000 { y - 65 } else { y + 12 }
+}
+
+fn f65(x: Int) -> Int {
+    let y = x * 67 + 2;
+    if y > 1000 { y - 66 } else { y + 0 }
+}
+
+fn f66(x: Int) -> Int {
+    let y = x * 68 + 3;
+    if y > 1000 { y - 67 } else { y + 1 }
+}
+
+fn f67(x: Int) -> Int {
+    let y = x * 69 + 4;
+    if y > 1000 { y - 68 } else { y + 2 }
+}
+
+fn f68(x: Int) -> Int {
+    let y = x * 70 + 5;
+    if y > 1000 { y - 69 } else { y + 3 }
+}
+
+fn f69(x: Int) -> Int {
+    let y = x * 71 + 6;
+    if y > 1000 { y - 70 } else { y + 4 }
+}
+
+fn f70(x: Int) -> Int {
+    let y = x * 72 + 0;
+    if y > 1000 { y - 71 } else { y + 5 }
+}
+
+fn f71(x: Int) -> Int {
+    let y = x * 73 + 1;
+    if y > 1000 { y - 72 } else { y + 6 }
+}
+
+fn f72(x: Int) -> Int {
+    let y = x * 74 + 2;
+    if y > 1000 { y - 73 } else { y + 7 }
+}
+
+fn f73(x: Int) -> Int {
+    let y = x * 75 + 3;
+    if y > 1000 { y - 74 } else { y + 8 }
+}
+
+fn f74(x: Int) -> Int {
+    let y = x * 76 + 4;
+    if y > 1000 { y - 75 } else { y + 9 }
+}
+
+fn f75(x: Int) -> Int {
+    let y = x * 77 + 5;
+    if y > 1000 { y - 76 } else { y + 10 }
+}
+
+fn f76(x: Int) -> Int {
+    let y = x * 78 + 6;
+    if y > 1000 { y - 77 } else { y + 11 }
+}
+
+fn f77(x: Int) -> Int {
+    let y = x * 79 + 0;
+    if y > 1000 { y - 78 } else { y + 12 }
+}
+
+fn f78(x: Int) -> Int {
+    let y = x * 80 + 1;
+    if y > 1000 { y - 79 } else { y + 0 }
+}
+
+fn f79(x: Int) -> Int {
+    let y = x * 81 + 2;
+    if y > 1000 { y - 80 } else { y + 1 }
+}
+
+fn f80(x: Int) -> Int {
+    let y = x * 82 + 3;
+    if y > 1000 { y - 81 } else { y + 2 }
+}
+
+fn f81(x: Int) -> Int {
+    let y = x * 83 + 4;
+    if y > 1000 { y - 82 } else { y + 3 }
+}
+
+fn f82(x: Int) -> Int {
+    let y = x * 84 + 5;
+    if y > 1000 { y - 83 } else { y + 4 }
+}
+
+fn f83(x: Int) -> Int {
+    let y = x * 85 + 6;
+    if y > 1000 { y - 84 } else { y + 5 }
+}
+
+fn f84(x: Int) -> Int {
+    let y = x * 86 + 0;
+    if y > 1000 { y - 85 } else { y + 6 }
+}
+
+fn f85(x: Int) -> Int {
+    let y = x * 87 + 1;
+    if y > 1000 { y - 86 } else { y + 7 }
+}
+
+fn f86(x: Int) -> Int {
+    let y = x * 88 + 2;
+    if y > 1000 { y - 87 } else { y + 8 }
+}
+
+fn f87(x: Int) -> Int {
+    let y = x * 89 + 3;
+    if y > 1000 { y - 88 } else { y + 9 }
+}
+
+fn f88(x: Int) -> Int {
+    let y = x * 90 + 4;
+    if y > 1000 { y - 89 } else { y + 10 }
+}
+
+fn f89(x: Int) -> Int {
+    let y = x * 91 + 5;
+    if y > 1000 { y - 90 } else { y + 11 }
+}
+
+fn f90(x: Int) -> Int {
+    let y = x * 92 + 6;
+    if y > 1000 { y - 91 } else { y + 12 }
+}
+
+fn f91(x: Int) -> Int {
+    let y = x * 93 + 0;
+    if y > 1000 { y - 92 } else { y + 0 }
+}
+
+fn f92(x: Int) -> Int {
+    let y = x * 94 + 1;
+    if y > 1000 { y - 93 } else { y + 1 }
+}
+
+fn f93(x: Int) -> Int {
+    let y = x * 95 + 2;
+    if y > 1000 { y - 94 } else { y + 2 }
+}
+
+fn f94(x: Int) -> Int {
+    let y = x * 96 + 3;
+    if y > 1000 { y - 95 } else { y + 3 }
+}
+
+fn f95(x: Int) -> Int {
+    let y = x * 97 + 4;
+    if y > 1000 { y - 96 } else { y + 4 }
+}
+
+fn f96(x: Int) -> Int {
+    let y = x * 98 + 5;
+    if y > 1000 { y - 97 } else { y + 5 }
+}
+
+fn f97(x: Int) -> Int {
+    let y = x * 99 + 6;
+    if y > 1000 { y - 98 } else { y + 6 }
+}
+
+fn f98(x: Int) -> Int {
+    let y = x * 100 + 0;
+    if y > 1000 { y - 99 } else { y + 7 }
+}
+
+fn f99(x: Int) -> Int {
+    let y = x * 101 + 1;
+    if y > 1000 { y - 100 } else { y + 8 }
+}
+
+fn f100(x: Int) -> Int {
+    let y = x * 102 + 2;
+    if y > 1000 { y - 101 } else { y + 9 }
+}
+
+fn f101(x: Int) -> Int {
+    let y = x * 103 + 3;
+    if y > 1000 { y - 102 } else { y + 10 }
+}
+
+fn f102(x: Int) -> Int {
+    let y = x * 104 + 4;
+    if y > 1000 { y - 103 } else { y + 11 }
+}
+
+fn f103(x: Int) -> Int {
+    let y = x * 105 + 5;
+    if y > 1000 { y - 104 } else { y + 12 }
+}
+
+fn f104(x: Int) -> Int {
+    let y = x * 106 + 6;
+    if y > 1000 { y - 105 } else { y + 0 }
+}
+
+fn f105(x: Int) -> Int {
+    let y = x * 107 + 0;
+    if y > 1000 { y - 106 } else { y + 1 }
+}
+
+fn f106(x: Int) -> Int {
+    let y = x * 108 + 1;
+    if y > 1000 { y - 107 } else { y + 2 }
+}
+
+fn f107(x: Int) -> Int {
+    let y = x * 109 + 2;
+    if y > 1000 { y - 108 } else { y + 3 }
+}
+
+fn f108(x: Int) -> Int {
+    let y = x * 110 + 3;
+    if y > 1000 { y - 109 } else { y + 4 }
+}
+
+fn f109(x: Int) -> Int {
+    let y = x * 111 + 4;
+    if y > 1000 { y - 110 } else { y + 5 }
+}
+
+fn f110(x: Int) -> Int {
+    let y = x * 112 + 5;
+    if y > 1000 { y - 111 } else { y + 6 }
+}
+
+fn f111(x: Int) -> Int {
+    let y = x * 113 + 6;
+    if y > 1000 { y - 112 } else { y + 7 }
+}
+
+fn f112(x: Int) -> Int {
+    let y = x * 114 + 0;
+    if y > 1000 { y - 113 } else { y + 8 }
+}
+
+fn f113(x: Int) -> Int {
+    let y = x * 115 + 1;
+    if y > 1000 { y - 114 } else { y + 9 }
+}
+
+fn f114(x: Int) -> Int {
+    let y = x * 116 + 2;
+    if y > 1000 { y - 115 } else { y + 10 }
+}
+
+fn f115(x: Int) -> Int {
+    let y = x * 117 + 3;
+    if y > 1000 { y - 116 } else { y + 11 }
+}
+
+fn f116(x: Int) -> Int {
+    let y = x * 118 + 4;
+    if y > 1000 { y - 117 } else { y + 12 }
+}
+
+fn f117(x: Int) -> Int {
+    let y = x * 119 + 5;
+    if y > 1000 { y - 118 } else { y + 0 }
+}
+
+fn f118(x: Int) -> Int {
+    let y = x * 120 + 6;
+    if y > 1000 { y - 119 } else { y + 1 }
+}
+
+fn f119(x: Int) -> Int {
+    let y = x * 121 + 0;
+    if y > 1000 { y - 120 } else { y + 2 }
+}
+
+fn f120(x: Int) -> Int {
+    let y = x * 122 + 1;
+    if y > 1000 { y - 121 } else { y + 3 }
+}
+
+fn f121(x: Int) -> Int {
+    let y = x * 123 + 2;
+    if y > 1000 { y - 122 } else { y + 4 }
+}
+
+fn f122(x: Int) -> Int {
+    let y = x * 124 + 3;
+    if y > 1000 { y - 123 } else { y + 5 }
+}
+
+fn f123(x: Int) -> Int {
+    let y = x * 125 + 4;
+    if y > 1000 { y - 124 } else { y + 6 }
+}
+
+fn f124(x: Int) -> Int {
+    let y = x * 126 + 5;
+    if y > 1000 { y - 125 } else { y + 7 }
+}
+
+fn f125(x: Int) -> Int {
+    let y = x * 127 + 6;
+    if y > 1000 { y - 126 } else { y + 8 }
+}
+
+fn f126(x: Int) -> Int {
+    let y = x * 128 + 0;
+    if y > 1000 { y - 127 } else { y + 9 }
+}
+
+fn f127(x: Int) -> Int {
+    let y = x * 129 + 1;
+    if y > 1000 { y - 128 } else { y + 10 }
+}
+
+fn f128(x: Int) -> Int {
+    let y = x * 130 + 2;
+    if y > 1000 { y - 129 } else { y + 11 }
+}
+
+fn f129(x: Int) -> Int {
+    let y = x * 131 + 3;
+    if y > 1000 { y - 130 } else { y + 12 }
+}
+
+fn f130(x: Int) -> Int {
+    let y = x * 132 + 4;
+    if y > 1000 { y - 131 } else { y + 0 }
+}
+
+fn f131(x: Int) -> Int {
+    let y = x * 133 + 5;
+    if y > 1000 { y - 132 } else { y + 1 }
+}
+
+fn f132(x: Int) -> Int {
+    let y = x * 134 + 6;
+    if y > 1000 { y - 133 } else { y + 2 }
+}
+
+fn f133(x: Int) -> Int {
+    let y = x * 135 + 0;
+    if y > 1000 { y - 134 } else { y + 3 }
+}
+
+fn f134(x: Int) -> Int {
+    let y = x * 136 + 1;
+    if y > 1000 { y - 135 } else { y + 4 }
+}
+
+fn f135(x: Int) -> Int {
+    let y = x * 137 + 2;
+    if y > 1000 { y - 136 } else { y + 5 }
+}
+
+fn f136(x: Int) -> Int {
+    let y = x * 138 + 3;
+    if y > 1000 { y - 137 } else { y + 6 }
+}
+
+fn f137(x: Int) -> Int {
+    let y = x * 139 + 4;
+    if y > 1000 { y - 138 } else { y + 7 }
+}
+
+fn f138(x: Int) -> Int {
+    let y = x * 140 + 5;
+    if y > 1000 { y - 139 } else { y + 8 }
+}
+
+fn f139(x: Int) -> Int {
+    let y = x * 141 + 6;
+    if y > 1000 { y - 140 } else { y + 9 }
+}
+
+fn f140(x: Int) -> Int {
+    let y = x * 142 + 0;
+    if y > 1000 { y - 141 } else { y + 10 }
+}
+
+fn f141(x: Int) -> Int {
+    let y = x * 143 + 1;
+    if y > 1000 { y - 142 } else { y + 11 }
+}
+
+fn f142(x: Int) -> Int {
+    let y = x * 144 + 2;
+    if y > 1000 { y - 143 } else { y + 12 }
+}
+
+fn f143(x: Int) -> Int {
+    let y = x * 145 + 3;
+    if y > 1000 { y - 144 } else { y + 0 }
+}
+
+fn f144(x: Int) -> Int {
+    let y = x * 146 + 4;
+    if y > 1000 { y - 145 } else { y + 1 }
+}
+
+fn f145(x: Int) -> Int {
+    let y = x * 147 + 5;
+    if y > 1000 { y - 146 } else { y + 2 }
+}
+
+fn f146(x: Int) -> Int {
+    let y = x * 148 + 6;
+    if y > 1000 { y - 147 } else { y + 3 }
+}
+
+fn f147(x: Int) -> Int {
+    let y = x * 149 + 0;
+    if y > 1000 { y - 148 } else { y + 4 }
+}
+
+fn f148(x: Int) -> Int {
+    let y = x * 150 + 1;
+    if y > 1000 { y - 149 } else { y + 5 }
+}
+
+fn f149(x: Int) -> Int {
+    let y = x * 151 + 2;
+    if y > 1000 { y - 150 } else { y + 6 }
+}
+
+fn f150(x: Int) -> Int {
+    let y = x * 152 + 3;
+    if y > 1000 { y - 151 } else { y + 7 }
+}
+
+fn f151(x: Int) -> Int {
+    let y = x * 153 + 4;
+    if y > 1000 { y - 152 } else { y + 8 }
+}
+
+fn f152(x: Int) -> Int {
+    let y = x * 154 + 5;
+    if y > 1000 { y - 153 } else { y + 9 }
+}
+
+fn f153(x: Int) -> Int {
+    let y = x * 155 + 6;
+    if y > 1000 { y - 154 } else { y + 10 }
+}
+
+fn f154(x: Int) -> Int {
+    let y = x * 156 + 0;
+    if y > 1000 { y - 155 } else { y + 11 }
+}
+
+fn f155(x: Int) -> Int {
+    let y = x * 157 + 1;
+    if y > 1000 { y - 156 } else { y + 12 }
+}
+
+fn f156(x: Int) -> Int {
+    let y = x * 158 + 2;
+    if y > 1000 { y - 157 } else { y + 0 }
+}
+
+fn f157(x: Int) -> Int {
+    let y = x * 159 + 3;
+    if y > 1000 { y - 158 } else { y + 1 }
+}
+
+fn f158(x: Int) -> Int {
+    let y = x * 160 + 4;
+    if y > 1000 { y - 159 } else { y + 2 }
+}
+
+fn f159(x: Int) -> Int {
+    let y = x * 161 + 5;
+    if y > 1000 { y - 160 } else { y + 3 }
+}
+
+fn f160(x: Int) -> Int {
+    let y = x * 162 + 6;
+    if y > 1000 { y - 161 } else { y + 4 }
+}
+
+fn f161(x: Int) -> Int {
+    let y = x * 163 + 0;
+    if y > 1000 { y - 162 } else { y + 5 }
+}
+
+fn f162(x: Int) -> Int {
+    let y = x * 164 + 1;
+    if y > 1000 { y - 163 } else { y + 6 }
+}
+
+fn f163(x: Int) -> Int {
+    let y = x * 165 + 2;
+    if y > 1000 { y - 164 } else { y + 7 }
+}
+
+fn f164(x: Int) -> Int {
+    let y = x * 166 + 3;
+    if y > 1000 { y - 165 } else { y + 8 }
+}
+
+fn f165(x: Int) -> Int {
+    let y = x * 167 + 4;
+    if y > 1000 { y - 166 } else { y + 9 }
+}
+
+fn f166(x: Int) -> Int {
+    let y = x * 168 + 5;
+    if y > 1000 { y - 167 } else { y + 10 }
+}
+
+fn f167(x: Int) -> Int {
+    let y = x * 169 + 6;
+    if y > 1000 { y - 168 } else { y + 11 }
+}
+
+fn f168(x: Int) -> Int {
+    let y = x * 170 + 0;
+    if y > 1000 { y - 169 } else { y + 12 }
+}
+
+fn f169(x: Int) -> Int {
+    let y = x * 171 + 1;
+    if y > 1000 { y - 170 } else { y + 0 }
+}
+
+fn f170(x: Int) -> Int {
+    let y = x * 172 + 2;
+    if y > 1000 { y - 171 } else { y + 1 }
+}
+
+fn f171(x: Int) -> Int {
+    let y = x * 173 + 3;
+    if y > 1000 { y - 172 } else { y + 2 }
+}
+
+fn f172(x: Int) -> Int {
+    let y = x * 174 + 4;
+    if y > 1000 { y - 173 } else { y + 3 }
+}
+
+fn f173(x: Int) -> Int {
+    let y = x * 175 + 5;
+    if y > 1000 { y - 174 } else { y + 4 }
+}
+
+fn f174(x: Int) -> Int {
+    let y = x * 176 + 6;
+    if y > 1000 { y - 175 } else { y + 5 }
+}
+
+fn f175(x: Int) -> Int {
+    let y = x * 177 + 0;
+    if y > 1000 { y - 176 } else { y + 6 }
+}
+
+fn f176(x: Int) -> Int {
+    let y = x * 178 + 1;
+    if y > 1000 { y - 177 } else { y + 7 }
+}
+
+fn f177(x: Int) -> Int {
+    let y = x * 179 + 2;
+    if y > 1000 { y - 178 } else { y + 8 }
+}
+
+fn f178(x: Int) -> Int {
+    let y = x * 180 + 3;
+    if y > 1000 { y - 179 } else { y + 9 }
+}
+
+fn f179(x: Int) -> Int {
+    let y = x * 181 + 4;
+    if y > 1000 { y - 180 } else { y + 10 }
+}
+
+fn f180(x: Int) -> Int {
+    let y = x * 182 + 5;
+    if y > 1000 { y - 181 } else { y + 11 }
+}
+
+fn f181(x: Int) -> Int {
+    let y = x * 183 + 6;
+    if y > 1000 { y - 182 } else { y + 12 }
+}
+
+fn f182(x: Int) -> Int {
+    let y = x * 184 + 0;
+    if y > 1000 { y - 183 } else { y + 0 }
+}
+
+fn f183(x: Int) -> Int {
+    let y = x * 185 + 1;
+    if y > 1000 { y - 184 } else { y + 1 }
+}
+
+fn f184(x: Int) -> Int {
+    let y = x * 186 + 2;
+    if y > 1000 { y - 185 } else { y + 2 }
+}
+
+fn f185(x: Int) -> Int {
+    let y = x * 187 + 3;
+    if y > 1000 { y - 186 } else { y + 3 }
+}
+
+fn f186(x: Int) -> Int {
+    let y = x * 188 + 4;
+    if y > 1000 { y - 187 } else { y + 4 }
+}
+
+fn f187(x: Int) -> Int {
+    let y = x * 189 + 5;
+    if y > 1000 { y - 188 } else { y + 5 }
+}
+
+fn f188(x: Int) -> Int {
+    let y = x * 190 + 6;
+    if y > 1000 { y - 189 } else { y + 6 }
+}
+
+fn f189(x: Int) -> Int {
+    let y = x * 191 + 0;
+    if y > 1000 { y - 190 } else { y + 7 }
+}
+
+fn f190(x: Int) -> Int {
+    let y = x * 192 + 1;
+    if y > 1000 { y - 191 } else { y + 8 }
+}
+
+fn f191(x: Int) -> Int {
+    let y = x * 193 + 2;
+    if y > 1000 { y - 192 } else { y + 9 }
+}
+
+fn f192(x: Int) -> Int {
+    let y = x * 194 + 3;
+    if y > 1000 { y - 193 } else { y + 10 }
+}
+
+fn f193(x: Int) -> Int {
+    let y = x * 195 + 4;
+    if y > 1000 { y - 194 } else { y + 11 }
+}
+
+fn f194(x: Int) -> Int {
+    let y = x * 196 + 5;
+    if y > 1000 { y - 195 } else { y + 12 }
+}
+
+fn f195(x: Int) -> Int {
+    let y = x * 197 + 6;
+    if y > 1000 { y - 196 } else { y + 0 }
+}
+
+fn f196(x: Int) -> Int {
+    let y = x * 198 + 0;
+    if y > 1000 { y - 197 } else { y + 1 }
+}
+
+fn f197(x: Int) -> Int {
+    let y = x * 199 + 1;
+    if y > 1000 { y - 198 } else { y + 2 }
+}
+
+fn f198(x: Int) -> Int {
+    let y = x * 200 + 2;
+    if y > 1000 { y - 199 } else { y + 3 }
+}
+
+fn f199(x: Int) -> Int {
+    let y = x * 201 + 3;
+    if y > 1000 { y - 200 } else { y + 4 }
+}
+
+fn f200(x: Int) -> Int {
+    let y = x * 202 + 4;
+    if y > 1000 { y - 201 } else { y + 5 }
+}
+
+fn f201(x: Int) -> Int {
+    let y = x * 203 + 5;
+    if y > 1000 { y - 202 } else { y + 6 }
+}
+
+fn f202(x: Int) -> Int {
+    let y = x * 204 + 6;
+    if y > 1000 { y - 203 } else { y + 7 }
+}
+
+fn f203(x: Int) -> Int {
+    let y = x * 205 + 0;
+    if y > 1000 { y - 204 } else { y + 8 }
+}
+
+fn f204(x: Int) -> Int {
+    let y = x * 206 + 1;
+    if y > 1000 { y - 205 } else { y + 9 }
+}
+
+fn f205(x: Int) -> Int {
+    let y = x * 207 + 2;
+    if y > 1000 { y - 206 } else { y + 10 }
+}
+
+fn f206(x: Int) -> Int {
+    let y = x * 208 + 3;
+    if y > 1000 { y - 207 } else { y + 11 }
+}
+
+fn f207(x: Int) -> Int {
+    let y = x * 209 + 4;
+    if y > 1000 { y - 208 } else { y + 12 }
+}
+
+fn f208(x: Int) -> Int {
+    let y = x * 210 + 5;
+    if y > 1000 { y - 209 } else { y + 0 }
+}
+
+fn f209(x: Int) -> Int {
+    let y = x * 211 + 6;
+    if y > 1000 { y - 210 } else { y + 1 }
+}
+
+fn f210(x: Int) -> Int {
+    let y = x * 212 + 0;
+    if y > 1000 { y - 211 } else { y + 2 }
+}
+
+fn f211(x: Int) -> Int {
+    let y = x * 213 + 1;
+    if y > 1000 { y - 212 } else { y + 3 }
+}
+
+fn f212(x: Int) -> Int {
+    let y = x * 214 + 2;
+    if y > 1000 { y - 213 } else { y + 4 }
+}
+
+fn f213(x: Int) -> Int {
+    let y = x * 215 + 3;
+    if y > 1000 { y - 214 } else { y + 5 }
+}
+
+fn f214(x: Int) -> Int {
+    let y = x * 216 + 4;
+    if y > 1000 { y - 215 } else { y + 6 }
+}
+
+fn f215(x: Int) -> Int {
+    let y = x * 217 + 5;
+    if y > 1000 { y - 216 } else { y + 7 }
+}
+
+fn f216(x: Int) -> Int {
+    let y = x * 218 + 6;
+    if y > 1000 { y - 217 } else { y + 8 }
+}
+
+fn f217(x: Int) -> Int {
+    let y = x * 219 + 0;
+    if y > 1000 { y - 218 } else { y + 9 }
+}
+
+fn f218(x: Int) -> Int {
+    let y = x * 220 + 1;
+    if y > 1000 { y - 219 } else { y + 10 }
+}
+
+fn f219(x: Int) -> Int {
+    let y = x * 221 + 2;
+    if y > 1000 { y - 220 } else { y + 11 }
+}
+
+fn f220(x: Int) -> Int {
+    let y = x * 222 + 3;
+    if y > 1000 { y - 221 } else { y + 12 }
+}
+
+fn f221(x: Int) -> Int {
+    let y = x * 223 + 4;
+    if y > 1000 { y - 222 } else { y + 0 }
+}
+
+fn f222(x: Int) -> Int {
+    let y = x * 224 + 5;
+    if y > 1000 { y - 223 } else { y + 1 }
+}
+
+fn f223(x: Int) -> Int {
+    let y = x * 225 + 6;
+    if y > 1000 { y - 224 } else { y + 2 }
+}
+
+fn f224(x: Int) -> Int {
+    let y = x * 226 + 0;
+    if y > 1000 { y - 225 } else { y + 3 }
+}
+
+fn f225(x: Int) -> Int {
+    let y = x * 227 + 1;
+    if y > 1000 { y - 226 } else { y + 4 }
+}
+
+fn f226(x: Int) -> Int {
+    let y = x * 228 + 2;
+    if y > 1000 { y - 227 } else { y + 5 }
+}
+
+fn f227(x: Int) -> Int {
+    let y = x * 229 + 3;
+    if y > 1000 { y - 228 } else { y + 6 }
+}
+
+fn f228(x: Int) -> Int {
+    let y = x * 230 + 4;
+    if y > 1000 { y - 229 } else { y + 7 }
+}
+
+fn f229(x: Int) -> Int {
+    let y = x * 231 + 5;
+    if y > 1000 { y - 230 } else { y + 8 }
+}
+
+fn f230(x: Int) -> Int {
+    let y = x * 232 + 6;
+    if y > 1000 { y - 231 } else { y + 9 }
+}
+
+fn f231(x: Int) -> Int {
+    let y = x * 233 + 0;
+    if y > 1000 { y - 232 } else { y + 10 }
+}
+
+fn f232(x: Int) -> Int {
+    let y = x * 234 + 1;
+    if y > 1000 { y - 233 } else { y + 11 }
+}
+
+fn f233(x: Int) -> Int {
+    let y = x * 235 + 2;
+    if y > 1000 { y - 234 } else { y + 12 }
+}
+
+fn f234(x: Int) -> Int {
+    let y = x * 236 + 3;
+    if y > 1000 { y - 235 } else { y + 0 }
+}
+
+fn f235(x: Int) -> Int {
+    let y = x * 237 + 4;
+    if y > 1000 { y - 236 } else { y + 1 }
+}
+
+fn f236(x: Int) -> Int {
+    let y = x * 238 + 5;
+    if y > 1000 { y - 237 } else { y + 2 }
+}
+
+fn f237(x: Int) -> Int {
+    let y = x * 239 + 6;
+    if y > 1000 { y - 238 } else { y + 3 }
+}
+
+fn f238(x: Int) -> Int {
+    let y = x * 240 + 0;
+    if y > 1000 { y - 239 } else { y + 4 }
+}
+
+fn f239(x: Int) -> Int {
+    let y = x * 241 + 1;
+    if y > 1000 { y - 240 } else { y + 5 }
+}
+
+fn f240(x: Int) -> Int {
+    let y = x * 242 + 2;
+    if y > 1000 { y - 241 } else { y + 6 }
+}
+
+fn f241(x: Int) -> Int {
+    let y = x * 243 + 3;
+    if y > 1000 { y - 242 } else { y + 7 }
+}
+
+fn f242(x: Int) -> Int {
+    let y = x * 244 + 4;
+    if y > 1000 { y - 243 } else { y + 8 }
+}
+
+fn f243(x: Int) -> Int {
+    let y = x * 245 + 5;
+    if y > 1000 { y - 244 } else { y + 9 }
+}
+
+fn f244(x: Int) -> Int {
+    let y = x * 246 + 6;
+    if y > 1000 { y - 245 } else { y + 10 }
+}
+
+fn f245(x: Int) -> Int {
+    let y = x * 247 + 0;
+    if y > 1000 { y - 246 } else { y + 11 }
+}
+
+fn f246(x: Int) -> Int {
+    let y = x * 248 + 1;
+    if y > 1000 { y - 247 } else { y + 12 }
+}
+
+fn f247(x: Int) -> Int {
+    let y = x * 249 + 2;
+    if y > 1000 { y - 248 } else { y + 0 }
+}
+
+fn f248(x: Int) -> Int {
+    let y = x * 250 + 3;
+    if y > 1000 { y - 249 } else { y + 1 }
+}
+
+fn f249(x: Int) -> Int {
+    let y = x * 251 + 4;
+    if y > 1000 { y - 250 } else { y + 2 }
+}
+
+fn f250(x: Int) -> Int {
+    let y = x * 252 + 5;
+    if y > 1000 { y - 251 } else { y + 3 }
+}
+
+fn f251(x: Int) -> Int {
+    let y = x * 253 + 6;
+    if y > 1000 { y - 252 } else { y + 4 }
+}
+
+fn f252(x: Int) -> Int {
+    let y = x * 254 + 0;
+    if y > 1000 { y - 253 } else { y + 5 }
+}
+
+fn f253(x: Int) -> Int {
+    let y = x * 255 + 1;
+    if y > 1000 { y - 254 } else { y + 6 }
+}
+
+fn f254(x: Int) -> Int {
+    let y = x * 256 + 2;
+    if y > 1000 { y - 255 } else { y + 7 }
+}
+
+fn f255(x: Int) -> Int {
+    let y = x * 257 + 3;
+    if y > 1000 { y - 256 } else { y + 8 }
+}
+
+fn f256(x: Int) -> Int {
+    let y = x * 258 + 4;
+    if y > 1000 { y - 257 } else { y + 9 }
+}
+
+fn f257(x: Int) -> Int {
+    let y = x * 259 + 5;
+    if y > 1000 { y - 258 } else { y + 10 }
+}
+
+fn f258(x: Int) -> Int {
+    let y = x * 260 + 6;
+    if y > 1000 { y - 259 } else { y + 11 }
+}
+
+fn f259(x: Int) -> Int {
+    let y = x * 261 + 0;
+    if y > 1000 { y - 260 } else { y + 12 }
+}
+
+fn f260(x: Int) -> Int {
+    let y = x * 262 + 1;
+    if y > 1000 { y - 261 } else { y + 0 }
+}
+
+fn f261(x: Int) -> Int {
+    let y = x * 263 + 2;
+    if y > 1000 { y - 262 } else { y + 1 }
+}
+
+fn f262(x: Int) -> Int {
+    let y = x * 264 + 3;
+    if y > 1000 { y - 263 } else { y + 2 }
+}
+
+fn f263(x: Int) -> Int {
+    let y = x * 265 + 4;
+    if y > 1000 { y - 264 } else { y + 3 }
+}
+
+fn f264(x: Int) -> Int {
+    let y = x * 266 + 5;
+    if y > 1000 { y - 265 } else { y + 4 }
+}
+
+fn f265(x: Int) -> Int {
+    let y = x * 267 + 6;
+    if y > 1000 { y - 266 } else { y + 5 }
+}
+
+fn f266(x: Int) -> Int {
+    let y = x * 268 + 0;
+    if y > 1000 { y - 267 } else { y + 6 }
+}
+
+fn f267(x: Int) -> Int {
+    let y = x * 269 + 1;
+    if y > 1000 { y - 268 } else { y + 7 }
+}
+
+fn f268(x: Int) -> Int {
+    let y = x * 270 + 2;
+    if y > 1000 { y - 269 } else { y + 8 }
+}
+
+fn f269(x: Int) -> Int {
+    let y = x * 271 + 3;
+    if y > 1000 { y - 270 } else { y + 9 }
+}
+
+fn f270(x: Int) -> Int {
+    let y = x * 272 + 4;
+    if y > 1000 { y - 271 } else { y + 10 }
+}
+
+fn f271(x: Int) -> Int {
+    let y = x * 273 + 5;
+    if y > 1000 { y - 272 } else { y + 11 }
+}
+
+fn f272(x: Int) -> Int {
+    let y = x * 274 + 6;
+    if y > 1000 { y - 273 } else { y + 12 }
+}
+
+fn f273(x: Int) -> Int {
+    let y = x * 275 + 0;
+    if y > 1000 { y - 274 } else { y + 0 }
+}
+
+fn f274(x: Int) -> Int {
+    let y = x * 276 + 1;
+    if y > 1000 { y - 275 } else { y + 1 }
+}
+
+fn f275(x: Int) -> Int {
+    let y = x * 277 + 2;
+    if y > 1000 { y - 276 } else { y + 2 }
+}
+
+fn f276(x: Int) -> Int {
+    let y = x * 278 + 3;
+    if y > 1000 { y - 277 } else { y + 3 }
+}
+
+fn f277(x: Int) -> Int {
+    let y = x * 279 + 4;
+    if y > 1000 { y - 278 } else { y + 4 }
+}
+
+fn f278(x: Int) -> Int {
+    let y = x * 280 + 5;
+    if y > 1000 { y - 279 } else { y + 5 }
+}
+
+fn f279(x: Int) -> Int {
+    let y = x * 281 + 6;
+    if y > 1000 { y - 280 } else { y + 6 }
+}
+
+fn f280(x: Int) -> Int {
+    let y = x * 282 + 0;
+    if y > 1000 { y - 281 } else { y + 7 }
+}
+
+fn f281(x: Int) -> Int {
+    let y = x * 283 + 1;
+    if y > 1000 { y - 282 } else { y + 8 }
+}
+
+fn f282(x: Int) -> Int {
+    let y = x * 284 + 2;
+    if y > 1000 { y - 283 } else { y + 9 }
+}
+
+fn f283(x: Int) -> Int {
+    let y = x * 285 + 3;
+    if y > 1000 { y - 284 } else { y + 10 }
+}
+
+fn f284(x: Int) -> Int {
+    let y = x * 286 + 4;
+    if y > 1000 { y - 285 } else { y + 11 }
+}
+
+fn f285(x: Int) -> Int {
+    let y = x * 287 + 5;
+    if y > 1000 { y - 286 } else { y + 12 }
+}
+
+fn f286(x: Int) -> Int {
+    let y = x * 288 + 6;
+    if y > 1000 { y - 287 } else { y + 0 }
+}
+
+fn f287(x: Int) -> Int {
+    let y = x * 289 + 0;
+    if y > 1000 { y - 288 } else { y + 1 }
+}
+
+fn f288(x: Int) -> Int {
+    let y = x * 290 + 1;
+    if y > 1000 { y - 289 } else { y + 2 }
+}
+
+fn f289(x: Int) -> Int {
+    let y = x * 291 + 2;
+    if y > 1000 { y - 290 } else { y + 3 }
+}
+
+fn f290(x: Int) -> Int {
+    let y = x * 292 + 3;
+    if y > 1000 { y - 291 } else { y + 4 }
+}
+
+fn f291(x: Int) -> Int {
+    let y = x * 293 + 4;
+    if y > 1000 { y - 292 } else { y + 5 }
+}
+
+fn f292(x: Int) -> Int {
+    let y = x * 294 + 5;
+    if y > 1000 { y - 293 } else { y + 6 }
+}
+
+fn f293(x: Int) -> Int {
+    let y = x * 295 + 6;
+    if y > 1000 { y - 294 } else { y + 7 }
+}
+
+fn f294(x: Int) -> Int {
+    let y = x * 296 + 0;
+    if y > 1000 { y - 295 } else { y + 8 }
+}
+
+fn f295(x: Int) -> Int {
+    let y = x * 297 + 1;
+    if y > 1000 { y - 296 } else { y + 9 }
+}
+
+fn f296(x: Int) -> Int {
+    let y = x * 298 + 2;
+    if y > 1000 { y - 297 } else { y + 10 }
+}
+
+fn f297(x: Int) -> Int {
+    let y = x * 299 + 3;
+    if y > 1000 { y - 298 } else { y + 11 }
+}
+
+fn f298(x: Int) -> Int {
+    let y = x * 300 + 4;
+    if y > 1000 { y - 299 } else { y + 12 }
+}
+
+fn f299(x: Int) -> Int {
+    let y = x * 301 + 5;
+    if y > 1000 { y - 300 } else { y + 0 }
+}
+
+fn main() -> Int {
+    let s0 = f0(0) + f1(1) + f2(2) + f3(3) + f4(4) + f5(5) + f6(6) + f7(7) + f8(8) + f9(9);
+    let s1 = f10(0) + f11(1) + f12(2) + f13(3) + f14(4) + f15(5) + f16(6) + f17(7) + f18(8) + f19(9);
+    let s2 = f20(0) + f21(1) + f22(2) + f23(3) + f24(4) + f25(5) + f26(6) + f27(7) + f28(8) + f29(9);
+    let s3 = f30(0) + f31(1) + f32(2) + f33(3) + f34(4) + f35(5) + f36(6) + f37(7) + f38(8) + f39(9);
+    let s4 = f40(0) + f41(1) + f42(2) + f43(3) + f44(4) + f45(5) + f46(6) + f47(7) + f48(8) + f49(9);
+    let s5 = f50(0) + f51(1) + f52(2) + f53(3) + f54(4) + f55(5) + f56(6) + f57(7) + f58(8) + f59(9);
+    let s6 = f60(0) + f61(1) + f62(2) + f63(3) + f64(4) + f65(5) + f66(6) + f67(7) + f68(8) + f69(9);
+    let s7 = f70(0) + f71(1) + f72(2) + f73(3) + f74(4) + f75(5) + f76(6) + f77(7) + f78(8) + f79(9);
+    let s8 = f80(0) + f81(1) + f82(2) + f83(3) + f84(4) + f85(5) + f86(6) + f87(7) + f88(8) + f89(9);
+    let s9 = f90(0) + f91(1) + f92(2) + f93(3) + f94(4) + f95(5) + f96(6) + f97(7) + f98(8) + f99(9);
+    let s10 = f100(0) + f101(1) + f102(2) + f103(3) + f104(4) + f105(5) + f106(6) + f107(7) + f108(8) + f109(9);
+    let s11 = f110(0) + f111(1) + f112(2) + f113(3) + f114(4) + f115(5) + f116(6) + f117(7) + f118(8) + f119(9);
+    let s12 = f120(0) + f121(1) + f122(2) + f123(3) + f124(4) + f125(5) + f126(6) + f127(7) + f128(8) + f129(9);
+    let s13 = f130(0) + f131(1) + f132(2) + f133(3) + f134(4) + f135(5) + f136(6) + f137(7) + f138(8) + f139(9);
+    let s14 = f140(0) + f141(1) + f142(2) + f143(3) + f144(4) + f145(5) + f146(6) + f147(7) + f148(8) + f149(9);
+    let s15 = f150(0) + f151(1) + f152(2) + f153(3) + f154(4) + f155(5) + f156(6) + f157(7) + f158(8) + f159(9);
+    let s16 = f160(0) + f161(1) + f162(2) + f163(3) + f164(4) + f165(5) + f166(6) + f167(7) + f168(8) + f169(9);
+    let s17 = f170(0) + f171(1) + f172(2) + f173(3) + f174(4) + f175(5) + f176(6) + f177(7) + f178(8) + f179(9);
+    let s18 = f180(0) + f181(1) + f182(2) + f183(3) + f184(4) + f185(5) + f186(6) + f187(7) + f188(8) + f189(9);
+    let s19 = f190(0) + f191(1) + f192(2) + f193(3) + f194(4) + f195(5) + f196(6) + f197(7) + f198(8) + f199(9);
+    let s20 = f200(0) + f201(1) + f202(2) + f203(3) + f204(4) + f205(5) + f206(6) + f207(7) + f208(8) + f209(9);
+    let s21 = f210(0) + f211(1) + f212(2) + f213(3) + f214(4) + f215(5) + f216(6) + f217(7) + f218(8) + f219(9);
+    let s22 = f220(0) + f221(1) + f222(2) + f223(3) + f224(4) + f225(5) + f226(6) + f227(7) + f228(8) + f229(9);
+    let s23 = f230(0) + f231(1) + f232(2) + f233(3) + f234(4) + f235(5) + f236(6) + f237(7) + f238(8) + f239(9);
+    let s24 = f240(0) + f241(1) + f242(2) + f243(3) + f244(4) + f245(5) + f246(6) + f247(7) + f248(8) + f249(9);
+    let s25 = f250(0) + f251(1) + f252(2) + f253(3) + f254(4) + f255(5) + f256(6) + f257(7) + f258(8) + f259(9);
+    let s26 = f260(0) + f261(1) + f262(2) + f263(3) + f264(4) + f265(5) + f266(6) + f267(7) + f268(8) + f269(9);
+    let s27 = f270(0) + f271(1) + f272(2) + f273(3) + f274(4) + f275(5) + f276(6) + f277(7) + f278(8) + f279(9);
+    let s28 = f280(0) + f281(1) + f282(2) + f283(3) + f284(4) + f285(5) + f286(6) + f287(7) + f288(8) + f289(9);
+    let s29 = f290(0) + f291(1) + f292(2) + f293(3) + f294(4) + f295(5) + f296(6) + f297(7) + f298(8) + f299(9);
+    s0 + s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s13 + s14 + s15 + s16 + s17 + s18 + s19 + s20 + s21 + s22 + s23 + s24 + s25 + s26 + s27 + s28 + s29
+}

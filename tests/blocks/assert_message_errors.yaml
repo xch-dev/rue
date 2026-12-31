@@ -1,5 +1,8 @@
 diagnostics:
 - Undeclared symbol `missing` at assert_message_errors.rue:7:19
 - Cannot assign `"text"` to `Int` without a cast, since they are semantically different at assert_message_errors.rue:8:21
+- |-
+  `b` comes from the solution and is declared `Int | nil`, which nothing checks at run time; compared against nil where only the comparison's truthiness is observed, it's compiled to a truthiness test that a pair passes, so a malformed value is silently treated as non-nil instead of failing the spend at assert_message_errors.rue:11:13
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), guard its shape first with a check that fails on pairs, such as `assert (b as Any) is Int | nil`, or allow `unchecked_shape` if the declared type is an accepted assumption
 - Cannot assign `nil` to `Int` without a cast, since they are semantically different at assert_message_errors.rue:11:32
 - Cannot assign `Int` to `Bool` without a type guard, since the value isn't always a valid `Bool` at assert_message_errors.rue:14:12

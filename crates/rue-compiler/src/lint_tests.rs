@@ -2060,7 +2060,7 @@ struct Point {
     y: Int,
 }
 
-fn main(flag: Bool, value: Int | nil) -> Int {
+#[allow(unchecked_shape)] fn main(flag: Bool, value: Int | nil) -> Int {
     if value is nil {
         raise;
     }
@@ -2094,7 +2094,7 @@ struct Point {
     y: Int,
 }
 
-fn main(flag: Bool, value: Int | nil) -> Int {
+#[allow(unchecked_shape)] fn main(flag: Bool, value: Int | nil) -> Int {
     assert !(value is nil);
 
     assert flag;
@@ -2225,7 +2225,7 @@ struct Point {
     s: String,
 }
 
-fn main(a: Int, s: String) -> Int {
+#[allow(unchecked_shape)] fn main(a: Int, s: String) -> Int {
     if (Point { x: a, s }.x == 1) == true {
         return 1;
     }
@@ -2269,7 +2269,7 @@ struct Point {
     s: String,
 }
 
-fn main(a: Int, s: String) -> Int {
+#[allow(unchecked_shape)] fn main(a: Int, s: String) -> Int {
     if (Point { x: a, s }.x == 1) {
         return 1;
     }
@@ -2314,7 +2314,7 @@ fn comments_are_kept_by_suggestions() {
 inline // inline
 const ONCE: Int = 1;
 
-fn main(a: Int, flag: Bool) -> Int {
+#[allow(unchecked_shape)] fn main(a: Int, flag: Bool) -> Int {
     inline // inline
     let doubled = a + 2;
 
@@ -2356,7 +2356,7 @@ fn early(a: Int) -> Int {
 inline // inline
 const ONCE: Int = 1;
 
-fn main(a: Int, flag: Bool) -> Int {
+#[allow(unchecked_shape)] fn main(a: Int, flag: Bool) -> Int {
     inline // inline
     let doubled = a + 2;
 
@@ -3131,7 +3131,7 @@ fn keccak256(value: Bytes) -> Bytes32 {
 #[test]
 fn code_after_exiting_statement_can_be_removed() {
     let source = "\
-fn main(value: Int | nil) -> Int {
+#[allow(unchecked_shape)] fn main(value: Int | nil) -> Int {
     match value {
         nil => {
             return 0;
@@ -3267,7 +3267,7 @@ fn main(c: Bool, x: Int) -> Int {
 #[test]
 fn manual_assert_suggestions_keep_the_message() {
     let source = "\
-fn main(value: Int | nil, other: Int) -> Int {
+#[allow(unchecked_shape)] fn main(value: Int | nil, other: Int) -> Int {
     if value is nil {
         raise [\"missing\", none(value)];
     }
@@ -3327,7 +3327,7 @@ fn none(value: nil) -> nil {
     assert_eq!(
         fixed,
         "\
-fn main(value: Int | nil, other: Int) -> Int {
+#[allow(unchecked_shape)] fn main(value: Int | nil, other: Int) -> Int {
     assert !(value is nil), [\"missing\", none(value)];
 
     assert value != other;

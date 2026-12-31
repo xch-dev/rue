@@ -20,7 +20,11 @@ mod types;
 mod unresolved;
 mod value;
 
-pub use analysis::FailureAnalysis;
+pub use analysis::{
+    FailureAnalysis, MalleableCondition, ParityRule, PassthroughCondition, PassthroughSource,
+    RecreateKind, SingletonParity, SolutionFlows, UnboundAnnouncement, UnboundPart,
+    UncheckedRecreate, UnsignedFee, malleable_conditions, solution_flows,
+};
 pub use builtin_docs::*;
 pub use builtins::*;
 pub use database::*;

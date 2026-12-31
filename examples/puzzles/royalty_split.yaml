@@ -5,3 +5,10 @@ output: ((60 ()) (73 1000) (51 0x3816a97150946c7745457f45a4fed6c16890637847b2df9
 runtime_cost: 14950
 byte_cost: 3396000
 total_cost: 3410950
+diagnostics:
+- |-
+  `total_shares` comes from the solution and flows into the `amount` field of a `CreateCoin` condition, which no trusted signature covers and no assertion pins to the coin, so a relayer can change it and the spend still succeeds — for an amount, redirecting value to a coin they control at royalty_split.rue:53:23
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value
+- |-
+  `total_shares` comes from the solution and is passed to a recursive call to `calculate_amount_and_split`, whose deeper iterations this analysis does not examine, so it may reach an output condition that no trusted signature covers and no assertion pins to the coin at royalty_split.rue:61:12
+    note: Mark the parameter `#[curried]` if the value is fixed when the coin is created (the marker only documents this; actually currying the value is what fixes it), cover it with a signature by feeding it to the `message` of an `AggSig*` condition, pin it to the coin with an assertion such as `AssertMyAmount`, or allow `malleable_condition` if whoever provides the solution is trusted to choose this value

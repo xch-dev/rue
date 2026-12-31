@@ -13,8 +13,8 @@ use rue_types::{BuiltinTypes, Check, Type, TypeId, Union};
 
 use crate::{
     BoundValue, Branches, Compiler, CompletionContext, InlineBranch, SyntaxItemKind,
-    bind_unless_path, compile_branching_expr, compile_expr, compile_type, create_binding,
-    narrows_only_atoms,
+    bind_unless_path, compile_branching_expr, compile_expr, compile_type, condition_hole_expected,
+    create_binding, narrows_only_atoms,
 };
 
 /// Compiles a `match` expression into the `if` and `else if` chain of type guards that it's
@@ -267,6 +267,7 @@ pub fn compile_match_expr(
                 let ty = pattern.expect("only a pattern with a type has a check");
                 let value = guard_value(ctx, &scrutinee);
                 let guard = ctx.alloc_hir(Hir::Guard(Guard { value, ty, check }));
+                ctx.set_hir_srcloc(guard, pattern_srcloc.clone());
                 let hir = ctx.alloc_hir(Hir::Binary(BinaryOp::And, guard, arm_condition));
 
                 // Whether the condition can be evaluated without checking the arm's type
@@ -311,6 +312,7 @@ pub fn compile_match_expr(
 
         let value = guard_value(ctx, &scrutinee);
         let condition = ctx.alloc_hir(Hir::Guard(Guard { value, ty, check }));
+        ctx.set_hir_srcloc(condition, pattern_srcloc.clone());
         branches.push((condition, body.hir));
         branch_patterns.push(Some(ty));
         handled.push(ty);
@@ -525,7 +527,7 @@ fn compile_arm(
         });
 
         let value = if let Some(condition) = guard.condition() {
-            let value = compile_expr(ctx, &condition, None);
+            let value = compile_expr(ctx, &condition, condition_hole_expected(&condition, ctx));
             ctx.check_condition(condition.syntax(), value.ty);
             value
         } else {

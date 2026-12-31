@@ -19,6 +19,13 @@ pub fn create_struct_binding(
 
     let container = field_container(ctx, ty);
     let mut specified_fields = Vec::new();
+    // Every field written in the pattern, so that an unknown one isn't suggested a field that's
+    // already bound, earlier or later
+    let written_fields: Vec<String> = struct_binding
+        .fields()
+        .filter(|field| field.spread().is_none())
+        .filter_map(|field| field.name().map(|name| name.text().to_string()))
+        .collect();
 
     let len = struct_binding.fields().count();
 
@@ -55,7 +62,7 @@ pub fn create_struct_binding(
             FieldResult::Value(value) => value,
             FieldResult::Unknown => {
                 debug!("Unresolved field access due to unknown field");
-                report_unknown_field(ctx, &name, reference.ty);
+                report_unknown_field(ctx, &name, reference.ty, &written_fields);
                 ctx.unresolved()
             }
             FieldResult::Error => {

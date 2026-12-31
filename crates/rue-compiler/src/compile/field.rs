@@ -25,6 +25,40 @@ pub enum FieldResult {
     Error,
 }
 
+/// The names of the fields a value of the given type has, for suggesting what an unknown field
+/// might have meant: the struct's fields, `first` and `rest` for a pair (or a union that has
+/// them), `length` for bytes.
+pub fn field_name_candidates(ctx: &mut Compiler, ty: TypeId) -> Vec<String> {
+    let ty = rue_types::unwrap_semantic(ctx.types_mut(), ty, true);
+
+    if let Some(structs) = rue_types::extract_structs(ctx.types_mut(), ty) {
+        let mut names = Vec::new();
+
+        for strukt in structs {
+            for field in &strukt.fields {
+                // The discriminant of an enum variant isn't a field that can be named
+                if field != rue_types::DISCRIMINANT_FIELD && !names.contains(field) {
+                    names.push(field.clone());
+                }
+            }
+        }
+
+        return names;
+    }
+
+    let pairs =
+        |ctx: &mut Compiler| !rue_types::extract_plain_pairs(ctx.types_mut(), ty).is_empty();
+
+    match ctx.ty(ty).clone() {
+        Type::Atom(_) => vec!["length".to_string()],
+        Type::Pair(_) => vec!["first".to_string(), "rest".to_string()],
+        // A union only has `first` and `rest` if every member is a pair, and not a struct; the
+        // problem with the others is narrowing, not spelling
+        Type::Union(_) if pairs(ctx) => vec!["first".to_string(), "rest".to_string()],
+        _ => Vec::new(),
+    }
+}
+
 /// The type that declares the fields of a value of the given type, which is what a reference to
 /// one of its fields is recorded against, so that it's found from the field's declaration. A struct
 /// that's been narrowed or given generic arguments is a copy of the one that was declared, and so
@@ -187,15 +221,30 @@ pub fn compile_field(ctx: &mut Compiler, expr: Value, name: &Field<'_>) -> Field
     }
 }
 
-/// Reports a field that a value of the given type doesn't have.
-pub fn report_unknown_field(ctx: &mut Compiler, name: &SyntaxToken, ty: TypeId) {
+/// Reports a field that a value of the given type doesn't have. The fields that are already written
+/// in the same pattern aren't suggested, since applying the suggestion would repeat one.
+pub fn report_unknown_field(
+    ctx: &mut Compiler,
+    name: &SyntaxToken,
+    ty: TypeId,
+    written_fields: &[String],
+) {
     let count = ctx.diagnostic_count();
     let type_name = ctx.type_name(ty);
+
+    let candidates = rue_diagnostic::closest_matches(
+        name.text(),
+        field_name_candidates(ctx, ty)
+            .into_iter()
+            .filter(|field| !written_fields.contains(field)),
+        rue_diagnostic::MAX_CANDIDATES,
+    );
 
     ctx.diagnostic(
         name,
         DiagnosticKind::UnknownField(name.text().to_string(), type_name),
-    );
+    )
+    .candidates = candidates;
 
     // It would be a part of the pair, if there wasn't a struct in the union
     let semantic = rue_types::unwrap_semantic(ctx.types_mut(), ty, true);

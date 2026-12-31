@@ -1,0 +1,21 @@
+# Allow-list for Phase 2.1 equiv check (debug vs release comparison)
+#
+# Each entry lists an entrypoint where a difference between the debug and release
+# builds is known and documented. The entrypoint is still compared, but differences
+# are reported as "allowed" rather than failing the test.
+#
+# Format:
+#   - name: <test-name>:<entrypoint>   # e.g. "recursive_cycle:main" or "my_test:export:foo"
+#     reason: <one-line explanation>
+#
+# This list should shrink over time as later sub-phases (2.3 reference interpreter,
+# 2.4 rewrite checks) provide better tools for verifying these cases.
+
+allow:
+  - name: "singleton_parity:export:never_called"
+    reason: >-
+      Takes tree_hash of a closure. Debug and release builds produce different
+      bytecode for closures (different optimization levels), so the tree hash
+      differs. This is expected behavior for function values, not a semantic
+      difference. Rule 4 (function values = not comparable) will handle this
+      once function value detection is implemented.

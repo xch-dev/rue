@@ -1,0 +1,27 @@
+// A property and an example for `vault.rue`.
+struct Curried {
+    _owner: PublicKey,
+    limit: Int,
+}
+
+struct Solution {
+    payout: Int,
+    _destination: Bytes32,
+}
+
+// No spend pays out more than the limit, whoever signs it.
+export fn pays_at_most_the_limit(
+    _conditions: List<Condition>,
+    solution: Solution,
+    curried: Curried,
+) -> Bool {
+    !(solution.payout > curried.limit)
+}
+
+// A spend that the vault accepts: the owner's key, a limit of 100, and a payout of 500.
+export fn pays_out() -> Any {
+    let owner = unchecked_cast::<PublicKey>(
+        0xb8f1a9edf68006f913b5377a0f37bed80efadc4d6bf9f1523e83b2311e14219c6aa0b8aaee79e47a9977e880bad37a8e,
+    );
+    [owner, 100, 500, sha256("destination")]
+}

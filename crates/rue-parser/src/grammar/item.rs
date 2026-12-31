@@ -122,6 +122,9 @@ fn function_parameter(p: &mut Parser) {
     }
 
     p.start(SyntaxKind::FunctionParameter);
+    // Parameters can carry attributes, such as `#[curried]`; where they're allowed is checked
+    // when the function is declared
+    attributes(p);
     p.try_eat(T![...]);
     binding(p);
     p.expect(T![:]);
@@ -893,6 +896,51 @@ mod tests {
                     OpenBrace@25..26 "{"
                     CloseBrace@26..27 "}"
             "#]],
+            expect![""],
+        );
+    }
+
+    #[test]
+    fn test_function_item_parameter_attributes() {
+        check(
+            item,
+            "fn main(#[curried] key: Bytes32, amount: Int) {}",
+            expect![[r##"
+                FunctionItem@0..48
+                  Fn@0..2 "fn"
+                  Whitespace@2..3 " "
+                  Ident@3..7 "main"
+                  OpenParen@7..8 "("
+                  FunctionParameter@8..31
+                    Attribute@8..18
+                      Pound@8..9 "#"
+                      OpenBracket@9..10 "["
+                      Ident@10..17 "curried"
+                      CloseBracket@17..18 "]"
+                    Whitespace@18..19 " "
+                    NamedBinding@19..22
+                      Ident@19..22 "key"
+                    Colon@22..23 ":"
+                    Whitespace@23..24 " "
+                    PathType@24..31
+                      PathSegment@24..31
+                        Ident@24..31 "Bytes32"
+                  Comma@31..32 ","
+                  Whitespace@32..33 " "
+                  FunctionParameter@33..44
+                    NamedBinding@33..39
+                      Ident@33..39 "amount"
+                    Colon@39..40 ":"
+                    Whitespace@40..41 " "
+                    PathType@41..44
+                      PathSegment@41..44
+                        Ident@41..44 "Int"
+                  CloseParen@44..45 ")"
+                  Whitespace@45..46 " "
+                  Block@46..48
+                    OpenBrace@46..47 "{"
+                    CloseBrace@47..48 "}"
+            "##]],
             expect![""],
         );
     }

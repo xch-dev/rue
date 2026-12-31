@@ -1,0 +1,8 @@
+// Both payees are paid all of what the coin holds.
+fn main(#[curried] first: Bytes32, #[curried] second: Bytes32, my_amount: Int) -> List<Condition> {
+    [
+        AssertMyAmount { amount: my_amount },
+        CreateCoin { puzzle_hash: first, amount: my_amount },
+        CreateCoin { puzzle_hash: second, amount: my_amount },
+    ]
+}

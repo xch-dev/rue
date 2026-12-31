@@ -1,0 +1,5 @@
+// Only whoever knows what the hash is of can spend this, which the search doesn't.
+fn main(secret: Bytes) -> List<Condition> {
+    assert sha256(secret) == 0x2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824;
+    [CreateCoin { puzzle_hash: sha256("destination"), amount: 1 }]
+}

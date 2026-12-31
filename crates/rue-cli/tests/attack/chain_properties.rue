@@ -1,0 +1,8 @@
+// A property for `message_to_a_coin` in `read_like_the_chain.rue`.
+struct Solution {
+    to: Bytes32,
+}
+
+export fn receiver_is_an_id(_conditions: List<Condition>, solution: Solution) -> Bool {
+    (solution.to as Bytes).length == 32
+}

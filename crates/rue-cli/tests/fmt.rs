@@ -112,7 +112,7 @@ fn invalid_configuration_stops_the_batch_before_writing() {
     fs::write(nested.join("main.rue"), UNFORMATTED).unwrap();
 
     let (code, stderr) = run(dir.path(), &[]);
-    assert_eq!(code, Some(1), "{stderr}");
+    assert_eq!(code, Some(2), "{stderr}");
     assert!(stderr.contains("Failed to resolve project"), "{stderr}");
     assert!(stderr.contains("Rue.toml"), "{stderr}");
     assert_eq!(fs::read_to_string(pending).unwrap(), UNFORMATTED);

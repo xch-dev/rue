@@ -87,6 +87,69 @@ jobs:
           cargo nextest run --all-features --workspace --profile ci
           -E '${{ matrix.filter }}'
 
+  # Times the edit-to-diagnostics loop — `rue-tests --time` compiles each example, the files in
+  # speed/ and the standard library once, without codegen or test runs — and fails when the PR's
+  # run is much slower than the same command on main, checked out into a worktree below (roadmap
+  # 0.7). Comparing against main in the same job removes runner-to-run hardware differences. The
+  # fast loop is what makes agent work cheap. Not gating yet: until `--time` lands on main the job
+  # has nothing to compare against, so it is kept out of the required checks.
+  speed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # Fail when a run takes more than this times the main run. Deliberately large, so runner
+      # hardware differences don't trip it; the point is to catch real regressions.
+      SPEED_BUDGET_FACTOR: 2.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The whole history, so the job can check out main into a worktree and time it too
+          fetch-depth: 0
+
+      # Restores the test jobs' cache, which has most of what this builds. It never saves it, since
+      # this builds less than they do, and the first job to save a key decides what's in it.
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: false
+
+      - name: Timed compile of the examples, speed files and std, on this PR and on main
+        run: |
+          set -eo pipefail
+          cargo run --locked --package rue-tests -- --time | tee speed-pr.log
+          total_pr=$(grep '^total_seconds: ' speed-pr.log | cut -d' ' -f2)
+          # Time main in the same job, in a worktree with its own target dir, so the two runs
+          # share this runner's hardware
+          git worktree add ../rue-main origin/main
+          cd ../rue-main
+          # Until this branch's `--time` is on main, there is nothing to compare against: pass
+          if ! grep -q -- '--time' crates/rue-tests/src/main.rs; then
+            echo "speed budget: main has no --time yet, nothing to compare"
+            exit 0
+          fi
+          CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target-main" \
+            cargo run --locked --package rue-tests -- --time | tee "$GITHUB_WORKSPACE/speed-main.log"
+          cd "$GITHUB_WORKSPACE"
+          total_main=$(grep '^total_seconds: ' speed-main.log | cut -d' ' -f2)
+          # Both must be plain positive numbers, so a malformed log fails loudly instead of
+          # disabling the check
+          for number in "$total_pr" "$total_main"; do
+            if ! grep -Eq '^[0-9]+(\.[0-9]+)?$' <<< "$number"; then
+              echo "speed budget: expected a number, got '$number'"
+              exit 1
+            fi
+          done
+          echo "speed budget: ${total_pr}s this PR, ${total_main}s on main, fails above $(awk -v b="$total_main" -v f="$SPEED_BUDGET_FACTOR" 'BEGIN { printf "%.3f", b * f }')s"
+          awk -v total="$total_pr" -v baseline="$total_main" -v factor="$SPEED_BUDGET_FACTOR" \
+            'BEGIN {
+               if (total > baseline * factor) {
+                 printf "speed budget exceeded: %.3fs > %.3fs (main %ss x %s)\n", total, baseline * factor, baseline, factor
+                 exit 1
+               }
+             }'
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 30

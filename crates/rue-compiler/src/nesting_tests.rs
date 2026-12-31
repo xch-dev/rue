@@ -258,7 +258,7 @@ fn chains_beyond_the_lowering_limit_are_an_error() {
 
             assert_eq!(errors(&diagnostics).len(), 0, "{name}: {diagnostics:?}");
 
-            let Err(Error::LoweringTooDeep(message)) = result else {
+            let Err(Error::LoweringTooDeep { message, .. }) = result else {
                 panic!("{name}: {result:?}");
             };
 
@@ -564,7 +564,7 @@ fn path_bindings_in_a_program_that_is_too_deep_are_not_measured() {
 
         let (_, result) = compile(&source);
         assert!(
-            matches!(result, Err(Error::LoweringTooDeep(_))),
+            matches!(result, Err(Error::LoweringTooDeep { .. })),
             "{result:?}"
         );
     });
@@ -628,7 +628,7 @@ fn long_chains_of_inline_arguments_are_checked() {
         let (diagnostics, result) = compile(&source);
         assert!(errors(&diagnostics).is_empty(), "{diagnostics:?}");
         assert!(
-            matches!(result, Err(Error::LoweringTooDeep(_))),
+            matches!(result, Err(Error::LoweringTooDeep { .. })),
             "{result:?}"
         );
     });
@@ -829,7 +829,7 @@ fn lowering_too_deep_reports_the_same_location_every_time() {
             let (diagnostics, result) = compile(&source);
             assert_eq!(errors(&diagnostics).len(), 0, "{diagnostics:?}");
 
-            let Err(Error::LoweringTooDeep(message)) = result else {
+            let Err(Error::LoweringTooDeep { message, .. }) = result else {
                 panic!("{result:?}");
             };
 

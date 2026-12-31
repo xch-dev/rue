@@ -25,6 +25,7 @@ rue-options = { workspace = true }
 rue-parser = { workspace = true }
 rue-hir = { workspace = true }
 rue-types = { workspace = true }
+clvmr = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 tower-lsp-server = { workspace = true }
 tower = { workspace = true, features = ["util"] }

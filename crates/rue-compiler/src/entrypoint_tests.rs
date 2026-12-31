@@ -146,3 +146,82 @@ fn function_constant_exports_behave_like_the_function() {
         assert_eq!(disassemble_value(&allocator, output), "10");
     }
 }
+
+/// The functions the solution's arguments bind to: every file's `main` and the main file's
+/// exports, with re-exports resolved to the declaration they name.
+#[test]
+fn solution_entrypoints_are_every_files_main_and_the_main_files_exports() {
+    let compiled = crate::test_utils::compile(
+        "
+        mod vault {
+            export fn spend(amount: Int) -> Int { amount }
+            fn helper(x: Int) -> Int { x }
+        }
+        export vault::spend;
+        export const H: fn(x: Int) -> Int = helper_fn;
+        fn helper_fn(x: Int) -> Int { x }
+        fn main() -> Int { 0 }
+        ",
+    );
+    compiled.assert_no_errors();
+
+    let entrypoints = compiled.tree.solution_entrypoints(&compiled.ctx);
+    let names: Vec<String> = entrypoints
+        .iter()
+        .map(|&symbol| match compiled.ctx.symbol(symbol) {
+            rue_hir::Symbol::Function(function) => {
+                function.name.as_ref().unwrap().text().to_string()
+            }
+            rue_hir::Symbol::Constant(constant) => {
+                constant.name.as_ref().unwrap().text().to_string()
+            }
+            _ => panic!("unexpected symbol"),
+        })
+        .collect();
+    let mut names = names;
+    names.sort();
+    // `main`, the re-exported `spend` (resolved to the function in the mod, not the mod
+    // itself), the exported constant `H`, and NOT the mod's private `helper`
+    assert_eq!(names, vec!["H", "main", "spend"]);
+}
+
+/// The `unchecked_shape` lint checks a re-exported function whatever file its body is in, and
+/// follows an exported constant that names a function; a function that isn't re-exported is
+/// not checked.
+#[test]
+fn unchecked_shape_checks_reexported_functions() {
+    let compiled = crate::test_utils::compile(
+        "
+        mod vault {
+            export fn spend(amount: Int) -> Int {
+                if amount == 0 { 1 } else { 2 }
+            }
+            export fn untouched(amount: Int) -> Int {
+                if amount == 0 { 1 } else { 2 }
+            }
+        }
+        export vault::spend;
+        fn helper_fn(x: Int) -> Int {
+            if x == 0 { 1 } else { 2 }
+        }
+        export const H: fn(x: Int) -> Int = helper_fn;
+        fn main() -> Int { 0 }
+        ",
+    );
+    compiled.assert_no_errors();
+
+    let warnings: Vec<String> = compiled
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.lint() == Some(rue_diagnostic::Lint::UncheckedShape))
+        .map(|diagnostic| diagnostic.kind.to_string())
+        .collect();
+    // `spend` (re-exported) and `helper_fn` (named by the exported const `H`) are checked;
+    // `untouched` (exported from the mod but not re-exported by the file) is not
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(
+        warnings.iter().any(|w| w.contains("`amount`")),
+        "{warnings:?}"
+    );
+    assert!(warnings.iter().any(|w| w.contains("`x`")), "{warnings:?}");
+}

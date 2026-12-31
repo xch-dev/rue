@@ -1,0 +1,12 @@
+// The signature is only asked for when the solution says so.
+fn main(
+    #[curried] public_key: PublicKey,
+    #[curried] owner: Bytes32,
+    signed: Bool,
+) -> List<Condition> {
+    let payment = CreateCoin { puzzle_hash: owner, amount: 1 };
+    if signed {
+        return [AggSigMe { public_key, message: tree_hash(owner) }, payment];
+    }
+    [payment]
+}

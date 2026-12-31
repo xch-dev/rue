@@ -1,0 +1,4 @@
+// The key that signs is the solution's, so whoever spends the coin signs with a key of their own.
+fn main(#[curried] owner: Bytes32, key: PublicKey) -> List<Condition> {
+    [AggSigMe { public_key: key, message: "spend" }, CreateCoin { puzzle_hash: owner, amount: 1 }]
+}

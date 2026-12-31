@@ -1,0 +1,13 @@
+diagnostics:
+- |-
+  Undeclared symbol `helprs` at main.rue:4:17
+    note: did you mean `helpers`?
+- |-
+  Undeclared symbol `helpres` at main.rue:7:19
+    note: did you mean `helpers`?
+- |-
+  Undeclared symbol `hlepers` at main.rue:10:40
+    note: did you mean `helpers`?
+- |-
+  Undeclared symbol `helpesr` at main.rue:15:40
+    note: did you mean `helpers`?

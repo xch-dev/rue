@@ -11,6 +11,9 @@ pub struct Diagnostic {
     pub severity: DiagnosticSeverity,
     pub notes: Vec<Note>,
     pub suggestions: Vec<Suggestion>,
+    /// Names that a misspelled name in this diagnostic might have meant, such as the fields of a
+    /// type for an unknown field, shown as a "did you mean" note and as `candidates` in JSON.
+    pub candidates: Vec<String>,
 }
 
 impl Diagnostic {
@@ -21,6 +24,7 @@ impl Diagnostic {
             severity,
             notes: Vec::new(),
             suggestions: Vec::new(),
+            candidates: Vec::new(),
         }
     }
 
@@ -37,10 +41,36 @@ impl Diagnostic {
         self.srcloc.end()
     }
 
+    /// The "did you mean" line for the candidates, if there are any, such as
+    /// `did you mean one of `amount`, `amour`?`.
+    pub fn candidates_note(&self) -> Option<String> {
+        if self.candidates.is_empty() {
+            return None;
+        }
+
+        let list = self
+            .candidates
+            .iter()
+            .map(|candidate| format!("`{candidate}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        Some(if self.candidates.len() == 1 {
+            format!("did you mean {list}?")
+        } else {
+            format!("did you mean one of {list}?")
+        })
+    }
+
     /// The message, followed by a line for each note and suggestion, such as
     /// `note: Any code after this is never evaluated at main.rue:2:5`.
     pub fn full_message(&self, relative_to: &Path) -> String {
         let mut message = self.message(relative_to);
+
+        if let Some(candidates) = self.candidates_note() {
+            message.push_str("\n  note: ");
+            message.push_str(&candidates);
+        }
 
         for note in &self.notes {
             message.push_str("\n  note: ");
