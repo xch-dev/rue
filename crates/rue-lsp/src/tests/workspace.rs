@@ -119,7 +119,7 @@ fn test_workspace_diagnostics_stay_in_project() {
     expect![[r#"
         first/Rue.toml: <none>
         first/main.rue:1:8-1:14 Warning[unused_binding]: Unused binding `unused`
-        first/main.rue:2:11-2:15 Error: Cannot assign `true` to `Int` without a cast, since they are semantically different
+        first/main.rue:2:11-2:15 Error[E0042]: Cannot assign `true` to `Int` without a cast, since they are semantically different
     "#]].assert_eq(&project.change(
         "first/main.rue",
         Some("fn main() -> Int {\n    let unused = 1;\n    helper(true)\n}\n\nfn helper(num: Int) -> Int {\n    num * 2\n}\n"),

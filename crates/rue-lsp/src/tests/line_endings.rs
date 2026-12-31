@@ -44,7 +44,7 @@ fn test_crlf_diagnostics() {
     expect![[r#"
         Rue.toml: <none>
         main.rue:1:8-1:14 Warning[unused_binding]: Unused binding `unused`
-        main.rue:2:4-2:11 Error: Undeclared symbol `missing`
+        main.rue:2:4-2:11 Error[E0032]: Undeclared symbol `missing`
     "#]]
     .assert_eq(&project.change(
         "main.rue",

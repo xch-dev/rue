@@ -28,7 +28,7 @@ fn test_diagnostics_update_on_change() {
 
     expect![[r#"
         Rue.toml: <none>
-        main.rue:0:17-2:1 Error: Cannot assign `"hello"` to `Int` without a cast, since they are semantically different
+        main.rue:0:17-2:1 Error[E0042]: Cannot assign `"hello"` to `Int` without a cast, since they are semantically different
     "#]].assert_eq(&project.change(
         "main.rue",
         Some("fn main() -> Int {\n    \"hello\"\n}\n"),
@@ -133,7 +133,7 @@ fn test_diagnostics_manifest_forbidden_groups() {
     );
 
     expect![[r#"
-        Rue.toml:6:0-6:14 Error: Cannot set lint `unused_binding` to `allow`, since it's forbidden by `Rue.toml`
+        Rue.toml:6:0-6:14 Error[E0006]: Cannot set lint `unused_binding` to `allow`, since it's forbidden by `Rue.toml`
         main.rue:1:8-1:14 Error[unused_binding]: Unused binding `unused`
     "#]]
     .assert_eq(&project.change("main.rue", None));
@@ -202,7 +202,7 @@ fn test_diagnostics_close_reverts_to_disk() {
 
     expect![[r#"
         Rue.toml: <none>
-        main.rue:1:4-1:5 Error: Undeclared symbol `x`
+        main.rue:1:4-1:5 Error[E0032]: Undeclared symbol `x`
     "#]]
     .assert_eq(&project.change("main.rue", Some("fn main() -> Int {\n    x\n}\n")));
 
@@ -230,7 +230,7 @@ fn test_diagnostics_across_files() {
     // Changing the signature in one file reports errors in the file that uses it.
     expect![[r#"
         Rue.toml: <none>
-        main.rue:3:10-3:17 Error: Cannot assign `"world"` to `Int` without a cast, since they are semantically different
+        main.rue:3:10-3:17 Error[E0042]: Cannot assign `"world"` to `Int` without a cast, since they are semantically different
         utils.rue:0:16-0:20 Warning[unused_parameter]: Unused parameter `name`
     "#]].assert_eq(&project.change(
         "utils.rue",
@@ -264,7 +264,7 @@ fn test_diagnostics_while_manifest_is_invalid() {
 
     expect![[r#"
         Rue.toml: <none>
-        main.rue:1:4-1:5 Error: Undeclared symbol `x`
+        main.rue:1:4-1:5 Error[E0032]: Undeclared symbol `x`
     "#]]
     .assert_eq(&project.change("main.rue", Some("fn main() -> Int {\n    x\n}\n")));
 
@@ -286,7 +286,7 @@ fn test_diagnostics_while_manifest_is_invalid() {
 
     expect![[r#"
         Rue.toml: <none>
-        main.rue:1:4-1:5 Error: Undeclared symbol `y`
+        main.rue:1:4-1:5 Error[E0032]: Undeclared symbol `y`
     "#]]
     .assert_eq(&project.change("Rue.toml", None));
 }
@@ -324,7 +324,7 @@ fn test_diagnostics_after_non_ascii() {
     expect![[r#"
         Rue.toml: <none>
         main.rue:1:8-1:9 Warning[unused_binding]: Unused binding `s`
-        main.rue:1:18-1:19 Error: Undeclared symbol `x`
+        main.rue:1:18-1:19 Error[E0032]: Undeclared symbol `x`
     "#]]
     .assert_eq(&project.change(
         "main.rue",
@@ -434,9 +434,9 @@ fn test_diagnostics_unnamed_parameters() {
         Rue.toml: <none>
         main.rue:4:3-4:4 Warning[unused_function]: Unused function `f`
         main.rue:4:6-4:9 Warning[unused_parameter]: Unused parameter `Int`
-        main.rue:4:9-4:10 Error: Expected `:`, found `,`
-        main.rue:4:11-4:14 Error: Duplicate symbol `Int` found in scope
-        main.rue:4:14-4:15 Error: Expected `:`, found `)`
+        main.rue:4:9-4:10 Error[E0008]: Expected `:`, found `,`
+        main.rue:4:11-4:14 Error[E0028]: Duplicate symbol `Int` found in scope
+        main.rue:4:14-4:15 Error[E0008]: Expected `:`, found `)`
     "#]]
     .assert_eq(&project.change(
         "main.rue",
