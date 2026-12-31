@@ -830,6 +830,39 @@ fn the_total_cost_counts_the_runs_that_fail() {
 }
 
 #[test]
+fn a_replay_has_the_flags_of_the_target() {
+    // `%` refuses an operand this long with the limits, which are on by default
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
+    std::fs::write(
+        dir.join("long.rue"),
+        "fn main(memo: Int, fee: Int) -> List<Condition> {
+            assert (memo as Bytes).length > 256;
+            assert memo % 2 == 1;
+            [ReserveFee { amount: fee }]
+        }",
+    )
+    .unwrap();
+    let solution = format!("(0x01{}01 5)", "00".repeat(298));
+    let args = ["attack", "long.rue", "--property", "malleable"];
+    let more = ["--runs", "300", "--format", "json", "--solution", &solution];
+    let flag = "--no-operand-limits";
+    let output = run(dir, &[&args[..], &more, &[flag]].concat());
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let record: Value = serde_json::from_str(stdout(&output).trim()).unwrap();
+    let witness = &record["properties"][0]["witnesses"][0];
+    let arguments = witness["arguments"].as_str().unwrap();
+    assert_eq!(
+        witness["replay"].as_str().unwrap(),
+        format!("rue debug {flag} \"$(rue build long.rue {flag})\" '{arguments}'")
+    );
+
+    let program = stdout(&run(dir, &["build", "long.rue", flag]));
+    let output = run(dir, &["debug", flag, program.trim(), arguments]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+}
+
+#[test]
 fn a_solution_or_a_file_that_looks_like_a_flag_replays() {
     let dir = puzzles();
 

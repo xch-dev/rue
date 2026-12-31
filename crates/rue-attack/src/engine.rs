@@ -162,6 +162,18 @@ impl Target {
         })
     }
 
+    /// Whether the parameters take the same values as the other target's: as many of them, of the
+    /// same types ([`Shapes::is_same`]). What they're called and which are curried doesn't matter.
+    pub fn has_same_types(&self, other: &Self) -> bool {
+        self.spread == other.spread
+            && self.parameters.len() == other.parameters.len()
+            && self
+                .parameters
+                .iter()
+                .zip(&other.parameters)
+                .all(|(left, right)| self.shapes.is_same(left.shape, &other.shapes, right.shape))
+    }
+
     /// How many of the parameters are curried. They come first.
     pub fn curried(&self) -> usize {
         self.parameters

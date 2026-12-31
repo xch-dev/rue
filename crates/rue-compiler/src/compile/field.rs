@@ -47,13 +47,13 @@ pub fn field_name_candidates(ctx: &mut Compiler, ty: TypeId) -> Vec<String> {
     }
 
     let pairs =
-        |ctx: &mut Compiler| !rue_types::extract_pairs(ctx.types_mut(), ty, true).is_empty();
+        |ctx: &mut Compiler| !rue_types::extract_plain_pairs(ctx.types_mut(), ty).is_empty();
 
     match ctx.ty(ty).clone() {
         Type::Atom(_) => vec!["length".to_string()],
         Type::Pair(_) => vec!["first".to_string(), "rest".to_string()],
-        // A union only has `first` and `rest` if every member is a pair; the problem with the
-        // others is narrowing, not spelling
+        // A union only has `first` and `rest` if every member is a pair, and not a struct; the
+        // problem with the others is narrowing, not spelling
         Type::Union(_) if pairs(ctx) => vec!["first".to_string(), "rest".to_string()],
         _ => Vec::new(),
     }

@@ -1,7 +1,7 @@
 //! What the values of a type look like, which is all that generating them needs: the types of an
 //! entrypoint's parameters, lowered once so that the search doesn't need the compiler afterwards.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use rue_hir::Database;
 use rue_types::{AtomRestriction, AtomSemantic, Type, TypeId};
@@ -125,6 +125,58 @@ impl Shapes {
             }
             (Shape::Never | Shape::Atom(_) | Shape::Pair(..) | Shape::Function(_), _) => false,
         }
+    }
+
+    /// Whether the shape has the same values as one of other shapes, by how it's written: the
+    /// names of aliases, structs and fields don't matter, nor how a union is nested, but the order
+    /// of its members does.
+    pub fn is_same(&self, id: ShapeId, others: &Self, other: ShapeId) -> bool {
+        // A pair of shapes that comes around again is the same if everything else is
+        let mut seen = HashSet::new();
+        let mut left_to_check = vec![(id, other)];
+
+        while let Some((id, other)) = left_to_check.pop() {
+            if !seen.insert((id, other)) {
+                continue;
+            }
+            let (members, other_members) = (self.members(id), others.members(other));
+            if members.len() != other_members.len() {
+                return false;
+            }
+            for (member, other) in members.into_iter().zip(other_members) {
+                match (self.get(member), others.get(other)) {
+                    (Shape::Any, Shape::Any) | (Shape::Never, Shape::Never) => {}
+                    (Shape::Atom(atom), Shape::Atom(other)) if atom == other => {}
+                    (&Shape::Pair(first, rest), &Shape::Pair(other_first, other_rest)) => {
+                        left_to_check.extend([(first, other_first), (rest, other_rest)]);
+                    }
+                    (&Shape::Function(result), &Shape::Function(other)) => {
+                        left_to_check.push((result, other));
+                    }
+                    _ => return false,
+                }
+            }
+        }
+
+        true
+    }
+
+    /// The shapes that the shape is one of, looking through unions: only itself, if it isn't one.
+    fn members(&self, id: ShapeId) -> Vec<ShapeId> {
+        let mut members = Vec::new();
+        let mut seen = HashSet::new();
+        let mut stack = vec![id];
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Shape::Union(inner) = self.get(id) {
+                stack.extend(inner.iter().rev());
+            } else {
+                members.push(id);
+            }
+        }
+        members
     }
 
     fn alloc(&mut self, shape: Shape) -> ShapeId {
@@ -311,6 +363,44 @@ mod tests {
             &Value::pair(Value::int(1), Value::pair(Value::int(7), Value::nil()))
         ));
         assert!(!shapes.matches(function, &Value::nil()));
+    }
+
+    #[test]
+    fn the_same_shape_is_found_across_different_shapes() {
+        // nil | (item, itself), with the item and the list wrapped in as many unions of one
+        let list_of = |item: AtomShape, wrapped: usize| {
+            let mut shapes = Shapes::default();
+            let mut item = atom(&mut shapes, item);
+            for _ in 0..wrapped {
+                item = shapes.add(Shape::Union(vec![item]));
+            }
+            let nil = atom(&mut shapes, AtomShape::Exact(Vec::new()));
+            let mut list = shapes.add(Shape::Never);
+            let pair = shapes.add(Shape::Pair(item, list));
+            shapes.nodes[list] = Shape::Union(vec![nil, pair]);
+            for _ in 0..wrapped {
+                list = shapes.add(Shape::Union(vec![list]));
+            }
+            (shapes, list)
+        };
+        let (ints, int_list) = list_of(AtomShape::Int, 0);
+        let (wrapped, wrapped_list) = list_of(AtomShape::Int, 3);
+        let (bools, bool_list) = list_of(AtomShape::Bool, 0);
+
+        assert!(ints.is_same(int_list, &wrapped, wrapped_list));
+        assert!(wrapped.is_same(wrapped_list, &ints, int_list));
+        assert!(!ints.is_same(int_list, &bools, bool_list));
+        assert!(!bools.is_same(bool_list, &wrapped, wrapped_list));
+
+        // Another number of members, and another kind of shape
+        let mut shapes = Shapes::default();
+        let int = atom(&mut shapes, AtomShape::Int);
+        let any = shapes.add(Shape::Any);
+        let function = shapes.add(Shape::Function(int));
+        assert!(!ints.is_same(int_list, &shapes, int));
+        assert!(!shapes.is_same(any, &shapes, int));
+        assert!(!shapes.is_same(function, &shapes, int));
+        assert!(shapes.is_same(function, &shapes, function));
     }
 
     #[test]

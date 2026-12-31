@@ -32,6 +32,7 @@ mod compact;
 mod equiv;
 mod fmt;
 mod query;
+mod replay;
 mod trace;
 
 use fmt::*;
@@ -57,7 +58,9 @@ pub enum Command {
     /// solution, the conditions that it produced, and a `rue debug` command that replays it
     Attack(attack::AttackArgs),
     /// Check whether two programs behave the same on generated solutions. Each side is a .rue
-    /// file or a hex file; at least one must be source. The first side is the reference
+    /// file or a hex file; at least one must be source. The first side is the reference. It exits
+    /// with 0 if no difference is found, 1 if one is, 2 if a side can't be loaded or they can't be
+    /// compared, and 3 if too little was compared to tell
     Equiv(equiv::EquivArgs),
     /// Format source files, or check that they're formatted
     Fmt(FmtArgs),
@@ -239,13 +242,16 @@ pub struct FormatArgs {
 pub mod exit_code {
     /// The run was accepted: it compiled, and every test passed.
     pub const ACCEPTED: u8 = 0;
-    /// The run was refused: compile errors, or a test that failed.
+    /// The run was refused: compile errors, or a test that failed. For `rue equiv` it's only a
+    /// difference between the programs.
     pub const REFUSED: u8 = 1;
     /// The call was wrong: bad flags, no project found, a `Rue.toml` pinned to another compiler
-    /// version, an unknown export, or an invalid program or solution.
+    /// version or that can't be read, an unknown export, or an invalid program or solution. For
+    /// `rue equiv`, also a side that doesn't compile, and sides that can't be compared.
     pub const WRONG_CALL: u8 = 2;
     /// A budget ran out: a program exceeded its `--max-cost`, or `rue attack` broke nothing and
-    /// checked one of its properties on no spend at all.
+    /// checked one of its properties on no spend at all. `rue equiv` also uses it if no two
+    /// outputs were compared, or fewer than the runs that were inconclusive.
     pub const BUDGET_RAN_OUT: u8 = 3;
 }
 
@@ -292,6 +298,8 @@ struct DiagnosticError {
     /// What the JSON format shows paths relative to, so the `file` it prints can be opened.
     json_relative_to: PathBuf,
     format: OutputFormat,
+    /// The [`exit_code`] after reporting it.
+    code: u8,
 }
 
 impl std::fmt::Display for DiagnosticError {
@@ -318,9 +326,26 @@ pub(crate) fn diagnostic_error(
                 base_path: base_path.to_path_buf(),
                 json_relative_to,
                 format,
+                code: REFUSED,
             })
         }
         error => anyhow::anyhow!(error),
+    }
+}
+
+/// The error of loading the file as one that exits with [`WRONG_CALL`], for a command whose
+/// [`REFUSED`] means something else. A diagnostic is still reported as one.
+pub(crate) fn as_wrong_call(error: anyhow::Error, path: &str) -> anyhow::Error {
+    if error.is::<ExitError>() {
+        // `load_project` and its callers only make these for wrong calls
+        return error;
+    }
+    match error.downcast::<DiagnosticError>() {
+        Ok(diagnostic) => anyhow::Error::new(DiagnosticError {
+            code: WRONG_CALL,
+            ..diagnostic
+        }),
+        Err(error) => wrong_call(format!("Cannot load `{path}`: {error}")),
     }
 }
 
@@ -572,7 +597,7 @@ fn main() -> ExitCode {
                     diagnostic.format,
                     &diagnostic.json_relative_to,
                 );
-                return ExitCode::from(REFUSED);
+                return ExitCode::from(diagnostic.code);
             }
 
             if format == OutputFormat::Json {
@@ -2843,17 +2868,22 @@ mod tests {
                 Ok(Command::Build(args)) => Ok(args.target),
                 Ok(Command::Test(args)) => Ok(args.target),
                 Ok(Command::Debug(args)) => Ok(args.target),
+                Ok(Command::Attack(args)) => Ok(args.target),
+                Ok(Command::Equiv(args)) => Ok(args.target),
                 Ok(_) => panic!("expected a command with target flags"),
                 Err(error) => Err(error.to_string()),
             }
         };
 
         // Every command that takes `--operand-limits` takes it, and they can't be combined
-        for command in ["build", "test", "debug"] {
+        for command in ["build", "test", "debug", "attack", "equiv"] {
             let mut flags = vec!["--no-operand-limits"];
 
-            if command == "debug" {
-                flags.push("(q . 1)");
+            match command {
+                "debug" => flags.push("(q . 1)"),
+                "attack" => flags.push("a.rue"),
+                "equiv" => flags.extend(["a.rue", "b.rue"]),
+                _ => {}
             }
 
             assert!(target(command, &flags).unwrap().no_operand_limits);

@@ -41,3 +41,4 @@ diagnostics:
     note: did you mean `radius`?
 - Unknown field `discriminan` on type `Shape::Circle` at candidates.rue:79:24
 - Unknown field `frist` on type `Bytes32 | nil` at candidates.rue:82:16
+- Unknown field `frist` on type `Point | (Int, Int)` at candidates.rue:89:11

@@ -18,15 +18,17 @@ use clap::{Parser, value_parser};
 use clvmr::{Allocator, NodePtr, run_program, serde::node_to_bytes};
 use colored::Colorize;
 use rue_attack::{Builtin, Config, Finding, Property, Report, Target, Value, Verdict, Witness};
-use rue_clvm::{assemble_for, disassemble_value};
+use rue_clvm::assemble_for;
 use rue_compiler::normalize_path;
 use rue_hir::{Namespace, Symbol};
-use rue_lir::DebugDialect;
+use rue_lir::{ClvmTarget, DebugDialect};
 use serde_json::{Value as Json, json};
 
 use crate::{
     BUDGET_RAN_OUT, FormatArgs, LintArgs, LoadedProject, OutputFormat, REFUSED, TargetArgs,
-    diagnostic_error, load_project, wrong_call,
+    diagnostic_error, load_project,
+    replay::{ReplayProgram, hex_of, replay, text},
+    wrong_call,
 };
 
 #[derive(Debug, Parser)]
@@ -67,7 +69,7 @@ pub struct AttackArgs {
     #[clap(long, default_value_t = 0)]
     seed: u64,
     #[clap(flatten)]
-    target: TargetArgs,
+    pub(crate) target: TargetArgs,
     #[clap(flatten)]
     lints: LintArgs,
     #[clap(flatten)]
@@ -100,108 +102,20 @@ pub struct AttackArgs {
 /// costs to run (12.4 million).
 const DEFAULT_MAX_COST: u64 = 20_000_000;
 
-/// The value as CLVM text.
-fn text(value: &Value) -> String {
-    let mut allocator = Allocator::new();
-    match value.to_node(&mut allocator) {
-        Ok(node) => disassemble_value(&allocator, node),
-        Err(error) => format!("<{error}>"),
-    }
-}
-
-fn hex_of(value: &Value) -> String {
-    let mut allocator = Allocator::new();
-    value
-        .to_node(&mut allocator)
-        .ok()
-        .and_then(|node| node_to_bytes(&allocator, node).ok())
-        .map(hex::encode)
-        .unwrap_or_default()
-}
-
-/// A word of a shell command, quoted if it has to be.
-fn shell_word(word: &str) -> String {
-    if !word.is_empty()
-        && word
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "-_./=".contains(c))
-    {
-        word.to_string()
-    } else {
-        format!("'{}'", word.replace('\'', "'\\''"))
-    }
-}
-
 /// What to say about the puzzle in the commands and the report.
 struct Subject<'a> {
     args: &'a AttackArgs,
-    hard_fork_2: bool,
+    clvm_target: ClvmTarget,
 }
 
 impl Subject<'_> {
-    /// The flags of `rue build` that build the same program.
-    fn build_flags(&self) -> String {
-        let mut flags = String::new();
-        if let Some(export) = &self.args.export {
-            flags.push_str(" --export ");
-            flags.push_str(&shell_word(export));
-        }
-        if self.args.target.operand_limits {
-            flags.push_str(" --operand-limits");
-        }
-        if self.args.target.hard_fork_2 {
-            flags.push_str(" --hard-fork-2");
-        }
-        flags
-    }
-
-    /// The flags of `rue debug` that run it the same way.
-    fn debug_flags(&self) -> String {
-        let mut flags = String::new();
-        if self.args.target.operand_limits {
-            flags.push_str(" --operand-limits");
-        }
-        if self.args.target.hard_fork_2 {
-            flags.push_str(" --hard-fork-2");
-        }
-        flags
-    }
-
-    /// The command that runs the puzzle with the arguments. They're given as text where reading
-    /// the text gives the same arguments back, and as hex otherwise: an atom such as `0x0001`
-    /// is written as it is, but one that's written as a string may not be, and a solution that
-    /// is one negative number would be read as a flag.
+    /// The command that runs the puzzle with the arguments.
     fn replay(&self, arguments: &Value) -> String {
-        // Neither the file nor the arguments may look like a flag: a file such as `-x.rue` is
-        // given as `./-x.rue`, and a negative number as hex
-        let file = if self.args.file.starts_with('-') {
-            shell_word(&format!("./{}", self.args.file))
-        } else {
-            shell_word(&self.args.file)
+        let program = ReplayProgram::Source {
+            file: self.args.file.clone(),
+            export: self.args.export.clone(),
         };
-        let as_text = text(arguments);
-        let mut allocator = Allocator::new();
-        let same = !as_text.contains('\'')
-            && !as_text.starts_with('-')
-            && assemble_for(&mut allocator, &as_text, self.hard_fork_2)
-                .ok()
-                .and_then(|node| Value::from_node(&allocator, node))
-                .is_some_and(|read| read == *arguments);
-
-        if same {
-            format!(
-                "rue debug{} \"$(rue build {file}{})\" '{as_text}'",
-                self.debug_flags(),
-                self.build_flags()
-            )
-        } else {
-            format!(
-                "rue debug -x{} \"$(rue build -x {file}{})\" {}",
-                self.debug_flags(),
-                self.build_flags(),
-                hex_of(arguments)
-            )
-        }
+        replay(&program, self.args.target, self.clvm_target, arguments)
     }
 }
 
@@ -599,7 +513,7 @@ pub(crate) fn attack(args: &AttackArgs) -> Result<()> {
     };
 
     let flags = ctx.target().flags();
-    let hard_fork_2 = ctx.target().hard_fork_2;
+    let clvm_target = ctx.target();
     let bytes = node_to_bytes(&allocator, program)?;
 
     let Some(mut target) = Target::new(&mut ctx, function, bytes, flags) else {
@@ -640,7 +554,7 @@ pub(crate) fn attack(args: &AttackArgs) -> Result<()> {
 
     for (index, solution) in args.solutions.iter().enumerate() {
         example_names.push(format!("`--solution` {}", index + 1));
-        let node = assemble_for(&mut allocator, solution, hard_fork_2)
+        let node = assemble_for(&mut allocator, solution, clvm_target.hard_fork_2)
             .map_err(|error| wrong_call(format!("invalid solution: {error}")))?;
         examples.push(
             Value::from_node(&allocator, node)
@@ -699,7 +613,7 @@ pub(crate) fn attack(args: &AttackArgs) -> Result<()> {
     let report = rue_attack::attack(&target, &properties, &config)
         .map_err(|error| anyhow::anyhow!("couldn't load the program: {error}"))?;
 
-    let subject = Subject { args, hard_fork_2 };
+    let subject = Subject { args, clvm_target };
 
     if args.format.format == OutputFormat::Json {
         println!("{}", report_json(&subject, &name, &report, &example_names));

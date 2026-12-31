@@ -8,7 +8,7 @@ use rue_attack::{
 
 use crate::{
     ClassCounts, Difference, EntrypointReport, Report, RunOutcome, SolutionKind, Verdict,
-    relation::compare_outcomes,
+    relation::compare_outcomes, report::only_other_accepted,
 };
 
 /// Configuration for a comparison run.
@@ -27,7 +27,8 @@ pub struct CompareConfig {
     /// typed and malformed runs are requested, the budget is split evenly between them; when
     /// only one kind is requested, it gets the full budget.
     pub max_total_cost: u64,
-    /// The most differences kept per entrypoint. Later ones are counted, not kept.
+    /// The most differences kept per entrypoint, and the most allowed ones in each direction.
+    /// Later ones are counted, not kept.
     pub max_differences: usize,
 }
 
@@ -293,7 +294,7 @@ fn compare_entrypoint(
     if solution_params.is_empty() && curried_params.is_empty() {
         let solutions = [
             Value::nil(),
-            Value::int(0),
+            Value::atom([0]),
             Value::int(1),
             Value::int(-1),
             Value::list([Value::int(1), Value::int(2)]),
@@ -483,7 +484,14 @@ fn record(
         }
         Verdict::AllowedDifference => {
             counts.allowed_difference += 1;
-            if allowed.len() < max_differences {
+            let only_other = only_other_accepted(reference, other);
+            counts.only_other_accepted += u64::from(only_other);
+            // Those in one direction don't take the place of those in the other
+            let kept = allowed
+                .iter()
+                .filter(|difference| difference.only_other_accepted() == only_other)
+                .count();
+            if kept < max_differences {
                 allowed.push(Difference {
                     curried: curried.to_vec(),
                     solution: solution.clone(),
@@ -508,18 +516,18 @@ fn record(
 
 #[cfg(test)]
 mod tests {
-    use clvmr::{Allocator, ClvmFlags, serde::node_to_bytes};
+    use clvmr::ClvmFlags;
 
     use super::*;
+    use crate::testing::{built, op, quote, serialize};
 
-    fn serialize(program: &Value) -> Vec<u8> {
-        let mut allocator = Allocator::new();
-        let node = program.to_node(&mut allocator).unwrap();
-        node_to_bytes(&allocator, node).unwrap()
-    }
-
-    fn quote(value: Value) -> Value {
-        Value::pair(Value::int(1), value)
+    /// Runs nothing but the examples.
+    fn only_examples() -> CompareConfig {
+        CompareConfig {
+            typed_runs: 0,
+            malformed_runs: 0,
+            ..CompareConfig::default()
+        }
     }
 
     /// An entrypoint of one integer, whose release build returns 1 and whose debug build also
@@ -616,52 +624,6 @@ mod tests {
         assert_eq!(entrypoint.malformed.total(), 0);
     }
 
-    /// An entrypoint with no parameters at all.
-    fn no_param_entrypoint() -> Entrypoint {
-        let mut shapes = Shapes::default();
-        let int = shapes.add(Shape::Atom(AtomShape::Int));
-        let _ = int;
-        Entrypoint {
-            name: "main".to_string(),
-            reference_program: serialize(&quote(Value::int(42))),
-            other_program: serialize(&quote(Value::int(42))),
-            target: Target {
-                program: Vec::new(),
-                flags: ClvmFlags::empty(),
-                parameters: vec![],
-                spread: false,
-                shapes,
-            },
-            examples: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn no_parameter_programs_run_more_than_nil() {
-        // E3: a no-parameter program used to run only with nil. It now runs several solutions.
-        let config = CompareConfig::default();
-        let report = compare(&config, &[no_param_entrypoint()]).unwrap();
-        let ep = &report.entrypoints[0];
-        // 5 solutions are tried: nil, 0, 1, -1, (1 2)
-        assert_eq!(ep.typed.total(), 5);
-    }
-
-    #[test]
-    fn budget_split_gives_full_budget_to_malformed_when_no_typed_runs() {
-        // When typed_runs is 0, malformed runs should get the full budget, not half.
-        let config = CompareConfig {
-            typed_runs: 0,
-            malformed_runs: 100,
-            max_total_cost: 1_000_000,
-            ..CompareConfig::default()
-        };
-        let report = compare(&config, &[entrypoint()]).unwrap();
-        let ep = &report.entrypoints[0];
-        // All 100 malformed runs should complete (not stopped early by budget)
-        assert_eq!(ep.malformed.total() + ep.typed.total(), 100);
-        assert!(!ep.out_of_cost);
-    }
-
     #[test]
     fn early_stop_does_not_count_a_phantom_run() {
         // When the budget runs out, no inconclusive run is counted for a run that never
@@ -683,10 +645,207 @@ mod tests {
     }
 
     #[test]
+    fn a_program_without_parameters_that_reads_its_arguments_is_different() {
+        // One returns its arguments and the other nil, which nil alone doesn't tell apart
+        let entrypoint = built(&Value::int(1), &quote(Value::nil()), &[]);
+        let report = compare(&CompareConfig::default(), &[entrypoint]).unwrap();
+        let counts = report.entrypoints[0].typed;
+
+        assert_eq!(counts.total(), 5);
+        assert_eq!(counts.compared_equal, 1);
+        assert_eq!(counts.different, 4);
+    }
+
+    #[test]
+    fn one_kind_of_solution_gets_the_whole_budget() {
+        // Every run costs the same, so the budget is a number of runs
+        let constant = quote(Value::int(1));
+        let entrypoint = built(&constant, &constant, &[(AtomShape::Int, false)]);
+        let runs = |typed_runs, malformed_runs| {
+            let config = CompareConfig {
+                typed_runs,
+                malformed_runs,
+                max_total_cost: 10_000,
+                ..CompareConfig::default()
+            };
+            let report = compare(&config, std::slice::from_ref(&entrypoint)).unwrap();
+            let report = &report.entrypoints[0];
+            assert!(report.out_of_cost);
+            report.typed.total() + report.malformed.total()
+        };
+
+        let typed = runs(100_000, 0);
+        assert!(typed > 10);
+        assert_eq!(runs(0, 100_000), typed);
+        // Each half may go over by a run
+        assert!(runs(100_000, 100_000).abs_diff(typed) <= 1);
+    }
+
+    #[test]
+    fn examples_count_towards_the_budget() {
+        let constant = quote(Value::int(1));
+        let mut entrypoint = built(&constant, &constant, &[(AtomShape::Int, false)]);
+        entrypoint.examples = vec![Value::list([Value::int(5)]); 10];
+        let config = CompareConfig {
+            max_total_cost: 1,
+            ..only_examples()
+        };
+        let report = compare(&config, &[entrypoint]).unwrap();
+        let report = &report.entrypoints[0];
+
+        assert!(report.out_of_cost);
+        assert_eq!(
+            report.typed.total() + report.malformed.total() + report.examples.total(),
+            1
+        );
+    }
+
+    #[test]
+    fn an_example_with_an_ill_typed_curried_value_is_malformed() {
+        let constant = quote(Value::int(1));
+        let mut entrypoint = built(
+            &constant,
+            &constant,
+            &[(AtomShape::Int, true), (AtomShape::Int, false)],
+        );
+        let pair = Value::list([Value::int(1)]);
+
+        for (curried, malformed) in [(Value::int(3), 0), (pair, 1)] {
+            entrypoint.examples = vec![Value::list([curried, Value::int(7)])];
+            let report = compare(&only_examples(), std::slice::from_ref(&entrypoint)).unwrap();
+            assert_eq!(report.entrypoints[0].malformed.total(), malformed);
+        }
+    }
+
+    #[test]
+    fn changing_only_an_integer_of_an_example_with_a_real_function_is_typed() {
+        // The other side takes the length of a pair if the integer, which is after the function,
+        // is above 5: excused on a malformed solution, and a difference on a typed one
+        let length = op(13, [quote(Value::list([Value::int(1)]))]);
+        let other = op(
+            2,
+            [
+                op(
+                    3,
+                    [
+                        op(21, [Value::int(5), quote(Value::int(5))]),
+                        quote(length),
+                        quote(quote(Value::int(1))),
+                    ],
+                ),
+                Value::int(1),
+            ],
+        );
+        let mut entrypoint = built(&quote(Value::int(1)), &other, &[(AtomShape::Int, false)]);
+        let int = entrypoint.target.parameters[0].shape;
+        let function = entrypoint.target.shapes.add(Shape::Function(int));
+        entrypoint.target.parameters.insert(
+            0,
+            Parameter {
+                name: "function".to_string(),
+                curried: false,
+                shape: function,
+            },
+        );
+        // A function that isn't quoted, as a real inner puzzle isn't
+        entrypoint.examples = vec![Value::list([
+            op(16, [quote(Value::int(1)), quote(Value::int(2))]),
+            Value::int(5),
+        ])];
+
+        let found: u64 = (0..50)
+            .map(|seed| {
+                let config = CompareConfig {
+                    seed,
+                    ..only_examples()
+                };
+                let report = compare(&config, std::slice::from_ref(&entrypoint)).unwrap();
+                report.entrypoints[0].typed.different
+            })
+            .sum();
+        assert!(found > 0);
+    }
+
+    #[test]
+    fn outputs_vary_whatever_kind_of_solution_shows_it() {
+        let vary = |program: &Value, config: CompareConfig| {
+            let mut entrypoint = built(program, program, &[(AtomShape::Int, false)]);
+            entrypoint.examples = vec![Value::list([Value::int(1)]), Value::list([Value::int(2)])];
+            if config.typed_runs + config.malformed_runs > 0 {
+                entrypoint.examples.clear();
+            }
+            compare(&config, &[entrypoint]).unwrap().entrypoints[0].outputs_vary
+        };
+        let typed = CompareConfig {
+            malformed_runs: 0,
+            ..CompareConfig::default()
+        };
+        let malformed = CompareConfig {
+            typed_runs: 0,
+            ..CompareConfig::default()
+        };
+
+        for config in [typed, malformed, only_examples()] {
+            assert!(vary(&Value::int(1), config));
+            assert!(!vary(&quote(Value::int(1)), config));
+        }
+        // Without parameters too
+        let entrypoint = built(&Value::int(1), &Value::int(1), &[]);
+        assert!(compare(&typed, &[entrypoint]).unwrap().entrypoints[0].outputs_vary);
+    }
+
+    #[test]
     fn never_accepted_considers_all_run_kinds() {
-        let config = CompareConfig::default();
-        let report = compare(&config, &[entrypoint()]).unwrap();
-        // The entrypoint accepts typed solutions, so it should not be in never_accepted
-        assert!(report.never_accepted().is_empty());
+        let parameters = [(AtomShape::Int, false)];
+        let constant = quote(Value::int(1));
+        let raise = op(8, []);
+        let mut accepted = built(&constant, &constant, &parameters);
+        accepted.examples = vec![Value::list([Value::int(1)])];
+        let mut refused = built(&raise, &raise, &parameters);
+        refused.name = "refused".to_string();
+        let malformed = CompareConfig {
+            typed_runs: 0,
+            ..CompareConfig::default()
+        };
+
+        for config in [CompareConfig::default(), malformed, only_examples()] {
+            let report = compare(&config, &[accepted.clone(), refused.clone()]).unwrap();
+            assert_eq!(report.never_accepted(), ["refused"]);
+        }
+    }
+
+    #[test]
+    fn allowed_differences_in_one_direction_do_not_hide_the_other() {
+        let accepted = RunOutcome::Output(Value::int(1));
+        let mut counts = ClassCounts::default();
+        let (mut differences, mut allowed) = (Vec::new(), Vec::new());
+        let mut run = |reference: &RunOutcome, other: &RunOutcome| {
+            record(
+                &mut counts,
+                &mut differences,
+                &mut allowed,
+                2,
+                &[],
+                &Value::nil(),
+                reference,
+                other,
+                SolutionKind::Malformed,
+            );
+        };
+        for _ in 0..5 {
+            run(&accepted, &RunOutcome::WrongShape);
+        }
+        for _ in 0..3 {
+            run(&RunOutcome::WrongShape, &accepted);
+        }
+
+        assert_eq!(counts.allowed_difference, 8);
+        assert_eq!(counts.only_other_accepted, 3);
+        let kept: Vec<bool> = allowed
+            .iter()
+            .map(Difference::only_other_accepted)
+            .collect();
+        assert_eq!(kept, [false, false, true, true]);
+        assert!(differences.is_empty());
     }
 }

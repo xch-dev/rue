@@ -42,6 +42,9 @@ pub struct ClassCounts {
     /// "same" means when it is stated without qualification: a run where both sides failed
     /// agrees, but no output was compared.
     pub compared_equal: u64,
+    /// How many of the allowed differences are runs that only the other side accepted. Not every
+    /// one of them is kept in [`EntrypointReport::allowed`], so this is what to decide on.
+    pub only_other_accepted: u64,
 }
 
 impl ClassCounts {
@@ -67,6 +70,20 @@ pub struct Difference {
     pub other: RunOutcome,
     /// Whether the solution was typed, malformed, or a mutation.
     pub kind: SolutionKind,
+}
+
+impl Difference {
+    /// Whether the reference refused the solution and the other side accepted it.
+    pub fn only_other_accepted(&self) -> bool {
+        only_other_accepted(&self.reference, &self.other)
+    }
+}
+
+pub(crate) fn only_other_accepted(reference: &RunOutcome, other: &RunOutcome) -> bool {
+    matches!(
+        reference,
+        RunOutcome::Failed | RunOutcome::WrongShape | RunOutcome::MissingValue
+    ) && matches!(other, RunOutcome::Output(_) | RunOutcome::OutputTooLarge)
 }
 
 /// The report for one entrypoint.

@@ -11,7 +11,8 @@
 //!    the other succeeds, and the reference may fail on a missing value (it read a pair where
 //!    there is an atom) where the other side succeeds. The reverse of the second is always a
 //!    difference: a release build that reads a value the debug build doesn't read breaks the
-//!    solutions that leave out what isn't read.
+//!    solutions that leave out what isn't read. What only the other side accepts is counted
+//!    separately, since `rue equiv`, which compares any two programs, reports it as a difference.
 //! 4. A run whose output looks at a function value is "not comparable", and is counted.
 //! 5. A run is inconclusive, and is counted, if the reference runs out of cost or resources, if
 //!    the reference fails and the other side runs out (it may or may not have failed as well),
@@ -46,6 +47,8 @@ mod compare;
 mod relation;
 mod report;
 mod shrink;
+#[cfg(test)]
+mod testing;
 
 pub use compare::{CompareConfig, Entrypoint, compare};
 pub use relation::Verdict;

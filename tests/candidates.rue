@@ -83,3 +83,8 @@ fn main() -> Int {
     let _e = Pointy::A;
     a + x + b + d + o.x + n + f + r + pointy::zero() + points() + _p + _q + _r + _disc + _g
 }
+
+// A union with a struct in it has no `first` to suggest either, since it can't be named there
+fn _wide(value: shapes::Point | (Int, Int)) -> Int {
+    value.frist
+}
