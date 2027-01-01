@@ -24,11 +24,13 @@ mod auto_import_groups;
 mod hints;
 mod rename;
 mod signature;
+mod std_docs;
 mod symbols;
 
 pub use hints::{HintKind, HintOptions};
 pub use rename::Rename;
 pub use signature::Signatures;
+pub use std_docs::{StdDoc, std_docs};
 
 use crate::paths::path_to_uri;
 use crate::position::{position_to_offset, source_range};
@@ -137,6 +139,73 @@ pub fn field_declarations(fields: &[FieldHoverInfo], nil_terminated: bool) -> Ve
             format!("{spread}{}: {}", field.name, field.type_name)
         })
         .collect()
+}
+
+/// The declaration of an item that's hovered over, as Rue code.
+pub fn hover_declaration(info: &HoverInfo) -> String {
+    match info {
+        HoverInfo::Symbol(info) => match &info.kind {
+            SymbolHoverKind::Binding { type_name } => {
+                format!("let {}: {type_name}", info.name)
+            }
+            SymbolHoverKind::Parameter { type_name } => {
+                format!("{}: {type_name}", info.name)
+            }
+            SymbolHoverKind::Constant { type_name, inline } => format!(
+                "{}const {}: {type_name}",
+                if *inline { "inline " } else { "" },
+                info.name
+            ),
+            SymbolHoverKind::Function { signatures, inline } => signatures
+                .iter()
+                .map(|signature| {
+                    format!(
+                        "{}fn {}{signature}",
+                        if *inline { "inline " } else { "" },
+                        info.name
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        },
+        HoverInfo::Module(info) => format!("mod {}", info.name),
+        HoverInfo::Type(info) => {
+            if let Some(inner) = &info.inner_name {
+                format!("type {} = {}", info.name, inner)
+            } else {
+                format!("type {}", info.name)
+            }
+        }
+        HoverInfo::Struct(info) => format!(
+            "{}struct {} {{\n{}\n}}",
+            if info.tree { "tree " } else { "" },
+            info.name,
+            field_declarations(&info.fields, info.nil_terminated)
+                .iter()
+                .map(|field| format!("    {field},"))
+                .collect::<Vec<String>>()
+                .join("\n")
+        ),
+        HoverInfo::Enum(info) => {
+            let tree = if info.tree { "tree " } else { "" };
+
+            if info.variants.is_empty() {
+                format!("{tree}enum {} {{}}", info.name)
+            } else {
+                format!(
+                    "{tree}enum {} {{\n{}\n}}",
+                    info.name,
+                    info.variants
+                        .iter()
+                        .map(|variant| format!("    {variant},"))
+                        .collect::<Vec<String>>()
+                        .join("\n")
+                )
+            }
+        }
+        HoverInfo::Variant(info) => format!("{}{}", info.name, info.declaration),
+        HoverInfo::Field(info) => format!("{}: {}", info.name, info.type_name),
+    }
 }
 
 /// Something that can be declared and referenced, which is what navigation queries are about.
@@ -896,49 +965,10 @@ impl Cache {
             match kind {
                 SyntaxItemKind::SymbolDeclaration(symbol)
                 | SyntaxItemKind::SymbolReference(symbol) => {
-                    let Some(name) = self.symbol_name(scopes, symbol) else {
-                        continue;
-                    };
-
-                    let documentation = self.documentation(Declaration::Symbol(symbol));
-
-                    let info = if let Symbol::Module(_) = self.ctx.symbol(symbol) {
-                        HoverInfo::Module(ModuleHoverInfo { name })
-                    } else {
-                        let kind = self.symbol_hover_kind(scopes, symbol);
-                        HoverInfo::Symbol(SymbolHoverInfo { name, kind })
-                    };
-
-                    infos.push(Hovered {
-                        info,
-                        documentation,
-                    });
+                    infos.extend(self.hover_symbol(scopes, symbol));
                 }
                 SyntaxItemKind::TypeDeclaration(ty) | SyntaxItemKind::TypeReference(ty) => {
-                    let documentation = self.documentation(Declaration::Type(ty));
-
-                    let info = if self.ctx.enum_variants(ty).is_some() {
-                        HoverInfo::Enum(self.enum_hover(scopes, ty))
-                    } else if let Some(info) = self.variant_hover(scopes, ty) {
-                        HoverInfo::Variant(info)
-                    } else if let Some((fields, nil_terminated)) = self.struct_fields(scopes, ty) {
-                        HoverInfo::Struct(StructHoverInfo {
-                            name: self.declared_type_name(scopes, ty),
-                            fields,
-                            nil_terminated,
-                            tree: self.is_tree(ty),
-                        })
-                    } else {
-                        HoverInfo::Type(TypeHoverInfo {
-                            name: self.declared_type_name(scopes, ty),
-                            inner_name: self.inner_type(ty).map(|ty| self.type_name(scopes, ty)),
-                        })
-                    };
-
-                    infos.push(Hovered {
-                        info,
-                        documentation,
-                    });
+                    infos.push(self.hover_type(scopes, ty));
                 }
                 SyntaxItemKind::FieldDeclaration(field)
                 | SyntaxItemKind::FieldReference(field)
@@ -971,6 +1001,52 @@ impl Cache {
         }
 
         unique
+    }
+
+    /// What's shown for a symbol, unless it doesn't have a name.
+    fn hover_symbol(&mut self, scopes: &Scopes, symbol: SymbolId) -> Option<Hovered> {
+        let name = self.symbol_name(scopes, symbol)?;
+        let documentation = self.documentation(Declaration::Symbol(symbol));
+
+        let info = if let Symbol::Module(_) = self.ctx.symbol(symbol) {
+            HoverInfo::Module(ModuleHoverInfo { name })
+        } else {
+            let kind = self.symbol_hover_kind(scopes, symbol);
+            HoverInfo::Symbol(SymbolHoverInfo { name, kind })
+        };
+
+        Some(Hovered {
+            info,
+            documentation,
+        })
+    }
+
+    /// What's shown for a type.
+    fn hover_type(&mut self, scopes: &Scopes, ty: TypeId) -> Hovered {
+        let documentation = self.documentation(Declaration::Type(ty));
+
+        let info = if self.ctx.enum_variants(ty).is_some() {
+            HoverInfo::Enum(self.enum_hover(scopes, ty))
+        } else if let Some(info) = self.variant_hover(scopes, ty) {
+            HoverInfo::Variant(info)
+        } else if let Some((fields, nil_terminated)) = self.struct_fields(scopes, ty) {
+            HoverInfo::Struct(StructHoverInfo {
+                name: self.declared_type_name(scopes, ty),
+                fields,
+                nil_terminated,
+                tree: self.is_tree(ty),
+            })
+        } else {
+            HoverInfo::Type(TypeHoverInfo {
+                name: self.declared_type_name(scopes, ty),
+                inner_name: self.inner_type(ty).map(|ty| self.type_name(scopes, ty)),
+            })
+        };
+
+        Hovered {
+            info,
+            documentation,
+        }
     }
 
     /// Going to the definition of a reference lists its declarations, and going to the definition

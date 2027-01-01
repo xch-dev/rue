@@ -1765,6 +1765,7 @@ dependencies = [
  "rue-diagnostic",
  "rue-formatter",
  "rue-lir",
+ "rue-lsp",
  "rue-options",
  "sha2 0.11.2",
  "tempfile",
