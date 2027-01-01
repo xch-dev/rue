@@ -82,6 +82,9 @@ fn a_wrong_call_is_2() {
         (&["build", "--all", "--export", "a"], "--export"),
         (&["fmt", "missing.rue"], "did not match"),
         (&["init", "."], "already exists"),
+        (&["build", "Rue.toml"], "Source not found"),
+        (&["build", "src", "--export", "a"], "Source not found"),
+        (&["fmt", "Rue.toml"], "Expected a Rue source file"),
         (&["debug", "("], "Error"),
         (&["debug", "--hex", "xyz"], "Error"),
         (&["debug", "(q . 1)", "("], "Error"),
@@ -98,9 +101,26 @@ fn a_wrong_call_is_2() {
         check(empty.path(), &[command], 2, "No project found");
     }
 
-    let invalid = directory(&[("Rue.toml", "[compiler\n")]);
+    let invalid = directory(&[("Rue.toml", "[compiler\n"), ("main.rue", PASSES)]);
     for command in ["build", "test", "fmt"] {
         check(invalid.path(), &[command], 2, "Rue.toml");
+        check(invalid.path(), &[command, "main.rue"], 2, "Rue.toml");
+    }
+
+    let no_entrypoint = directory(&[MANIFEST]);
+    for command in ["build", "test", "fmt"] {
+        check(no_entrypoint.path(), &[command], 2, "");
+    }
+
+    let other_version = directory(&[
+        (
+            "Rue.toml",
+            "[compiler]\nversion = \"0.0.0\"\nentrypoint = \"src\"\n",
+        ),
+        ("src/main.rue", PASSES),
+    ]);
+    for command in ["build", "test"] {
+        check(other_version.path(), &[command], 2, "version mismatch");
     }
 }
 
@@ -116,6 +136,32 @@ fn running_out_of_cost_is_3() {
         "--max-cost",
     );
     check(dir.path(), &["test", limit[0], limit[1]], 3, "--max-cost");
+
+    // With metadata, the program is run in another way, to show where it was
+    fs::write(
+        dir.path().join("src/main.rue"),
+        "fn main() -> Int {\n    1\n}\n",
+    )
+    .unwrap();
+    check(
+        dir.path(),
+        &["build", "--debug", "--debug-metadata=main.debug"],
+        0,
+        "",
+    );
+    check(
+        dir.path(),
+        &[
+            "debug",
+            "(+ (q . 1) (q . 1))",
+            "--debug-metadata",
+            "main.debug",
+            limit[0],
+            limit[1],
+        ],
+        3,
+        "--max-cost",
+    );
 }
 
 /// A test that failed is an answer, so it decides the code even if another test ran out of cost.

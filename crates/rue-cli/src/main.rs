@@ -16,7 +16,9 @@ use clvmr::{
 };
 use colored::Colorize;
 use rue_clvm::{assemble_for, disassemble_program_for, disassemble_value};
-use rue_compiler::{CompiledExport, CompiledTest, Compiler, FileTree, clvm_target, normalize_path};
+use rue_compiler::{
+    CompiledExport, CompiledTest, Compiler, Error, FileTree, clvm_target, normalize_path,
+};
 use rue_diagnostic::{
     Diagnostic, DiagnosticSeverity, ForbiddenBy, LineIndex, Lint, LintGroup, LintLevel, LintLevels,
     LintName, SourceKind,
@@ -535,6 +537,10 @@ fn load_project(
         exit_wrong_call("Project version mismatch");
     }
 
+    // A file that the project has but that can't be read is an ordinary failure, unlike an
+    // entrypoint that isn't there
+    fs::metadata(&project.entrypoint).map_err(|error| wrong_call(Error::Io(error)))?;
+
     let mut ctx = Compiler::new(project.options);
 
     let tree = FileTree::compile_path(&mut ctx, &project.entrypoint, &mut HashMap::new())?;
@@ -870,10 +876,12 @@ fn compile_main(
     debug_metadata: bool,
 ) -> Result<Option<(NodePtr, Option<Vec<u8>>)>> {
     Ok(if debug_metadata {
-        tree.main_with_debug_metadata(ctx, allocator, path, base_path.to_path_buf())?
+        tree.main_with_debug_metadata(ctx, allocator, path, base_path.to_path_buf())
+            .map_err(compile_error)?
             .map(|(ptr, metadata)| (ptr, Some(metadata)))
     } else {
-        tree.main(ctx, allocator, path, base_path.to_path_buf())?
+        tree.main(ctx, allocator, path, base_path.to_path_buf())
+            .map_err(compile_error)?
             .map(|ptr| (ptr, None))
     })
 }
@@ -890,10 +898,22 @@ fn compile_exports(
     debug_metadata: bool,
 ) -> Result<Vec<CompiledExport>> {
     Ok(if debug_metadata {
-        tree.exports_with_debug_metadata(ctx, allocator, path, export, base_path)?
+        tree.exports_with_debug_metadata(ctx, allocator, path, export, base_path)
+            .map_err(compile_error)?
     } else {
-        tree.exports(ctx, allocator, path, export, base_path)?
+        tree.exports(ctx, allocator, path, export, base_path)
+            .map_err(compile_error)?
     })
+}
+
+/// The error for a program that couldn't be compiled, which is a wrong call if it's for a file that
+/// isn't one of the project's source files.
+fn compile_error(error: Error) -> anyhow::Error {
+    if let Error::SourceNotFound(_) = error {
+        wrong_call(error)
+    } else {
+        error.into()
+    }
 }
 
 /// The path of the debug metadata sidecar of a program, which is the path of the program with
