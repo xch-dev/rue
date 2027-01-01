@@ -6,7 +6,9 @@ use rue_diagnostic::DiagnosticKind;
 use rue_hir::{Block, Hir, Mappings, SymbolId, Value, control_fallthroughs};
 use rue_types::{Type, TypeId, Union};
 
-use crate::{Branches, Compiler, InlineBranch, compile_branching_expr, compile_expr};
+use crate::{
+    Branches, Compiler, InlineBranch, compile_branching_expr, compile_expr, condition_hole_expected,
+};
 
 /// Compiles an `if` expression. If its branches are blocks of a given kind (see
 /// [`compile_branching_expr`]), such as the branches of a statement, so are those of the `else if`
@@ -19,7 +21,7 @@ pub fn compile_if_expr(
     branches: Option<Branches>,
 ) -> (Value, Option<Mappings>) {
     let condition = if let Some(condition) = expr.condition() {
-        let value = compile_expr(ctx, &condition, None);
+        let value = compile_expr(ctx, &condition, condition_hole_expected(&condition, ctx));
         ctx.check_condition(condition.syntax(), value.ty);
         value
     } else {

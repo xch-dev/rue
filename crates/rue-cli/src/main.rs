@@ -38,6 +38,9 @@ pub enum Command {
     Init(InitArgs),
     /// Compile a file, or the project
     Build(BuildArgs),
+    /// Report the errors and warnings of a file, or the project, without generating code, which
+    /// has a few errors of its own
+    Check(CheckArgs),
     /// Run the tests of a file, or of the project
     Test(TestArgs),
     /// Run a compiled program with a solution, and print its output
@@ -85,6 +88,19 @@ pub struct BuildArgs {
     /// Print help
     #[clap(long, action = clap::ArgAction::Help)]
     help: Option<bool>,
+}
+
+#[derive(Debug, Parser)]
+pub struct CheckArgs {
+    file: Option<String>,
+    /// Report holes (`?`) as warnings instead of errors. `rue build` and `rue test` always refuse
+    /// a program with holes
+    #[clap(long)]
+    allow_holes: bool,
+    #[clap(flatten)]
+    target: TargetArgs,
+    #[clap(flatten)]
+    lints: LintArgs,
 }
 
 #[derive(Debug, Parser)]
@@ -336,6 +352,7 @@ fn main() -> Result<()> {
     match args {
         Command::Init(args) => init(args),
         Command::Build(args) => build(args),
+        Command::Check(args) => check(&args),
         Command::Test(args) => test(args),
         Command::Debug(args) => {
             println!("{}", debug(args)?);
@@ -490,7 +507,7 @@ fn init(args: InitArgs) -> Result<()> {
     Ok(())
 }
 
-/// A project that `rue build` or `rue test` compiled without errors.
+/// A project that `rue build`, `rue check` or `rue test` compiled without errors.
 struct LoadedProject {
     manifest: Option<Manifest>,
     entrypoint: PathBuf,
@@ -502,12 +519,14 @@ struct LoadedProject {
 
 /// Finds the project that `file` (or the current directory) is in, applies the lint and target
 /// flags to it, and compiles it. It exits if there's no project, the project is pinned to another
-/// compiler version, or there are errors, which it reports.
+/// compiler version, or there are errors, which it reports. Holes (`?`) are errors unless
+/// `allow_holes` is set, which only `rue check` can do.
 fn load_project(
     file: Option<&str>,
     debug: bool,
     lints: &LintArgs,
     target: TargetArgs,
+    allow_holes: bool,
 ) -> Result<LoadedProject> {
     let search_path = &Path::new(file.unwrap_or(".")).canonicalize()?;
     let project = find_project(search_path, debug)?;
@@ -519,6 +538,7 @@ fn load_project(
 
     let lint_errors = configure_lints(&mut project, lints);
     target.apply(&mut project.options)?;
+    project.options.allow_holes = allow_holes;
 
     if project.manifest.as_ref().is_some_and(|manifest| {
         manifest
@@ -582,7 +602,13 @@ fn build(args: BuildArgs) -> Result<()> {
         mut ctx,
         tree,
         base_path,
-    } = load_project(args.file.as_deref(), args.debug, &args.lints, args.target)?;
+    } = load_project(
+        args.file.as_deref(),
+        args.debug,
+        &args.lints,
+        args.target,
+        false,
+    )?;
 
     let file_kind = args
         .file
@@ -939,6 +965,19 @@ fn single_debug_metadata_path(
     dir.join(format!("{name}.rue.debug.clvm.bin"))
 }
 
+/// Compiles the project and reports its diagnostics, without generating code.
+fn check(args: &CheckArgs) -> Result<()> {
+    load_project(
+        args.file.as_deref(),
+        false,
+        &args.lints,
+        args.target,
+        args.allow_holes,
+    )?;
+
+    Ok(())
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn test(args: TestArgs) -> Result<()> {
     let mut allocator = Allocator::new();
@@ -948,7 +987,7 @@ fn test(args: TestArgs) -> Result<()> {
         tree,
         base_path,
         ..
-    } = load_project(args.file.as_deref(), true, &args.lints, args.target)?;
+    } = load_project(args.file.as_deref(), true, &args.lints, args.target, false)?;
 
     let tests = tree.tests(&mut ctx, &mut allocator, None, None, &base_path, false)?;
 

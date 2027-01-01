@@ -67,11 +67,11 @@ pub(crate) fn convert_diagnostics(
             let start = diagnostic.start();
 
             let message = if in_source {
-                diagnostic.kind.to_string()
+                diagnostic.text()
             } else {
                 format!(
                     "{} (in {})",
-                    diagnostic.kind,
+                    diagnostic.text(),
                     diagnostic.srcloc.display(".".as_ref())
                 )
             };

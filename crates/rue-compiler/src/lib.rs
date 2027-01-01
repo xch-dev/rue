@@ -40,6 +40,8 @@ mod hex_int_tests;
 #[cfg(test)]
 mod hir_type_tests;
 #[cfg(test)]
+mod hole_tests;
+#[cfg(test)]
 mod import_pass_limit_tests;
 #[cfg(test)]
 mod import_tests;

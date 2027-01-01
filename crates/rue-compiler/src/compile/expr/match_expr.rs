@@ -13,8 +13,8 @@ use rue_types::{BuiltinTypes, Check, Type, TypeId, Union};
 
 use crate::{
     BoundValue, Branches, Compiler, CompletionContext, InlineBranch, SyntaxItemKind,
-    bind_unless_path, compile_branching_expr, compile_expr, compile_type, create_binding,
-    narrows_only_atoms,
+    bind_unless_path, compile_branching_expr, compile_expr, compile_type, condition_hole_expected,
+    create_binding, narrows_only_atoms,
 };
 
 /// Compiles a `match` expression into the `if` and `else if` chain of type guards that it's
@@ -525,7 +525,7 @@ fn compile_arm(
         });
 
         let value = if let Some(condition) = guard.condition() {
-            let value = compile_expr(ctx, &condition, None);
+            let value = compile_expr(ctx, &condition, condition_hole_expected(&condition, ctx));
             ctx.check_condition(condition.syntax(), value.ty);
             value
         } else {
