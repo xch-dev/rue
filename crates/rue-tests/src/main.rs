@@ -1,3 +1,5 @@
+mod speed;
+
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -27,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 const USAGE: &str = "\
-Usage: rue-tests [--bless] [FILTER]
+Usage: rue-tests [--bless | --time] [FILTER]
 
 Checks the .yaml snapshots under tests/ and examples/, std_tests.yaml, and the formatting of
 the .rue files in tests/, examples/ and crates/rue-compiler/src/std/. Reports each difference
@@ -39,6 +41,8 @@ Arguments:
 
 Options:
   --bless     Rewrite the snapshots and reformat the .rue files to match the current output
+  --time      Only print how many seconds it takes to compile each example and a few generated
+              programs, and the total, without checking anything
   -h, --help  Print this message";
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -46,6 +50,7 @@ struct Args {
     bless: bool,
     filter: Option<String>,
     help: bool,
+    time: bool,
 }
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
@@ -54,6 +59,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
     for arg in args {
         match arg.as_str() {
             "--bless" => parsed.bless = true,
+            "--time" => parsed.time = true,
             "-h" | "--help" => parsed.help = true,
             _ if arg.starts_with('-') => return Err(format!("unknown option `{arg}`")),
             _ if parsed.filter.is_some() => {
@@ -63,6 +69,10 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
             }
             _ => parsed.filter = Some(arg),
         }
+    }
+
+    if parsed.bless && parsed.time {
+        return Err("`--bless` can't be used with `--time`".to_string());
     }
 
     Ok(parsed)
@@ -152,6 +162,11 @@ fn main() -> Result<()> {
 
     if args.help {
         println!("{USAGE}");
+        return Ok(());
+    }
+
+    if args.time {
+        speed::run(Path::new("."), args.filter.as_deref())?;
         return Ok(());
     }
 
@@ -1152,10 +1167,18 @@ mod tests {
                 ..Args::default()
             })
         );
+        assert_eq!(
+            args(&["--time"]),
+            Ok(Args {
+                time: true,
+                ..Args::default()
+            })
+        );
+        assert!(args(&["--bless", "--time"]).is_err());
         let both = Args {
             bless: true,
             filter: Some("casting".to_string()),
-            help: false,
+            ..Args::default()
         };
         assert_eq!(args(&["--bless", "casting"]), Ok(both.clone()));
         assert_eq!(args(&["casting", "--bless"]), Ok(both));

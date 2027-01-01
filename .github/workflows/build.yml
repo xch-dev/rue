@@ -87,6 +87,46 @@ jobs:
           cargo nextest run --all-features --workspace --profile ci
           -E '${{ matrix.filter }}'
 
+  # Compares how long compiling takes with the branch that the pull request is for, and fails if
+  # it's more than twice as slow. Both are timed in the same job, since runners differ in speed.
+  # It isn't one of the required checks.
+  speed:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Checkout base
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      # The test jobs' cache has the dependencies. It isn't saved, since this builds less than they do
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: false
+
+      - name: Compare
+        run: |
+          set -euo pipefail
+          # The dependencies are only built once, since both use the same target directory
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          if ! grep -q -- '--time' base/crates/rue-tests/src/main.rs; then
+            echo "The base can't be timed yet"
+            exit 0
+          fi
+          cargo run --locked --package rue-tests -- --time | tee /tmp/new.log
+          (cd base && cargo run --locked --package rue-tests -- --time) | tee /tmp/base.log
+          new=$(awk '/^total_seconds: / { print $2 }' /tmp/new.log)
+          base=$(awk '/^total_seconds: / { print $2 }' /tmp/base.log)
+          echo "${new}s, and ${base}s before this change"
+          awk -v new="$new" -v base="$base" 'BEGIN { exit !(base > 0 && new > 0 && new <= base * 2) }'
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 30
