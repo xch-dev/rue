@@ -23,9 +23,7 @@ pub(crate) fn stringify_substituted(arena: &Arena<Type>, id: TypeId) -> String {
     Stringifier::new(arena).write(id)
 }
 
-/// What's written for a type, or a part of one, that couldn't be compiled. An error has been
-/// reported for whatever it was, so a diagnostic that would show this is left out instead.
-pub const UNRESOLVED: &str = "{unresolved}";
+pub use rue_diagnostic::UNRESOLVED;
 
 /// What's written in place of the parts of a type that [`stringify_bounded`] leaves out.
 pub const ELIDED: &str = "...";

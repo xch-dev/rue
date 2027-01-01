@@ -1290,7 +1290,7 @@ fn diagnostic(
 ) -> Diagnostic {
     let srcloc = &diagnostic.srcloc;
 
-    let mut message = diagnostic.kind.to_string();
+    let mut message = diagnostic.text();
     let mut related_information = Vec::new();
 
     // Notes that point to a file are shown at that location if the client supports it, and the

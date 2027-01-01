@@ -341,19 +341,19 @@ pub fn compile_binary_expr(ctx: &mut Compiler, binary: &AstBinaryExpr) -> Value 
             let independent = narrows_only_atoms(ctx, &left.then_map);
             let right = right(ctx, Some(left.then_map.clone()));
 
-            let left_hole = ctx.is_unresolved(left.ty);
-            let right_hole = ctx.is_unresolved(right.ty);
-            if left_hole && right_hole {
+            let left_unresolved = ctx.is_unresolved(left.ty);
+            let right_unresolved = ctx.is_unresolved(right.ty);
+            if left_unresolved && right_unresolved {
                 debug!("Unresolved binary expr operands");
                 return ctx.unresolved();
             }
 
-            // A hole operand doesn't drop the other operand's narrowing: the result is still
+            // An unresolved operand (a hole, or one with an error) doesn't drop the other operand's narrowing: the result is still
             // a Bool, and a truthy result still implies both operands held. The resolved
             // operand decides whether this is the Bool `&&` at all.
-            let resolved = if left_hole { right.ty } else { left.ty };
+            let resolved = if left_unresolved { right.ty } else { left.ty };
             if ctx.is_assignable(resolved, ctx.builtins().types.bool) {
-                if !left_hole && !right_hole {
+                if !left_unresolved && !right_unresolved {
                     ctx.assign_type(&op, right.ty, ctx.builtins().types.bool);
                 }
                 let hir = ctx.alloc_hir(Hir::Binary(BinaryOp::And, left.hir, right.hir));
@@ -375,18 +375,18 @@ pub fn compile_binary_expr(ctx: &mut Compiler, binary: &AstBinaryExpr) -> Value 
             let independent = narrows_only_atoms(ctx, &left.else_map);
             let right = right(ctx, Some(left.else_map.clone()));
 
-            let left_hole = ctx.is_unresolved(left.ty);
-            let right_hole = ctx.is_unresolved(right.ty);
-            if left_hole && right_hole {
+            let left_unresolved = ctx.is_unresolved(left.ty);
+            let right_unresolved = ctx.is_unresolved(right.ty);
+            if left_unresolved && right_unresolved {
                 debug!("Unresolved binary expr operands");
                 return ctx.unresolved();
             }
 
-            // As with `&&`, a hole operand keeps the resolved operand's narrowing: a falsy
+            // As with `&&`, an unresolved operand keeps the resolved operand's narrowing: a falsy
             // result still implies both operands were falsy.
-            let resolved = if left_hole { right.ty } else { left.ty };
+            let resolved = if left_unresolved { right.ty } else { left.ty };
             if ctx.is_assignable(resolved, ctx.builtins().types.bool) {
-                if !left_hole && !right_hole {
+                if !left_unresolved && !right_unresolved {
                     ctx.assign_type(&op, right.ty, ctx.builtins().types.bool);
                 }
                 let hir = ctx.alloc_hir(Hir::Binary(BinaryOp::Or, left.hir, right.hir));
@@ -407,17 +407,17 @@ pub fn compile_binary_expr(ctx: &mut Compiler, binary: &AstBinaryExpr) -> Value 
             let left = left(ctx);
             let right = right(ctx, None);
 
-            let left_hole = ctx.is_unresolved(left.ty);
-            let right_hole = ctx.is_unresolved(right.ty);
-            if left_hole && right_hole {
+            let left_unresolved = ctx.is_unresolved(left.ty);
+            let right_unresolved = ctx.is_unresolved(right.ty);
+            if left_unresolved && right_unresolved {
                 debug!("Unresolved binary expr operands");
                 return ctx.unresolved();
             }
 
-            // A hole operand doesn't drop the other operand's narrowing; the resolved operand
+            // An unresolved operand (a hole, or one with an error) doesn't drop the other operand's narrowing; the resolved operand
             // decides which overload this is
-            let resolved = if left_hole { right.ty } else { left.ty };
-            let both_resolved = !left_hole && !right_hole;
+            let resolved = if left_unresolved { right.ty } else { left.ty };
+            let both_resolved = !left_unresolved && !right_unresolved;
 
             if ctx.is_assignable(resolved, ctx.builtins().types.bool) {
                 if both_resolved {
@@ -444,16 +444,16 @@ pub fn compile_binary_expr(ctx: &mut Compiler, binary: &AstBinaryExpr) -> Value 
             let left = left(ctx);
             let right = right(ctx, None);
 
-            let left_hole = ctx.is_unresolved(left.ty);
-            let right_hole = ctx.is_unresolved(right.ty);
-            if left_hole && right_hole {
+            let left_unresolved = ctx.is_unresolved(left.ty);
+            let right_unresolved = ctx.is_unresolved(right.ty);
+            if left_unresolved && right_unresolved {
                 debug!("Unresolved binary expr operands");
                 return ctx.unresolved();
             }
 
             // As with `&`, the resolved operand decides the overload and keeps its narrowing
-            let resolved = if left_hole { right.ty } else { left.ty };
-            let both_resolved = !left_hole && !right_hole;
+            let resolved = if left_unresolved { right.ty } else { left.ty };
+            let both_resolved = !left_unresolved && !right_unresolved;
 
             if ctx.is_assignable(resolved, ctx.builtins().types.bool) {
                 if both_resolved {

@@ -448,7 +448,16 @@ fn compile_spreads(
 
         let is_struct = is_instance(ctx, value.ty, struct_type);
 
-        if !is_struct && !ctx.is_unresolved(value.ty) {
+        // In `if a { ? } else { point }`, only the hole isn't known to be the struct
+        let variants = match ctx.ty(value.ty).clone() {
+            Type::Union(union) => union.types,
+            _ => vec![value.ty],
+        };
+        let is_wrong = variants
+            .into_iter()
+            .any(|ty| !ctx.is_unresolved(ty) && !is_instance(ctx, ty, struct_type));
+
+        if !is_struct && is_wrong {
             let from = ctx.type_name(value.ty);
             let to = ctx.type_name(struct_type.semantic);
             ctx.diagnostic(node.syntax(), DiagnosticKind::StructSpreadType(from, to));

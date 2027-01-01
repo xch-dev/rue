@@ -2,6 +2,9 @@ use std::{fmt::Write, path::Path};
 
 use crate::{DiagnosticKind, DiagnosticSeverity, LineCol, Lint, Note, SrcLoc, Suggestion};
 
+/// How the type of something that couldn't be compiled is written.
+pub const UNRESOLVED: &str = "{unresolved}";
+
 #[derive(Debug, Clone)]
 pub struct Diagnostic {
     pub srcloc: SrcLoc,
@@ -65,12 +68,51 @@ impl Diagnostic {
         message
     }
 
+    /// What the diagnostic says, without where it is. The type of a hole is written as `?`, like
+    /// the hole itself, where the kind has [`UNRESOLVED`]. A string in a type is written in
+    /// quotes, and is left as it is.
+    pub fn text(&self) -> String {
+        let message = self.kind.to_string();
+        let mut text = String::with_capacity(message.len());
+        let mut in_string = false;
+        let mut rest = message.as_str();
+
+        while let Some(char) = rest.chars().next() {
+            if !in_string && let Some(after) = rest.strip_prefix(UNRESOLVED) {
+                text.push('?');
+                rest = after;
+                continue;
+            }
+
+            // The character after a backslash in a string doesn't end it
+            let count = if in_string && char == '\\' { 2 } else { 1 };
+            let end = rest
+                .char_indices()
+                .nth(count)
+                .map_or(rest.len(), |(index, _)| index);
+
+            if char == '"' {
+                in_string = !in_string;
+            }
+
+            text.push_str(&rest[..end]);
+            rest = &rest[end..];
+        }
+
+        text
+    }
+
+    /// Whether it shows a type with a part that couldn't be compiled, or that's a hole.
+    pub fn shows_unresolved(&self) -> bool {
+        self.text() != self.kind.to_string()
+    }
+
     pub fn message(&self, relative_to: &Path) -> String {
         let start = self.start();
 
         format!(
             "{} at {}:{}",
-            self.kind,
+            self.text(),
             self.srcloc.source.kind.display(relative_to),
             start
         )

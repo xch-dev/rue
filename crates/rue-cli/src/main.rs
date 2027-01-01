@@ -38,8 +38,8 @@ pub enum Command {
     Init(InitArgs),
     /// Compile a file, or the project
     Build(BuildArgs),
-    /// Compile a file, or the project, without writing the program, and report its errors and
-    /// warnings
+    /// Report the errors and warnings of a file, or the project, without generating code, which
+    /// has a few errors of its own
     Check(CheckArgs),
     /// Run the tests of a file, or of the project
     Test(TestArgs),

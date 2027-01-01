@@ -18,13 +18,24 @@ use crate::{
 };
 
 pub(crate) fn evaluate_const_exprs(ctx: &mut Compiler) {
-    // An allowed hole is only a warning, but there's still no value to evaluate
-    if ctx.has_errors() || ctx.options().allow_holes && ctx.first_placeholder().is_some() {
+    if ctx.has_errors() {
         return;
     }
 
     let const_exprs = ctx.const_exprs().collect::<Vec<_>>();
     let mut states = HashMap::new();
+
+    // An allowed hole is only a warning, but the const expressions that need it have no value.
+    // They're all found before any is evaluated, since one that fails is given a value
+    if ctx.options().allow_holes && ctx.first_placeholder().is_some() {
+        for &hir in &const_exprs {
+            let root = const_root(ctx, hir);
+
+            if has_reachable_unresolved(ctx, root) {
+                states.insert(hir, ConstState::Failed);
+            }
+        }
+    }
 
     for hir in const_exprs {
         evaluate_const(ctx, &mut states, hir);

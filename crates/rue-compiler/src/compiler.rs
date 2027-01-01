@@ -541,10 +541,15 @@ impl Compiler {
 
         // A diagnostic that shows a type with a part that couldn't be compiled only follows from
         // the error that was reported for that part, as long as there is one that doesn't
-        if diagnostics.iter().any(is_root_error) {
+        let has_root_error = diagnostics.iter().any(is_root_error);
+
+        // A hole fits any type, so an error that shows one is about the rest of the code, and
+        // filling the hole in wouldn't fix it. A lint could be different once it's filled in
+        if has_root_error || diagnostics.iter().any(is_hole) {
             diagnostics.retain(|diagnostic| {
-                matches!(diagnostic.kind, DiagnosticKind::Hole(..))
-                    || !mentions_unresolved(diagnostic)
+                is_hole(diagnostic)
+                    || !diagnostic.shows_unresolved()
+                    || !has_root_error && diagnostic.lint().is_none()
             });
         }
 
@@ -2465,16 +2470,17 @@ struct NamedGeneric {
     note: Option<Note>,
 }
 
-/// Whether the diagnostic is an error that doesn't only follow from another one. A lint that's
-/// an error isn't one that a type couldn't be compiled because of.
-fn is_root_error(diagnostic: &Diagnostic) -> bool {
-    if matches!(diagnostic.kind, DiagnosticKind::Hole(..)) {
-        return true;
-    }
+fn is_hole(diagnostic: &Diagnostic) -> bool {
+    matches!(diagnostic.kind, DiagnosticKind::Hole(..))
+}
 
+/// Whether the diagnostic is an error, other than a hole, that doesn't only follow from another
+/// one. A lint that's an error isn't one that a type couldn't be compiled because of.
+fn is_root_error(diagnostic: &Diagnostic) -> bool {
     diagnostic.severity == DiagnosticSeverity::Error
+        && !is_hole(diagnostic)
         && diagnostic.kind.lint().is_none()
-        && !mentions_unresolved(diagnostic)
+        && !diagnostic.shows_unresolved()
 }
 
 /// Whether a diagnostic's message shows the type with the given name, on its own or as part of
@@ -2495,29 +2501,6 @@ pub(crate) fn names_type(ty: &str, name: &str) -> bool {
         !ty[..start].ends_with(is_part_of_name)
             && !ty[start + name.len()..].starts_with(is_part_of_name)
     })
-}
-
-/// Whether the diagnostic shows a type with a part that couldn't be compiled, which is written as
-/// [`rue_types::UNRESOLVED`]. A string in a type is written in quotes, so it isn't that.
-fn mentions_unresolved(diagnostic: &Diagnostic) -> bool {
-    let message = diagnostic.kind.to_string();
-    let mut in_string = false;
-    let mut chars = message.char_indices();
-
-    while let Some((index, char)) = chars.next() {
-        match char {
-            '\\' if in_string => {
-                chars.next();
-            }
-            '"' => in_string = !in_string,
-            _ if !in_string && message[index..].starts_with(rue_types::UNRESOLVED) => {
-                return true;
-            }
-            _ => {}
-        }
-    }
-
-    false
 }
 
 /// The range of a node without any whitespace or comments at its start or end.

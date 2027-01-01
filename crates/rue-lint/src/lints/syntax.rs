@@ -272,6 +272,7 @@ fn is_atomic(expr: &AstExpr) -> bool {
         expr,
         AstExpr::PathExpr(_)
             | AstExpr::LiteralExpr(_)
+            | AstExpr::HoleExpr(_)
             | AstExpr::FunctionCallExpr(_)
             | AstExpr::FieldAccessExpr(_)
             | AstExpr::IndexExpr(_)

@@ -30,7 +30,7 @@ pub fn compile_hole_expr(
             ", expected a value of type `{}`",
             ctx.type_name(ty).replace(rue_types::UNRESOLVED, "?")
         ),
-        None => " (nothing constrains the type here)".to_string(),
+        None => ", and the type needed here isn't known".to_string(),
     };
 
     // The value names in scope, innermost scope first, so that a shadowed name is listed with the

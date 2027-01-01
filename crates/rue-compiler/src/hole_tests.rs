@@ -88,7 +88,7 @@ fn a_hole_is_a_warning_when_allowed() {
     assert!(!compiled.has_errors());
 }
 
-/// Without an expected type at the hole, the diagnostic says that nothing constrains it, and a
+/// Without an expected type at the hole, the diagnostic says that it isn't known, and a
 /// binding whose value is a hole is shown with `?` as its type.
 #[test]
 fn a_hole_without_an_expected_type() {
@@ -101,7 +101,7 @@ fn a_hole_without_an_expected_type() {
     assert_eq!(holes.len(), 2, "{:?}", compiled.diagnostics);
     assert_eq!(
         holes[0].kind.to_string(),
-        "a hole `?` (nothing constrains the type here)"
+        "a hole `?`, and the type needed here isn't known"
     );
     assert_eq!(holes[0].notes[0].message, "in scope: `main: fn() -> Int`");
     assert_eq!(
@@ -244,13 +244,117 @@ fn a_hole_expecting_a_type_with_another_hole_is_still_reported() {
     }
 }
 
-/// An error that's only there because part of a type is a hole is left out, even when the hole is
-/// only a warning.
+/// The errors that aren't holes, as they're shown.
+fn other_errors(compiled: &Compiled) -> Vec<String> {
+    compiled
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.severity == DiagnosticSeverity::Error
+                && !matches!(diagnostic.kind, DiagnosticKind::Hole(..))
+        })
+        .map(Diagnostic::text)
+        .collect()
+}
+
+/// A hole fits any type, so an error that shows a type with a hole in it is about the rest of the
+/// type. It's reported, since no value for the hole would fix it.
 #[test]
-fn an_allowed_hole_hides_the_errors_that_follow_from_it() {
-    let compiled = compile("fn main() -> Int {\n    let l = (?, 1);\n    l\n}\n", true);
-    assert_eq!(holes(&compiled).len(), 1, "{:?}", compiled.diagnostics);
-    assert!(!compiled.has_errors(), "{:?}", compiled.diagnostics);
+fn a_hole_does_not_hide_other_errors() {
+    for (source, expected) in [
+        (
+            "fn sum(list: List<Int>) -> Int { list is nil; 1 }\nfn main() -> Int { sum([1, ?, \"x\"]) }",
+            "Cannot assign `(1, (?, (\"x\", nil)))` to `List<Int>` without a cast, since they are semantically different",
+        ),
+        (
+            "fn take(pair: (Int, Int)) -> Int { pair.first }\nfn main() -> Int { take((?, \"hello\")) }",
+            "Cannot assign `(?, \"hello\")` to `(Int, Int)` without a cast, since they are semantically different",
+        ),
+        (
+            "fn main() -> Int { let l = (?, 1); l.nope }",
+            "Unknown field `nope` on type `(?, 1)`",
+        ),
+        (
+            "fn main() -> Int { let l = (?, 1); l }",
+            "Cannot assign `(?, 1)` to `Int`, since they are incompatible",
+        ),
+        (
+            "fn main() -> Int { if 5 && ? { 1 } else { 0 } }",
+            "Cannot use `&&` operator with `5` and `?`",
+        ),
+        (
+            "fn main() -> Int { if ? || 5 { 1 } else { 0 } }",
+            "Cannot use `||` operator with `?` and `5`",
+        ),
+    ] {
+        for allow_holes in [false, true] {
+            let compiled = compile(source, allow_holes);
+            assert_eq!(holes(&compiled).len(), 1, "{source}");
+            assert_eq!(other_errors(&compiled), [expected], "{source}");
+        }
+    }
+}
+
+/// An error that follows from another one, rather than from a hole, is still left out.
+#[test]
+fn a_hole_does_not_bring_back_errors_that_follow_from_others() {
+    let compiled = compile(
+        "fn main() -> Int { let l = (missing, 1); let m = (?, l); m }",
+        true,
+    );
+    assert_eq!(holes(&compiled).len(), 1);
+    assert_eq!(other_errors(&compiled), ["Undeclared symbol `missing`"]);
+
+    let compiled = compile(
+        "fn main(n: Int) -> Int { if missing & n { 1 } else { 0 } }",
+        false,
+    );
+    assert_eq!(
+        other_errors(&compiled),
+        [
+            "Undeclared symbol `missing`",
+            "Cannot assign `Int` to `Bool` without a type guard, since the value isn't always a valid `Bool`"
+        ]
+    );
+}
+
+/// A hole in one branch doesn't stop the value from being spread as the struct that it is in the
+/// other.
+#[test]
+fn a_hole_in_a_branch_can_be_spread() {
+    let source = |other: &str| {
+        format!(
+            "struct Point {{ x: Int, y: Int }}\nfn main(a: Bool, point: Point) -> Point {{ Point {{ ...if a {{ ? }} else {{ {other} }}, y: 5 }} }}"
+        )
+    };
+    let compiled = compile(&source("point"), true);
+    assert_eq!(holes(&compiled).len(), 1);
+    assert_eq!(other_errors(&compiled), [""; 0]);
+
+    let compiled = compile(&source("1"), true);
+    assert_eq!(other_errors(&compiled).len(), 1);
+}
+
+/// Only the const expressions that need the hole's value aren't evaluated.
+#[test]
+fn a_hole_does_not_stop_other_const_expressions() {
+    let compiled = compile(
+        "const BAD: Int = const { 1 / 0 };\nfn main() -> Int { BAD + ? }",
+        true,
+    );
+    assert_eq!(holes(&compiled).len(), 1);
+    assert_eq!(
+        other_errors(&compiled),
+        ["Const expression failed to evaluate: Division by zero"]
+    );
+
+    // `B` would divide by zero if `A` were evaluated as something else
+    let compiled = compile(
+        "const A: Int = const { ? };\nconst B: Int = const { 1 / A };\nfn main() -> Int { B }",
+        true,
+    );
+    assert_eq!(holes(&compiled).len(), 1);
+    assert_eq!(other_errors(&compiled), [""; 0]);
 }
 
 /// A bare hole as a condition reports `Bool` as the expected type.
@@ -345,7 +449,7 @@ fn a_hole_in_a_logic_operator_keeps_the_other_operands_narrowing() {
 }
 
 /// The operands of `&&` and `||` are always Bools, so a hole there is reported with that
-/// expected type rather than "nothing constrains the type here".
+/// expected type rather than without one.
 #[test]
 fn a_hole_in_a_logic_operator_is_expected_to_be_a_bool() {
     let compiled = compile(
@@ -360,22 +464,12 @@ fn a_hole_in_a_logic_operator_is_expected_to_be_a_bool() {
     );
 }
 
-/// A hole on both sides still leaves the expression unresolved, and a resolved operand that
-/// isn't a Bool still makes the operator an error.
+/// Holes on both sides are both reported.
 #[test]
-fn a_hole_in_a_logic_operator_does_not_hide_type_errors() {
+fn holes_on_both_sides_of_a_logic_operator() {
     let compiled = compile(
         "fn main() -> Int {\n    if ? && ? { 1 } else { 0 }\n}\n",
         true,
     );
     assert_eq!(holes(&compiled).len(), 2);
-
-    // `5 && ?`: the resolved operand isn't a Bool, so the operator doesn't apply. The error
-    // mentions the unresolved type and is filtered like any diagnostic that does; the hole
-    // itself is still reported.
-    let compiled = compile(
-        "fn main() -> Int {\n    if 5 && ? { 1 } else { 0 }\n}\n",
-        true,
-    );
-    assert_eq!(holes(&compiled).len(), 1);
 }
