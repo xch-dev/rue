@@ -87,6 +87,58 @@ jobs:
           cargo nextest run --all-features --workspace --profile ci
           -E '${{ matrix.filter }}'
 
+  # Compares how long compiling takes before and after a pull request, and fails if it's more than
+  # twice as slow. Both are timed in the same job, since runners differ in speed. It isn't one of
+  # the required checks.
+  speed:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # This is the pull request merged into its base, whose first parent is the base
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+
+      # The test jobs' cache has the dependencies. It isn't saved, since this builds less than they do
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+          save-if: false
+
+      - name: Compare
+        run: |
+          set -euo pipefail
+          git worktree add --detach base HEAD^1
+          if ! grep -q -- '--time' base/crates/rue-tests/src/main.rs; then
+            echo "The base can't be timed yet"
+            exit 0
+          fi
+
+          # Each needs a target directory of its own. Cargo can't tell two copies of a workspace
+          # apart, so with the same one it would take the first one's build for the second. The
+          # copy has the cached dependencies.
+          mkdir -p target
+          cp -a target target-base
+          cargo build --locked --package rue-tests --bin rue-tests
+          (cd base && cargo build --locked --package rue-tests --bin rue-tests --target-dir ../target-base)
+
+          # Both compile the base's examples, so that adding an example doesn't count as slower.
+          # They take turns, so that a slow moment on the runner affects both.
+          cd base
+          for _ in 1 2 3; do
+            ../target/debug/rue-tests --time | tee -a ../new.log
+            ../target-base/debug/rue-tests --time | tee -a ../base.log
+          done
+
+          fastest() { awk '/^total_seconds: / { print $2 }' "$1" | sort -n | head -n 1; }
+          new=$(fastest ../new.log)
+          base=$(fastest ../base.log)
+          echo "${new}s, and ${base}s before this change"
+          awk -v new="$new" -v base="$base" 'BEGIN { exit !(base > 0 && new > 0 && new <= base * 2) }'
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 30

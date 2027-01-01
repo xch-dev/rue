@@ -127,6 +127,9 @@ cargo run -p rue-tests --release -- [filter]
 # Rewrite the snapshots, and reformat the .rue files, to match the current output
 cargo run -p rue-tests --release -- --bless [filter]
 
+# Print how long the examples and a few large programs take to compile
+cargo run -p rue-tests --release -- --time [filter]
+
 # Lint and format
 cargo clippy --workspace --all-targets
 cargo fmt --all
