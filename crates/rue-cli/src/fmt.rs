@@ -14,6 +14,8 @@ use rue_formatter::{FormatError, FormatOptions, format_source};
 use rue_options::find_project;
 use walkdir::WalkDir;
 
+use crate::exit::wrong_call;
+
 #[derive(Debug, Parser)]
 pub struct FmtArgs {
     #[clap(value_name = "PATH_OR_GLOB")]
@@ -37,7 +39,7 @@ fn format_files(
     format_source: impl Fn(&str, &FormatOptions) -> Result<String, FormatError>,
 ) -> Result<bool> {
     let current_dir = env::current_dir()?.canonicalize()?;
-    let targets = resolve_targets(&args.paths, &current_dir)?;
+    let targets = resolve_targets(&args.paths, &current_dir).map_err(wrong_call)?;
     let mut pending = Vec::new();
 
     // A file that can't be read, formatted or written shouldn't prevent formatting the rest of the
@@ -57,7 +59,8 @@ fn format_files(
             }
         };
         let options = find_project(&path, false)
-            .with_context(|| format!("Failed to resolve project for {}", path.display()))?
+            .with_context(|| format!("Failed to resolve project for {}", path.display()))
+            .map_err(wrong_call)?
             .map_or_else(FormatOptions::default, |project| project.format_options);
         let formatted = match format_source(&source, &options) {
             Ok(formatted) => formatted,
