@@ -25,9 +25,11 @@ use rue_lir::{ClvmTarget, DebugDialect};
 use rue_options::{CompilerOptions, Manifest, Project, find_project};
 
 mod compact;
+mod doc;
 mod fmt;
 mod trace;
 
+use doc::*;
 use fmt::*;
 use trace::{Sidecars, run_with_trace};
 
@@ -44,6 +46,8 @@ pub enum Command {
     Debug(DebugArgs),
     /// Format source files, or check that they're formatted
     Fmt(FmtArgs),
+    /// Show the documentation of an item in the standard library
+    Doc(DocArgs),
     /// List every lint and lint group, along with each lint's default level
     Lints,
 }
@@ -342,6 +346,10 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Fmt(args) => format(&args),
+        Command::Doc(args) => {
+            print!("{}", doc(&args)?);
+            Ok(())
+        }
         Command::Lints => {
             lints();
             Ok(())
