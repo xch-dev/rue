@@ -1,6 +1,6 @@
 //! Times how long the compiler takes to report the diagnostics of a program, which is what an
-//! editor waits for after each change. CI compares it with `main`, to catch a change that makes
-//! compiling much slower.
+//! editor waits for after each change. CI compares it before and after a pull request, to
+//! catch a change that makes compiling much slower.
 
 use std::{
     collections::HashMap,
