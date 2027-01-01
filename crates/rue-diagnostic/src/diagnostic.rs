@@ -29,6 +29,12 @@ impl Diagnostic {
         self.kind.lint()
     }
 
+    /// The code that identifies this kind of diagnostic: the name of the lint, or one such as
+    /// `E0001`.
+    pub fn code(&self) -> &'static str {
+        self.kind.code()
+    }
+
     pub fn start(&self) -> LineCol {
         self.srcloc.start()
     }

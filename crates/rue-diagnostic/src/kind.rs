@@ -449,6 +449,137 @@ pub enum DiagnosticKind {
 }
 
 impl DiagnosticKind {
+    /// The code that identifies this kind of diagnostic, whatever its message says: the name of the
+    /// lint for a lint, and a code such as `E0001` for anything else. A code never changes, so a new
+    /// kind takes the next one that was never used, wherever it is in the enum, and the code of a
+    /// removed kind isn't given to another.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Lint { lint, .. } => lint.name(),
+            Self::UnknownToken(..) => "E0001",
+            Self::MisplacedAttribute => "E0002",
+            Self::MisplacedInnerAttribute => "E0003",
+            Self::UnknownAttribute(..) => "E0004",
+            Self::MissingLintNames(..) => "E0005",
+            Self::ForbiddenLintOverride { .. } => "E0006",
+            Self::ForbiddenLintGroupOverride { .. } => "E0007",
+            Self::UnexpectedToken(..) => "E0008",
+            Self::UnparenthesizedStructInitializer(..) => "E0009",
+            Self::UnterminatedBlockComment => "E0010",
+            Self::UnterminatedString => "E0011",
+            Self::UnterminatedHex => "E0012",
+            Self::UnterminatedBinary => "E0013",
+            Self::UnterminatedOctal => "E0014",
+            Self::UnknownEscape(..) => "E0015",
+            Self::InvalidHexEscape => "E0016",
+            Self::HexEscapeOutOfRange => "E0017",
+            Self::InvalidUnicodeEscape => "E0018",
+            Self::InvalidUnicodeCodePoint => "E0019",
+            Self::NestingTooDeep(..) => "E0020",
+            Self::MissingFunctionBody => "E0021",
+            Self::AbsoluteExternalPath => "E0022",
+            Self::InvalidExternalExtension => "E0023",
+            Self::ExternalFromNonFileSource => "E0024",
+            Self::ExternalFileRead(..) => "E0025",
+            Self::InvalidExternalHex(..) => "E0026",
+            Self::InvalidExternalClvm(..) => "E0027",
+            Self::DuplicateSymbol(..) => "E0028",
+            Self::DuplicateType(..) => "E0029",
+            Self::NonContractiveType(..) => "E0030",
+            Self::NonRegularType(..) => "E0031",
+            Self::UndeclaredSymbol(..) => "E0032",
+            Self::UndeclaredType(..) => "E0033",
+            Self::PlaceholderType => "E0034",
+            Self::DuplicateField(..) => "E0035",
+            Self::DuplicateVariant(..) => "E0036",
+            Self::DuplicateDiscriminant(..) => "E0037",
+            Self::UndeclaredSubtypeField(..) => "E0038",
+            Self::ExpectedGenericArguments(..) => "E0039",
+            Self::MissingInitializerGenericArguments(..) => "E0040",
+            Self::IncompatibleType(..) => "E0041",
+            Self::UnassignableType(..) => "E0042",
+            Self::InferredFieldType(..) => "E0043",
+            Self::IncompatibleCast(..) => "E0044",
+            Self::UninhabitedCast(..) => "E0045",
+            Self::IncompatibleGuard(..) => "E0046",
+            Self::NonExhaustiveMatch(..) => "E0047",
+            Self::UnguardedAssignment(..) => "E0048",
+            Self::UnguardedCast(..) => "E0049",
+            Self::TypeCheckDepthExceeded => "E0050",
+            Self::TypeCheckTooLarge => "E0051",
+            Self::TypeComparisonTooComplex(..) => "E0052",
+            Self::RecursiveTypeCheck => "E0053",
+            Self::FunctionTypeCheck => "E0054",
+            Self::GenericTypeCheck => "E0055",
+            Self::IncompatibleBinaryOp(..) => "E0056",
+            Self::IncompatibleUnaryOp(..) => "E0057",
+            Self::MissingLetValue => "E0058",
+            Self::UnexpectedImplicitReturn => "E0059",
+            Self::StatementMatchArmValue => "E0060",
+            Self::MissingElse => "E0061",
+            Self::InlineStatementSharedRest => "E0062",
+            Self::UnexpectedExplicitReturn => "E0063",
+            Self::ReturnInExpressionBlock => "E0064",
+            Self::MissingReturn => "E0065",
+            Self::UnknownField(..) => "E0066",
+            Self::PathSeparatorInFirstSegment => "E0067",
+            Self::SubpathNotSupported(..) => "E0068",
+            Self::PrivateSymbol(..) => "E0069",
+            Self::PrivateType(..) => "E0070",
+            Self::PrivateReexport(..) => "E0071",
+            Self::ExpectedSymbol(..) => "E0072",
+            Self::ExpectedType(..) => "E0073",
+            Self::CannotReferenceModule(..) => "E0074",
+            Self::CannotReferenceBuiltin(..) => "E0075",
+            Self::GenericArgumentsOnSymbolReference => "E0076",
+            Self::NonStructInitializer(..) => "E0077",
+            Self::MissingRequiredFields(..) => "E0078",
+            Self::RecursiveFieldDefault(..) => "E0079",
+            Self::MisplacedStructSpread => "E0080",
+            Self::DuplicateStructSpread => "E0081",
+            Self::StructSpreadType(..) => "E0082",
+            Self::StructSpreadFieldType(..) => "E0083",
+            Self::CannotInferParameterType => "E0084",
+            Self::LambdaParameterCount(..) => "E0085",
+            Self::CannotDisambiguateFunctionTypes(..) => "E0086",
+            Self::InvalidFunctionCall(..) => "E0087",
+            Self::ExpectedArguments(..) => "E0088",
+            Self::CannotInferGeneric(..) => "E0089",
+            Self::ExpectedArgumentsBetween(..) => "E0090",
+            Self::ExpectedEvenArguments => "E0091",
+            Self::RequiresHardFork2(..) => "E0092",
+            Self::KeccakRequiresHardFork2(..) => "E0093",
+            Self::ExpectedOneArgumentEvenAdditional => "E0094",
+            Self::CannotDestructureParameter(..) => "E0095",
+            Self::NonFinalSpread(..) => "E0096",
+            Self::TreeFieldSpread => "E0097",
+            Self::UnexpectedSpread => "E0098",
+            Self::MissingSpread => "E0099",
+            Self::InvalidSpreadBuiltin => "E0100",
+            Self::SpreadListBuiltin(..) => "E0101",
+            Self::MissingField(..) => "E0102",
+            Self::CannotDestructurePair(..) => "E0103",
+            Self::CannotIndexPair(..) => "E0104",
+            Self::SliceWithoutBounds => "E0105",
+            Self::RecursiveInlineFunction(..) => "E0106",
+            Self::RecursiveConstant(..) => "E0107",
+            Self::ConstRuntimeDependency(..) => "E0108",
+            Self::ConstEvalFailed(..) => "E0109",
+            Self::ConstEvalCostExceeded(..) => "E0110",
+            Self::RecursiveConstExpr => "E0111",
+            Self::LoweringTooDeep(..) => "E0112",
+            Self::UnresolvedImport(..) => "E0113",
+            Self::ImportPassLimit(..) => "E0114",
+            Self::UnresolvedSuper => "E0115",
+            Self::SuperAfterNamedImport => "E0116",
+            Self::SuperAtEnd => "E0117",
+            Self::ProjectNotAtStart => "E0118",
+            Self::ProjectAtEnd => "E0119",
+            Self::AmbiguousImport(..) => "E0120",
+            Self::AmbiguousOuterImport(..) => "E0121",
+        }
+    }
+
     /// The lint this diagnostic was reported by, if any. Diagnostics that aren't lints are errors.
     pub fn lint(&self) -> Option<Lint> {
         match self {
@@ -479,5 +610,42 @@ fn parameters(count: usize) -> String {
         "1 parameter".to_string()
     } else {
         format!("{count} parameters")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    /// How many codes were ever given out. It only goes up.
+    const CODES: usize = 121;
+
+    /// The codes of kinds that were removed, which can't be used again.
+    const REMOVED: [&str; 0] = [];
+
+    #[test]
+    fn every_code_is_used_once() {
+        // `code` has an arm for every kind, or it wouldn't compile, and this reads them
+        let codes: Vec<&str> = include_str!("kind.rs")
+            .lines()
+            .filter_map(|line| line.trim().strip_suffix("\","))
+            .filter_map(|line| line.split_once(" => \""))
+            .map(|(_, code)| code)
+            .filter(|code| code.starts_with('E'))
+            .chain(REMOVED)
+            .collect();
+
+        let unique: BTreeSet<&str> = codes.iter().copied().collect();
+        assert_eq!(unique.len(), codes.len(), "two kinds have the same code");
+
+        let expected: BTreeSet<String> = (1..=CODES).map(|code| format!("E{code:04}")).collect();
+        assert!(
+            unique
+                .iter()
+                .copied()
+                .eq(expected.iter().map(String::as_str)),
+            "the codes aren't E0001 to E{CODES:04}: give a new kind the next one, and add the code of \
+             a removed kind to `REMOVED`"
+        );
     }
 }

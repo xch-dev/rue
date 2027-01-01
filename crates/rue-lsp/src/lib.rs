@@ -1345,9 +1345,7 @@ fn diagnostic(
             rue_diagnostic::DiagnosticSeverity::Error => DiagnosticSeverity::ERROR,
             rue_diagnostic::DiagnosticSeverity::Warning => DiagnosticSeverity::WARNING,
         }),
-        code: diagnostic
-            .lint()
-            .map(|lint| NumberOrString::String(lint.name().to_string())),
+        code: Some(NumberOrString::String(diagnostic.code().to_string())),
         ..Diagnostic::default()
     }
 }
@@ -1389,6 +1387,7 @@ fn manifest_diagnostics(path: &Path, project: &Project) -> Vec<Diagnostic> {
         range: offsets_to_range(&lines, &text, lint.span.start, lint.span.end),
         message: lint.kind().to_string(),
         severity: Some(DiagnosticSeverity::ERROR),
+        code: Some(NumberOrString::String(lint.kind().code().to_string())),
         ..Diagnostic::default()
     });
 
