@@ -7,7 +7,7 @@ use std::{
 use indexmap::{IndexMap, IndexSet};
 use rowan::TextRange;
 use rue_ast::{AstImportItem, AstImportPathSegment, AstNode};
-use rue_diagnostic::{DiagnosticKind, Name, Source};
+use rue_diagnostic::{DiagnosticKind, MAX_CANDIDATES, Name, Source, closest_matches};
 use rue_hir::{
     Declaration, Import, ImportId, ImportUser, Item, Items, Namespace, Scope, ScopeId, Symbol,
     SymbolId,
@@ -297,6 +297,11 @@ struct Failure {
     scope: ScopeId,
     namespaces: Vec<Namespace>,
     errors: Vec<(Name, DiagnosticKind)>,
+    /// Where to look for the names the failed lookup could have named, suggested on each of the
+    /// errors, and whether only module names are valid there (a segment with a path after it). None
+    /// for errors where the name is spelled right, such as a private item or a non-module with a
+    /// path after it. Computed only when the failure is reported, not on every resolution pass.
+    candidate_source: Option<(Base, bool)>,
 }
 
 impl Failure {
@@ -309,6 +314,7 @@ impl Failure {
                 name.clone(),
                 DiagnosticKind::UnresolvedImport(name.text().to_string()),
             )],
+            candidate_source: None,
         }
     }
 
@@ -343,8 +349,29 @@ impl Failure {
             scope,
             namespaces: items.iter().map(|item| item.namespace()).collect(),
             errors,
+            candidate_source: None,
         }
     }
+}
+
+/// The names that a failed import's lookup could have named, for suggesting what the import might
+/// have meant: what the module its path ends in exports, or, for a name imported without a path,
+/// the names visible where the import is written. Only module names are suggested for a segment
+/// with a path after it.
+fn import_candidates(ctx: &Compiler, base: Base, module_only: bool, name: &str) -> Vec<String> {
+    let namespaces: &[Namespace] = if module_only {
+        &[Namespace::Module]
+    } else {
+        &Namespace::ALL
+    };
+
+    let names = match base {
+        Base::Inner(scope) => ctx.exported_names(scope, namespaces),
+        Base::Local(scope) => ctx.visible_names(scope, namespaces),
+        Base::Member(scope) => ctx.module_names(scope, namespaces),
+    };
+
+    closest_matches(name, names, MAX_CANDIDATES)
 }
 
 /// An error in an import, which is reported once all imports are resolved.
@@ -531,7 +558,18 @@ pub fn resolve_imports(
         for (import, failure) in &cache.failed {
             if reported.contains(import) {
                 for (name, kind) in &failure.errors {
-                    ctx.diagnostic_name(name, kind.clone());
+                    let candidates = failure
+                        .candidate_source
+                        .map(|(base, module_only)| {
+                            import_candidates(ctx, base, module_only, name.text())
+                        })
+                        .unwrap_or_default();
+
+                    if candidates.is_empty() {
+                        ctx.diagnostic_name(name, kind.clone());
+                    } else if let Some(srcloc) = name.srcloc().cloned() {
+                        ctx.diagnostic_at(srcloc, kind.clone()).candidates = candidates;
+                    }
                 }
             }
         }
@@ -1553,12 +1591,19 @@ fn resolve_path(
                 DiagnosticKind::UndeclaredSymbol(name.text().to_string())
             };
 
+            // A segment that isn't found is suggested module names, since only a module can have a
+            // path after it. A name that's found but isn't a module is spelled right, so it gets
+            // no suggestion.
+            let candidate_source =
+                matches!(kind, DiagnosticKind::UndeclaredSymbol(_)).then_some((segment_base, true));
+
             resolution.failures.insert(
                 import_id,
                 Failure {
                     scope: import_scope,
                     namespaces: Namespace::ALL.to_vec(),
                     errors: vec![(name.clone(), kind)],
+                    candidate_source,
                 },
             );
             return false;
@@ -1867,7 +1912,15 @@ fn resolve_named_import(
             NamedItems::Private(items) => {
                 // A name with only private items is reported as private rather than unresolved
                 let module = import.path.last().unwrap().text();
-                let failure = Failure::private(import_scope, item, module, &items);
+                let mut failure = Failure::private(import_scope, item, module, &items);
+                // What the module exports is suggested when the name is missing; when it's only
+                // private, the name is spelled right and the fix is to export it
+                if matches!(
+                    failure.errors.first(),
+                    Some((_, DiagnosticKind::UnresolvedImport(_)))
+                ) {
+                    failure.candidate_source = Some((Base::Inner(base), false));
+                }
                 resolution.failures.insert(import_id, failure);
                 Vec::new()
             }
@@ -1904,9 +1957,9 @@ fn resolve_named_import(
         }
 
         if found.is_empty() && !undetermined {
-            resolution
-                .failures
-                .insert(import_id, Failure::missing(import_scope, item));
+            let mut failure = Failure::missing(import_scope, item);
+            failure.candidate_source = Some((lookup_base, false));
+            resolution.failures.insert(import_id, failure);
         }
 
         found

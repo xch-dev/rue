@@ -1,3 +1,4 @@
+mod candidates;
 mod diagnostic;
 mod kind;
 mod line_col;
@@ -8,6 +9,7 @@ mod severity;
 mod srcloc;
 mod suggestion;
 
+pub use candidates::*;
 pub use diagnostic::*;
 pub use kind::*;
 pub use line_col::*;

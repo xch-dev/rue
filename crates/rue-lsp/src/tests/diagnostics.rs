@@ -597,3 +597,29 @@ fn test_quick_fix_requires_consistent_source_text() {
         .is_none()
     );
 }
+
+#[test]
+fn test_diagnostics_candidates() {
+    let project = TestProject::new(&[("main.rue", "fn main() -> Int { 42 }\n")]);
+    let source = rue_diagnostic::Source::new(
+        "amout".into(),
+        rue_diagnostic::SourceKind::File("main.rue".to_string()),
+    );
+    let mut diagnostic = rue_diagnostic::Diagnostic::new(
+        rue_diagnostic::SrcLoc::new(source, 0..5),
+        rue_diagnostic::DiagnosticKind::UndeclaredSymbol("amout".to_string()),
+        rue_diagnostic::DiagnosticSeverity::Error,
+    );
+    diagnostic.candidates = vec!["amount".to_string()];
+
+    assert_eq!(
+        crate::diagnostic(
+            &diagnostic,
+            true,
+            &project.backend().shared.paths,
+            &mut HashMap::new(),
+        )
+        .message,
+        "Undeclared symbol `amout`\ndid you mean `amount`?"
+    );
+}

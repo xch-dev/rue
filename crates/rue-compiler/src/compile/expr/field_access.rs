@@ -50,7 +50,7 @@ pub fn compile_field_access_expr(ctx: &mut Compiler, access: &AstFieldAccessExpr
         }
         FieldResult::Unknown => {
             debug!("Unresolved field access due to unknown field");
-            report_unknown_field(ctx, &name, expr.ty);
+            report_unknown_field(ctx, &name, expr.ty, &[]);
             ctx.unresolved()
         }
         FieldResult::Error => {

@@ -9,6 +9,7 @@ use std::{
     sync::Arc,
 };
 
+use indexmap::IndexSet;
 use num_bigint::{BigInt, Sign};
 use rowan::{TextRange, TextSize};
 use rue_ast::{AstDocument, AstExpr, AstNode};
@@ -1455,6 +1456,82 @@ impl Compiler {
         name: &str,
     ) -> Option<(Item, Option<ImportId>)> {
         self.lookup_in(scope, |_, scope| scope.item_with_import(namespace, name))
+    }
+
+    /// The names bound in a scope and then each enclosing scope, in the given namespaces, without
+    /// duplicates or error items. These are the names visible where a path or import is written,
+    /// for suggesting what an undeclared name might have meant.
+    pub fn visible_names(&self, scope: ScopeId, namespaces: &[Namespace]) -> Vec<String> {
+        let mut current = Some(scope);
+        let mut names = IndexSet::new();
+        let mut seen = HashSet::new();
+
+        while let Some(id) = current {
+            let scope = self.scope(id);
+
+            for namespace in namespaces {
+                Self::collect_names(&mut names, &mut seen, scope.items(*namespace), self);
+            }
+
+            current = scope.parent();
+        }
+
+        names.into_iter().collect()
+    }
+
+    /// The names of a module's exported items in the given namespaces, without duplicates or error
+    /// items: what a path through the module can name, for suggesting what an undeclared segment
+    /// might have meant.
+    pub fn exported_names(&self, scope: ScopeId, namespaces: &[Namespace]) -> Vec<String> {
+        let mut names = IndexSet::new();
+        let mut seen = HashSet::new();
+
+        for namespace in namespaces {
+            Self::collect_names(
+                &mut names,
+                &mut seen,
+                self.scope(scope).exported_items(*namespace),
+                self,
+            );
+        }
+
+        names.into_iter().collect()
+    }
+
+    /// The names of a module's items in the given namespaces, including a file's sibling modules,
+    /// without duplicates or error items: what `super::name` can name, for suggesting what an
+    /// undeclared name might have meant.
+    pub fn module_names(&self, scope: ScopeId, namespaces: &[Namespace]) -> Vec<String> {
+        let mut names = IndexSet::new();
+        let mut seen = HashSet::new();
+
+        for namespace in namespaces {
+            Self::collect_names(
+                &mut names,
+                &mut seen,
+                self.module_members(scope, *namespace),
+                self,
+            );
+        }
+
+        names.into_iter().collect()
+    }
+
+    /// Adds the names of items to `names`, skipping ones already there and error items, which stand
+    /// for failed imports that have been reported already.
+    fn collect_names(
+        names: &mut IndexSet<String>,
+        seen: &mut HashSet<(Namespace, String)>,
+        items: impl IntoIterator<Item = (String, Item)>,
+        ctx: &Compiler,
+    ) {
+        for (name, item) in items {
+            // An error item's name is still marked as seen, so that a name it hides in an outer
+            // scope isn't suggested instead
+            if seen.insert((item.namespace(), name.clone())) && !ctx.is_error_item(item) {
+                names.insert(name);
+            }
+        }
     }
 
     /// Records an item that a failed import binds its name to (see [`Self::is_error_item`]).
