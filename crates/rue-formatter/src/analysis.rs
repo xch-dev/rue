@@ -413,6 +413,7 @@ fn analyze_nodes(
             | AstNodeKind::StructInitializerField
             | AstNodeKind::StructInitializerSpread
             | AstNodeKind::LiteralExpr
+            | AstNodeKind::HoleExpr
             | AstNodeKind::ConstExpr
             | AstNodeKind::ListItem
             | AstNodeKind::BinaryExpr

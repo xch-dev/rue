@@ -83,6 +83,7 @@ The [docs](https://rue-lang.com) are the reference for the language, the standar
 | -------------------------------- | ----------------------------------------------------------------- |
 | `rue init [path]`                | Create a new project with a `Rue.toml` manifest.                  |
 | `rue build [file]`               | Compile the project (or a single file) and print the CLVM output. |
+| `rue check [file]`               | Report errors and warnings without printing the program.          |
 | `rue test [file]`                | Run every `test fn` in the project (or a single file).            |
 | `rue fmt [paths...] [--check]`   | Format Rue source files, or check that they're already formatted. |
 | `rue debug <program> [solution]` | Run a CLVM program against a solution and print the result.       |

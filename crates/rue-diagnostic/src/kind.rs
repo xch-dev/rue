@@ -446,6 +446,9 @@ pub enum DiagnosticKind {
         "`{0}` is ambiguous, since it was found outside of this module, but an import here brings in a different item with this name"
     )]
     AmbiguousOuterImport(String),
+
+    #[error("a hole `?`{0}")]
+    Hole(String),
 }
 
 impl DiagnosticKind {

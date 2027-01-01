@@ -138,6 +138,12 @@ pub struct CompilerOptions {
 
     /// The level each lint is reported at.
     pub lints: LintLevels,
+
+    /// Whether holes (`?`) are allowed while checking: with this on, a hole is a warning that
+    /// prints the expected type and what's in scope, instead of an error. It only ever applies
+    /// to `rue check --allow-holes`; `rue build` and `rue test` always refuse programs with
+    /// holes, and holes can never reach generated code either way.
+    pub allow_holes: bool,
 }
 
 /// The default for [`CompilerOptions::const_eval_max_cost`], which is Chia's block cost limit
@@ -156,6 +162,7 @@ impl Default for CompilerOptions {
             operand_limits: true,
             hard_fork_2: false,
             lints: LintLevels::default(),
+            allow_holes: false,
         }
     }
 }
@@ -229,6 +236,7 @@ mod tests {
                 operand_limits: true,
                 hard_fork_2: false,
                 lints: LintLevels::default(),
+                allow_holes: false,
             }
         );
     }
