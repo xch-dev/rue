@@ -2,7 +2,7 @@ use std::{
     collections::{HashMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
-    process,
+    process::{self, ExitCode},
 };
 
 use anyhow::{Context, Result};
@@ -25,9 +25,11 @@ use rue_lir::{ClvmTarget, DebugDialect};
 use rue_options::{CompilerOptions, Manifest, Project, find_project};
 
 mod compact;
+mod exit;
 mod fmt;
 mod trace;
 
+use exit::{COST_EXCEEDED, exit_wrong_call, with_code, wrong_call};
 use fmt::*;
 use trace::{Sidecars, run_with_trace};
 
@@ -330,7 +332,11 @@ pub struct DebugArgs {
     cost: CostArgs,
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
+    exit::report(run())
+}
+
+fn run() -> Result<()> {
     let args = Command::parse();
 
     match args {
@@ -471,13 +477,11 @@ fn init(args: InitArgs) -> Result<()> {
     let main_path = entrypoint_dir.join("main.rue");
 
     if manifest_path.try_exists()? {
-        eprintln!("{}", "Rue.toml already exists".red().bold());
-        process::exit(1);
+        exit_wrong_call("Rue.toml already exists");
     }
 
     if main_path.try_exists()? {
-        eprintln!("{}", "main.rue already exists".red().bold());
-        process::exit(1);
+        exit_wrong_call("main.rue already exists");
     }
 
     fs::create_dir_all(entrypoint_dir)?;
@@ -509,16 +513,17 @@ fn load_project(
     lints: &LintArgs,
     target: TargetArgs,
 ) -> Result<LoadedProject> {
-    let search_path = &Path::new(file.unwrap_or(".")).canonicalize()?;
-    let project = find_project(search_path, debug)?;
+    let search_path = &Path::new(file.unwrap_or("."))
+        .canonicalize()
+        .map_err(wrong_call)?;
+    let project = find_project(search_path, debug).map_err(wrong_call)?;
 
     let Some(mut project) = project else {
-        eprintln!("{}", "No project found".red().bold());
-        process::exit(1);
+        exit_wrong_call("No project found");
     };
 
     let lint_errors = configure_lints(&mut project, lints);
-    target.apply(&mut project.options)?;
+    target.apply(&mut project.options).map_err(wrong_call)?;
 
     if project.manifest.as_ref().is_some_and(|manifest| {
         manifest
@@ -527,8 +532,7 @@ fn load_project(
             .as_ref()
             .is_some_and(|version| version != env!("CARGO_PKG_VERSION"))
     }) {
-        eprintln!("{}", "Project version mismatch".red().bold());
-        process::exit(1);
+        exit_wrong_call("Project version mismatch");
     }
 
     let mut ctx = Compiler::new(project.options);
@@ -601,18 +605,13 @@ fn build(args: BuildArgs) -> Result<()> {
 
     if args.all {
         if args.export.is_some() {
-            eprintln!("{}", "Cannot use `--export` with `--all`".red().bold());
-            process::exit(1);
+            exit_wrong_call("Cannot use `--export` with `--all`");
         }
 
         if let Some(Some(_)) = args.debug_metadata {
-            eprintln!(
-                "{}",
-                "Cannot give `--debug-metadata` a path with `--all`, since each program has its own"
-                    .red()
-                    .bold()
+            exit_wrong_call(
+                "Cannot give `--debug-metadata` a path with `--all`, since each program has its own",
             );
-            process::exit(1);
         }
 
         let dist_dir = manifest
@@ -737,8 +736,7 @@ fn build(args: BuildArgs) -> Result<()> {
             )?;
 
             let Some(program) = exports.into_iter().next() else {
-                eprintln!("{}", format!("Export `{export}` not found").red().bold());
-                process::exit(1);
+                exit_wrong_call(&format!("Export `{export}` not found"));
             };
 
             (program.ptr, program.debug_metadata)
@@ -754,18 +752,13 @@ fn build(args: BuildArgs) -> Result<()> {
         {
             program
         } else {
-            eprintln!(
-                "{}",
-                "No `main` function found (you can specify an entrypoint with `--export`)"
-                    .red()
-                    .bold()
+            exit_wrong_call(
+                "No `main` function found (you can specify an entrypoint with `--export`)",
             );
-            process::exit(1);
         };
 
         if args.split && !args.hex {
-            eprintln!("{}", "Cannot use `--split` without `--hex`".red().bold());
-            process::exit(1);
+            exit_wrong_call("Cannot use `--split` without `--hex`");
         }
 
         print!(
@@ -955,6 +948,7 @@ fn test(args: TestArgs) -> Result<()> {
     let len = tests.len();
 
     let mut failed = false;
+    let mut cost_exceeded = false;
 
     for (i, test) in tests.iter().enumerate() {
         let Some(name) = &test.name else {
@@ -987,12 +981,21 @@ fn test(args: TestArgs) -> Result<()> {
                 None => {}
             }
 
-            failed = true;
+            if failure.cost_exceeded {
+                cost_exceeded = true;
+            } else {
+                failed = true;
+            }
         }
     }
 
+    // A test that failed is an answer, whether or not another one ran out of cost
     if failed {
         process::exit(1);
+    }
+
+    if cost_exceeded {
+        process::exit(COST_EXCEEDED.into());
     }
 
     Ok(())
@@ -1005,6 +1008,8 @@ struct TestFailure {
     /// Whether the program failed while it was running, rather than returning something other than
     /// nil, so there's a stack to show.
     raised: bool,
+    /// Whether the program ran out of cost, so that it isn't known if the test passes.
+    cost_exceeded: bool,
 }
 
 /// Runs a test, which passes if it returns nil, and otherwise returns why it failed. It's run
@@ -1015,6 +1020,8 @@ fn run_test(
     target: ClvmTarget,
     cost: CostArgs,
 ) -> Result<(), TestFailure> {
+    let mut cost_exceeded = false;
+
     let message = match run_program(
         allocator,
         &DebugDialect::new(target.flags(), true),
@@ -1032,15 +1039,20 @@ fn run_test(
             return Err(TestFailure {
                 message: "non-nil output".to_string(),
                 raised: false,
+                cost_exceeded: false,
             });
         }
         Err(EvalErr::Raise(value)) => format!("raise: {}", disassemble_value(allocator, value)),
-        Err(error) => format!("error: {}", cost.describe_error(&error)),
+        Err(error) => {
+            cost_exceeded = matches!(error, EvalErr::CostExceeded);
+            format!("error: {}", cost.describe_error(&error))
+        }
     };
 
     Err(TestFailure {
         message,
         raised: true,
+        cost_exceeded,
     })
 }
 
@@ -1111,28 +1123,20 @@ fn debug(args: DebugArgs) -> Result<String> {
 
 /// Runs the program like [`debug`], with the flags of the target that's asked for, or that the
 /// project the directory is in is compiled for.
+#[allow(clippy::needless_pass_by_value)]
 fn debug_in(args: DebugArgs, dir: &Path) -> Result<String> {
-    let mut options =
-        find_project(dir, true)?.map_or_else(CompilerOptions::debug, |project| project.options);
-    args.target.apply(&mut options)?;
+    let mut options = find_project(dir, true)
+        .map_err(wrong_call)?
+        .map_or_else(CompilerOptions::debug, |project| project.options);
+    args.target.apply(&mut options).map_err(wrong_call)?;
     let target = clvm_target(&options);
 
     let mut allocator = Allocator::new();
 
-    let program = if args.hex {
-        let bytes = hex::decode(args.program)?;
-        node_from_bytes(&mut allocator, &bytes)?
-    } else {
-        assemble_for(&mut allocator, &args.program, target.hard_fork_2)?
-    };
+    let program = parse_value(&mut allocator, &args.program, args.hex, target.hard_fork_2)?;
 
-    let solution = if let Some(solution) = args.solution {
-        if args.hex {
-            let bytes = hex::decode(solution)?;
-            node_from_bytes(&mut allocator, &bytes)?
-        } else {
-            assemble_for(&mut allocator, &solution, target.hard_fork_2)?
-        }
+    let solution = if let Some(solution) = &args.solution {
+        parse_value(&mut allocator, solution, args.hex, target.hard_fork_2)?
     } else {
         NodePtr::NIL
     };
@@ -1147,7 +1151,7 @@ fn debug_in(args: DebugArgs, dir: &Path) -> Result<String> {
             solution,
             args.cost.max_cost,
         )
-        .map_err(|error| anyhow::anyhow!(args.cost.describe_error(&error)))?
+        .map_err(|error| run_error(&error, args.cost.describe_error(&error)))?
         .1;
 
         return Ok(disassemble_value(&allocator, output));
@@ -1156,10 +1160,14 @@ fn debug_in(args: DebugArgs, dir: &Path) -> Result<String> {
     let mut sidecars = Sidecars::default();
 
     for path in &args.debug_metadata {
-        let metadata =
-            fs::read(path).with_context(|| format!("Couldn't read {}", path.display()))?;
+        let metadata = fs::read(path)
+            .with_context(|| format!("Couldn't read {}", path.display()))
+            .map_err(wrong_call)?;
         sidecars.insert(&metadata).map_err(|error| {
-            anyhow::anyhow!("{} isn't valid debug metadata: {error}", path.display())
+            wrong_call(anyhow::anyhow!(
+                "{} isn't valid debug metadata: {error}",
+                path.display()
+            ))
         })?;
     }
 
@@ -1176,11 +1184,38 @@ fn debug_in(args: DebugArgs, dir: &Path) -> Result<String> {
             let trace = failure
                 .trace
                 .unwrap_or_else(|reason| format!("Couldn't show where it failed: {reason}"));
-            Err(anyhow::anyhow!(
-                "{}\n{trace}",
-                args.cost.describe_error(&failure.error)
+            Err(run_error(
+                &failure.error,
+                format!("{}\n{trace}", args.cost.describe_error(&failure.error)),
             ))
         }
+    }
+}
+
+/// Reads a program or solution that `rue debug` is given, as hex or as text.
+fn parse_value(
+    allocator: &mut Allocator,
+    text: &str,
+    hex: bool,
+    hard_fork_2: bool,
+) -> Result<NodePtr> {
+    if hex {
+        let bytes = hex::decode(text).map_err(wrong_call)?;
+        node_from_bytes(allocator, &bytes).map_err(wrong_call)
+    } else {
+        assemble_for(allocator, text, hard_fork_2).map_err(wrong_call)
+    }
+}
+
+/// The error for a program that failed when it was run, which has its own exit code if it ran out
+/// of cost.
+fn run_error(error: &EvalErr, message: String) -> anyhow::Error {
+    let message = anyhow::anyhow!(message);
+
+    if matches!(error, EvalErr::CostExceeded) {
+        with_code(COST_EXCEEDED, message)
+    } else {
+        message
     }
 }
 
